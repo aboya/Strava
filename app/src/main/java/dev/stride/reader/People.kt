@@ -1,0 +1,154 @@
+package dev.stride.reader
+
+import com.google.gson.JsonElement
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import org.jsoup.Jsoup
+import org.jsoup.nodes.Element
+import org.jsoup.nodes.TextNode
+import java.time.Duration
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+private val numericId = Regex("[0-9]{1,20}")
+
+private fun JsonObject?.field(key: String) =
+    this?.get(key)?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
+
+// `following` is known only from kudos and reaction lists. Comment authors omit it.
+data class Person(
+    val id: String, val name: String, val avatar: String?, val location: String = "",
+    val following: Boolean? = null, val private: Boolean = false
+) {
+    init { require(id.matches(numericId)) }
+
+    val url get() = "$ORIGIN/athletes/$id"
+
+    companion object {
+        fun parse(element: JsonElement?): Person? {
+            val data = element?.takeIf { it.isJsonObject }?.asJsonObject ?: return null
+            val id = data.field("id").takeIf { it.matches(numericId) } ?: return null
+            val name = data.field("name").ifBlank { data.field("athlete_name") }.ifBlank { return null }
+            return Person(id, name, data.field("avatar_url").ifBlank { null }, data.field("location"),
+                data.field("is_following").takeIf { it.isNotEmpty() }?.let { it == "true" },
+                data.field("is_private") == "true")
+        }
+    }
+}
+
+// Observed in flows_comments_feed_likes_photos: GET /feed/activity/{id}/kudos returns
+// {"athletes":[...]} and GET /comments/{id}/reactions returns {"athletes":[...],"reaction_count":n}.
+internal sealed interface LikeSource {
+    val path: String
+
+    data class Activity(val id: String) : LikeSource {
+        init { require(id.matches(numericId)) }
+        override val path get() = "/feed/activity/$id/kudos"
+    }
+
+    data class Reply(val id: String) : LikeSource {
+        init { require(id.matches(numericId)) }
+        override val path get() = "/comments/$id/reactions"
+    }
+}
+
+internal fun parseLikers(body: String): List<Person> =
+    JsonParser.parseString(body).asJsonObject.getAsJsonArray("athletes")
+        ?.mapNotNull { Person.parse(it) }?.distinctBy { it.id }.orEmpty()
+
+internal data class RichText(val text: String, val mentions: List<IntRange> = emptyList())
+
+// The feed sends mentions as <a class="mention"> inside the string. Responses to new
+// comments send an array of parts; the dumps show only "raw_token" parts.
+internal fun commentText(message: JsonElement): RichText {
+    val text = StringBuilder()
+    val mentions = mutableListOf<IntRange>()
+    fun add(part: String, mention: Boolean) {
+        if (part.isEmpty()) return
+        if (mention) mentions += text.length until text.length + part.length
+        text.append(part)
+    }
+    if (message.isJsonArray) {
+        for (part in message.asJsonArray) {
+            val data = part.takeIf { it.isJsonObject }?.asJsonObject
+            add(data?.get("text")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty(), data.field("type").contains("mention"))
+        }
+    } else if (message.isJsonPrimitive) {
+        fun walk(node: org.jsoup.nodes.Node) {
+            when {
+                node is TextNode -> add(node.wholeText, false)
+                node is Element && node.tagName() == "br" -> add("\n", false)
+                node is Element && node.tagName() == "a" && node.hasClass("mention") -> add(node.text(), true)
+                else -> node.childNodes().forEach(::walk)
+            }
+        }
+        walk(Jsoup.parseBodyFragment(message.asString).body())
+    }
+    val trimmed = text.toString().trimEnd()
+    return RichText(trimmed, mentions.filter { it.last < trimmed.length })
+}
+
+internal fun commentTime(raw: String): Instant? {
+    val value = if (raw.contains('<')) Jsoup.parseBodyFragment(raw).selectFirst("time[datetime]")?.attr("datetime")
+        else raw
+    return value?.let { runCatching { Instant.parse(it) }.getOrNull() }
+}
+
+internal fun quantity(n: Long, one: String, few: String, many: String): String {
+    val tail = (n % 100).toInt()
+    val word = when {
+        tail % 10 == 1 && tail != 11 -> one
+        tail % 10 in 2..4 && tail !in 12..14 -> few
+        else -> many
+    }
+    return "$n $word"
+}
+
+internal fun ago(time: Instant, now: Instant = Instant.now()): String {
+    val seconds = Duration.between(time, now).seconds.coerceAtLeast(0)
+    return when {
+        seconds < 60 -> "только что"
+        seconds < 3600 -> quantity(seconds / 60, "минуту", "минуты", "минут") + " назад"
+        seconds < 86400 -> quantity(seconds / 3600, "час", "часа", "часов") + " назад"
+        seconds < 7 * 86400 -> quantity(seconds / 86400, "день", "дня", "дней") + " назад"
+        else -> DateTimeFormatter.ofPattern("d MMMM yyyy", Locale.forLanguageTag("ru"))
+            .withZone(ZoneId.systemDefault()).format(time)
+    }
+}
+
+internal data class AthletePage(
+    val name: String? = null, val avatar: String? = null, val location: String? = null,
+    val bio: String? = null, val followers: Int? = null, val following: Int? = null
+) {
+    val empty get() = this == AthletePage()
+}
+
+// The dumps contain no athlete page. These selectors are assumptions based on the classic
+// profile layout. Every field is optional, and counters are accepted only from links of this athlete.
+internal fun parseAthletePage(html: String, id: String): AthletePage {
+    require(id.matches(numericId))
+    val page = Jsoup.parse(html)
+    fun meta(property: String) = page.selectFirst("meta[property=$property][content]")?.attr("content")
+        ?.trim()?.ifBlank { null }
+    fun count(type: String) = page.select("a[href*=/athletes/$id/follows?type=$type]").firstNotNullOfOrNull {
+        Regex("""\d[\d,.\s]*""").find(it.text())?.value?.filter(Char::isDigit)?.toIntOrNull()
+    }
+    val heading = page.selectFirst(".profile-heading")
+    return AthletePage(
+        name = heading?.selectFirst(".athlete-name")?.text()?.ifBlank { null }
+            ?: meta("og:title")?.substringBefore(" | ")?.ifBlank { null },
+        avatar = meta("og:image")?.takeIf { it.contains("/athletes/$id/") },
+        location = heading?.selectFirst(".location")?.text()?.ifBlank { null },
+        bio = heading?.selectFirst(".description-content")?.text()?.ifBlank { null },
+        followers = count("followers"),
+        following = count("following")
+    )
+}
+
+internal val demoPeople = listOf(
+    Person("1", "Максим Соколов", null, "Москва", following = true),
+    Person("2", "Ира Ким", null, "Санкт-Петербург", following = true),
+    Person("3", "Анна Орлова", null, "Казань", following = false)
+)

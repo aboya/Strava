@@ -16,9 +16,11 @@ class ReaderTest {
         val example = File("src/main/assets/sample.json").readText()
         val first = FeedParser.parse(dashboard(example))!!
         assertEquals(FeedParser.parse(example), first)
-        assertEquals(1, first.workouts.size)
+        assertEquals(2, first.workouts.size)
+        assertTrue(first.workouts.all { it.id == null })
+        assertEquals("Велосипед", first.workouts.last().sport)
         val next = FeedParser.parse("""{"entries":[],"pagination":{"hasMore":false}}""")
-        assertEquals(Feed(emptyList(), false), next)
+        assertEquals(Feed(emptyList()), next)
     }
 
     @Test fun rejectUnexpectedDashboard() {
@@ -34,13 +36,14 @@ class ReaderTest {
             "activity":{"kudosAndComments":{"comments":[{},{}]}}}],"pagination":{"hasMore":true}}""")
         val feed = FeedParser.parse(html)!!
         assertEquals(2, feed.workouts.single().comments)
-        assertTrue(feed.hasMore)
+        // Without cursorData there is nothing to continue from.
+        assertFalse(feed.hasMore)
     }
 
     @Test fun capturedRun() {
         val feed = FeedParser.parse(File("src/main/assets/sample.json").readText())!!
         assertFalse(feed.hasMore)
-        val run = feed.workouts.single()
+        val run = feed.workouts.first()
         assertEquals("Бег", run.sport)
         assertEquals(listOf(
             Metric("Дистанция", "9.93 км"),
@@ -63,7 +66,7 @@ class ReaderTest {
             {"entity":"Activity","activity":{"id":"../login","stats":null}},
             {"entity":"Activity","activity":{"id":"1234","athlete":{"athleteName":"Ada"},
               "kudosAndComments":{"kudosCount":2,"commentCount":7}}}]}""")!!
-        assertTrue(feed.hasMore)
+        assertFalse(feed.hasMore)
         assertEquals(2, feed.workouts.size)
         assertNull(feed.workouts.first().id)
         val workout = feed.workouts.last()

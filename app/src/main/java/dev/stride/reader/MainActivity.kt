@@ -8,14 +8,13 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -53,17 +52,24 @@ private val DarkColors = darkColorScheme(
 
 class MainActivity : ComponentActivity() {
     private lateinit var session: Session
+    private var debug: android.content.BroadcastReceiver? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         session = Session(this)
         session.startup()
+        debug = Debug.register(this) { session.screen }
         setContent {
             MaterialTheme(colorScheme = if (isSystemInDarkTheme()) DarkColors else LightColors) {
                 Surface(Modifier.fillMaxSize()) { Stride(session) }
             }
         }
+    }
+
+    override fun onDestroy() {
+        debug?.let(::unregisterReceiver)
+        super.onDestroy()
     }
 
     override fun onResume() {
@@ -101,10 +107,10 @@ private fun Stride(session: Session) {
                 }
             }
             if (session.loading) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
-            else Divider(color = MaterialTheme.colorScheme.outlineVariant)
+            else HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         }
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            if (inBrowser || page == Screen.CHECK || page == Screen.FEED) {
+            if (inBrowser) {
                 AndroidView(
                     factory = { session.createBrowser() },
                     modifier = Modifier.fillMaxSize(),
@@ -133,7 +139,7 @@ private fun Stride(session: Session) {
 
 @Composable
 internal fun BackButton(back: () -> Unit) {
-    IconButton(onClick = back) { Icon(Icons.Default.ArrowBack, "Назад") }
+    IconButton(onClick = back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") }
 }
 
 @Composable
@@ -147,10 +153,11 @@ private fun Welcome(session: Session) {
             SettingsButton(session)
         }
         BoxWithConstraints(Modifier.fillMaxSize()) {
-            val heroHeight = minOf(maxWidth * 1.12f, maxHeight * .56f)
+            val heroHeight = minOf(maxWidth * 1.12f, maxHeight - 282.dp)
+            val showTrail = heroHeight >= maxWidth * .6f
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
                 horizontalAlignment = Alignment.CenterHorizontally) {
-                if (heroHeight >= 180.dp) {
+                if (showTrail) {
                     Image(painterResource(R.drawable.trail), null,
                         Modifier.fillMaxWidth().height(heroHeight), contentScale = ContentScale.Crop)
                 }

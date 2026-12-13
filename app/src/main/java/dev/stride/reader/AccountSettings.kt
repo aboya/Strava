@@ -10,6 +10,9 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -83,9 +86,11 @@ private fun AccountSettings(session: Session, close: () -> Unit) {
     }
 
     AlertDialog(
+        shape = RoundedCornerShape(16.dp),
+        containerColor = MaterialTheme.colorScheme.surface,
         properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
         onDismissRequest = { if (!busy) close() },
-        title = { Text(if (reset) "Удалить данные входа?" else "Настройки входа") },
+        title = { Text(if (reset) "Удалить данные входа?" else "Настройки входа", fontWeight = FontWeight.Bold) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (reset) {
@@ -118,8 +123,12 @@ private fun AccountSettings(session: Session, close: () -> Unit) {
             }
         },
         confirmButton = {
-            Button(enabled = !busy, onClick = { applyChanges() }) {
-                Text(if (reset) "Удалить" else "Сохранить")
+            Button(enabled = !busy, onClick = { applyChanges() }, shape = ButtonShape,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (reset) MaterialTheme.colorScheme.error else Orange,
+                    contentColor = Color.White
+                )) {
+                Text(if (reset) "Удалить" else "Сохранить", fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {

@@ -1,5 +1,5 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="400dp" android:height="210dp" android:viewportWidth="400" android:viewportHeight="210">
+    android:width="200dp" android:height="105dp" android:viewportWidth="400" android:viewportHeight="210">
     <!-- Fictional streets and route for the offline example only. -->
     <path android:fillColor="#EDEBE7" android:pathData="M0,0H400V210H0Z"/>
     <path android:fillColor="#C8E4BC" android:pathData="M90,24L172,10L201,29L234,23L255,47L248,89L227,123L141,150L99,133L68,88Z M266,157L317,143L329,185L263,210H226Z M341,0H400V53L375,60Z M0,159L36,151L48,210H0Z"/>

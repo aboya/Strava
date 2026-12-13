@@ -1,0 +1,106 @@
+package dev.stride.reader
+
+import android.content.Intent
+import androidx.core.net.toUri
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+@Composable
+internal fun Section(content: @Composable ColumnScope.() -> Unit) {
+    HorizontalDivider(thickness = 8.dp, color = Color(0xFF080808))
+    Column(Modifier.fillMaxWidth().padding(16.dp), content = content)
+}
+
+@Composable
+internal fun Summary(item: Workout, profile: Profile?, busy: Boolean, like: () -> Unit, likers: () -> Unit,
+                     comments: () -> Unit) {
+    val context = LocalContext.current
+    val url = item.id?.let { "$ORIGIN/activities/$it" }
+    fun open(link: String) {
+        try {
+            context.startActivity(Intent(Intent.ACTION_VIEW, link.toUri()))
+        } catch (_: android.content.ActivityNotFoundException) {
+            android.widget.Toast.makeText(context, "Не удалось открыть Strava", android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Avatar(item.author, item.avatar, Modifier.size(48.dp))
+            Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                Text(item.author, fontWeight = FontWeight.Bold, fontSize = 14.sp, lineHeight = 18.sp)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(painterResource(sportIcon(item.sport)), null, Modifier.size(17.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text(listOf(item.date, item.location).filter { it.isNotBlank() }.joinToString(" · "),
+                        fontSize = 12.sp, lineHeight = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+        Text(item.title, Modifier.padding(top = 24.dp, bottom = 16.dp), fontSize = 22.sp,
+            letterSpacing = (-.3).sp, lineHeight = 27.sp, fontWeight = FontWeight.Bold)
+        if (item.description.isNotBlank()) Text(item.description, Modifier.padding(bottom = 16.dp))
+        item.challenge?.let { challenge ->
+            Row(Modifier.fillMaxWidth().background(Color(0xFF222220), ButtonShape).padding(10.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                remoteThumbnail(challenge.image)?.let { Image(it, null, Modifier.size(36.dp)) }
+                Column(Modifier.weight(1f)) {
+                    Text(challenge.text, fontSize = 13.sp, lineHeight = 17.sp, fontWeight = FontWeight.Bold)
+                    if (challenge.subtitle.isNotBlank()) Text(challenge.subtitle, fontSize = 12.sp, lineHeight = 15.sp)
+                }
+                if (challenge.url.startsWith("$ORIGIN/challenges/")) {
+                    Button(onClick = { open(challenge.url) }, colors = ButtonDefaults.buttonColors(
+                        containerColor = Orange, contentColor = Color.White), contentPadding = PaddingValues(horizontal = 12.dp)) {
+                        Text("Ещё", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+        for (pair in summaryMetrics(item, profile).chunked(2)) {
+            Row(Modifier.fillMaxWidth().padding(top = 14.dp)) {
+                for (metric in pair) Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(metric.label, fontSize = 12.sp, lineHeight = 16.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(metric.value, fontSize = 18.sp, lineHeight = 22.sp, fontWeight = FontWeight.Bold)
+                }
+                if (pair.size == 1) Spacer(Modifier.weight(1f))
+            }
+        }
+        if (url != null && item.mine) {
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Кто-то был с вами?", Modifier.weight(1f), fontSize = 15.sp)
+                OutlinedButton(onClick = { open(url) }, shape = CircleShape, border = BorderStroke(1.dp, Orange),
+                    contentPadding = PaddingValues(horizontal = 12.dp)) { Text("Добавить в Strava", fontSize = 12.sp) }
+            }
+        }
+        @Composable fun equipment(icon: Int, name: String) {
+            if (name.isBlank()) return
+            Row(Modifier.fillMaxWidth().heightIn(min = 60.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(painterResource(icon), null, Modifier.size(24.dp))
+                Text(name, Modifier.padding(start = 12.dp), fontSize = 15.sp)
+            }
+        }
+        equipment(sportIcon(item.sport), item.gear)
+        equipment(R.drawable.ic_sensor, item.device)
+        Text("Лайки · ${item.kudos}", Modifier.padding(top = 6.dp).clickable(onClickLabel = "Кто поставил лайк",
+            onClick = likers).padding(vertical = 8.dp), fontSize = 12.sp)
+        Box(Modifier.padding(horizontal = 16.dp)) {
+            SocialButtons(item, busy, like, likers, comments, compact = false, share = if (url == null) null else ({
+                val intent = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, url)
+                context.startActivity(Intent.createChooser(intent, "Поделиться тренировкой"))
+            }))
+        }
+    }
+}
