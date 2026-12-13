@@ -1,0 +1,49 @@
+{
+  "entries": [
+    {
+      "entity": "FancyPromo"
+    },
+    {
+      "entity": "Activity",
+      "activity": {
+        "stats": [
+          {
+            "key": "stat_one",
+            "value": "9.93<abbr class='unit' title='kilometers'> km</abbr>",
+            "value_object": null
+          },
+          {
+            "key": "stat_one_subtitle",
+            "value": "Distance",
+            "value_object": null
+          },
+          {
+            "key": "stat_two",
+            "value": "3:31<abbr class='unit' title='minutes per kilometer'> /km</abbr>",
+            "value_object": null
+          },
+          {
+            "key": "stat_two_subtitle",
+            "value": "Pace",
+            "value_object": null
+          },
+          {
+            "key": "stat_three",
+            "value": "34<abbr class='unit' title='minute'>m</abbr> 56<abbr class='unit' title='second'>s</abbr>",
+            "value_object": null
+          },
+          {
+            "key": "stat_three_subtitle",
+            "value": "Time",
+            "value_object": null
+          }
+        ],
+        "type": "Run",
+        "ownedByCurrentAthlete": true
+      }
+    }
+  ],
+  "pagination": {
+    "hasMore": false
+  }
+}

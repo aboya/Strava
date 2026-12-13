@@ -1,0 +1,186 @@
+package dev.stride.reader
+
+import android.os.Bundle
+import android.view.View
+import android.webkit.CookieManager
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material3.*
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+
+internal val Orange = Color(0xFFFC4C02)
+internal val ButtonShape = RoundedCornerShape(8.dp)
+
+private val LightColors = lightColorScheme(
+    primary = Color(0xFFC43800), onPrimary = Color.White,
+    secondary = Color(0xFF494950), secondaryContainer = Color(0xFFFFE6D9),
+    surface = Color.White, onSurface = Color(0xFF18181D),
+    surfaceVariant = Color(0xFFF2F2F4), onSurfaceVariant = Color(0xFF606068),
+    outline = Color(0xFF85858D), outlineVariant = Color(0xFFE6E6E9),
+    surfaceTint = Color.Transparent
+)
+private val DarkColors = darkColorScheme(
+    primary = Color(0xFFFF8656), onPrimary = Color.Black,
+    secondary = Color(0xFFDDDDDF), secondaryContainer = Color(0xFF552C1F),
+    surface = Color(0xFF1E1E22), onSurface = Color(0xFFF9F9FA),
+    surfaceVariant = Color(0xFF101012), onSurfaceVariant = Color(0xFFBCBCC3),
+    outline = Color(0xFF94949C), outlineVariant = Color(0xFF38383F),
+    surfaceTint = Color.Transparent
+)
+
+class MainActivity : ComponentActivity() {
+    private lateinit var session: Session
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        session = Session(this)
+        session.startup()
+        setContent {
+            MaterialTheme(colorScheme = if (isSystemInDarkTheme()) DarkColors else LightColors) {
+                Surface(Modifier.fillMaxSize()) { Stride(session) }
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        session.resume()
+    }
+
+    override fun onStop() {
+        if (session.screen != Screen.HOME && session.screen != Screen.SAMPLE) {
+            CookieManager.getInstance().flush()
+        }
+        super.onStop()
+    }
+}
+
+@Composable
+private fun Stride(session: Session) {
+    val page = session.screen
+    val inBrowser = page == Screen.LOGIN || page == Screen.WEB
+    BackHandler(enabled = page !in listOf(Screen.FEED, Screen.HOME, Screen.SIGN_OUT, Screen.AUTH)) { session.back() }
+    Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
+        if (inBrowser) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
+                BackButton(session::back)
+                Column(Modifier.weight(1f)) {
+                    Text(if (page == Screen.LOGIN) "Вход в Strava" else "Strava",
+                        fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("strava.com", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+                }
+                if (page == Screen.LOGIN) SettingsButton(session)
+            }
+            if (page == Screen.LOGIN && session.hasPassword) {
+                TextButton(onClick = session::useSavedPassword, modifier = Modifier.fillMaxWidth()) {
+                    Text("Подставить сохранённый пароль")
+                }
+            }
+            if (session.loading) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
+            else Divider(color = MaterialTheme.colorScheme.outlineVariant)
+        }
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            if (inBrowser || page == Screen.CHECK || page == Screen.FEED) {
+                AndroidView(
+                    factory = { session.createBrowser() },
+                    modifier = Modifier.fillMaxSize(),
+                    onReset = null,
+                    onRelease = session::release,
+                    update = { it.visibility = if (inBrowser) View.VISIBLE else View.INVISIBLE }
+                )
+            }
+            when (page) {
+                Screen.HOME, Screen.ERROR -> Welcome(session)
+                Screen.FEED, Screen.SAMPLE -> Timeline(session)
+                Screen.SIGN_OUT, Screen.CHECK, Screen.AUTH -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    CircularProgressIndicator(color = Orange, strokeWidth = 3.dp)
+                    Spacer(Modifier.height(18.dp))
+                    Text(when (page) {
+                        Screen.AUTH -> "Входим в Strava…"
+                        Screen.CHECK -> "Загружаем ленту…"
+                        else -> "Завершаем сеанс…"
+                    })
+                }
+                else -> Unit
+            }
+        }
+    }
+}
+
+@Composable
+internal fun BackButton(back: () -> Unit) {
+    IconButton(onClick = back) { Icon(Icons.Default.ArrowBack, "Назад") }
+}
+
+@Composable
+private fun Welcome(session: Session) {
+    val failed = session.screen == Screen.ERROR
+    Column(Modifier.widthIn(max = 680.dp).fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 18.dp, end = 6.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text("STRIDE", fontSize = 24.sp, fontWeight = FontWeight.Black, fontStyle = FontStyle.Italic,
+                color = Orange, letterSpacing = (-1).sp, modifier = Modifier.weight(1f))
+            SettingsButton(session)
+        }
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val heroHeight = minOf(maxWidth * 1.12f, maxHeight * .56f)
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                horizontalAlignment = Alignment.CenterHorizontally) {
+                if (heroHeight >= 180.dp) {
+                    Image(painterResource(R.drawable.trail), null,
+                        Modifier.fillMaxWidth().height(heroHeight), contentScale = ContentScale.Crop)
+                }
+                Column(Modifier.widthIn(max = 480.dp).padding(horizontal = 24.dp, vertical = 24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(if (failed) "Нет соединения" else "Лента тренировок",
+                        fontSize = 29.sp, lineHeight = 34.sp, textAlign = TextAlign.Center,
+                        fontWeight = FontWeight.ExtraBold, letterSpacing = (-0.8).sp)
+                    Spacer(Modifier.height(10.dp))
+                    Text(session.message.ifBlank { "Войдите в Strava, чтобы следить за тренировками друзей." },
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center,
+                        fontSize = 16.sp, lineHeight = 22.sp)
+                    Spacer(Modifier.height(24.dp))
+                    Button(
+                        onClick = { if (failed) session.retry() else session.login() },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Orange, contentColor = Color.White),
+                        shape = ButtonShape
+                    ) {
+                        Text(if (failed) "Повторить" else "Войти в Strava", fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold)
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(onClick = session::sample, shape = ButtonShape,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp)) {
+                        Text("Пример ленты", fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface)
+                    }
+                }
+            }
+        }
+    }
+}
