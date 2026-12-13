@@ -5,7 +5,6 @@ import androidx.core.net.toUri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
@@ -94,9 +93,7 @@ internal fun Summary(item: Workout, profile: Profile?, busy: Boolean, like: () -
         }
         equipment(sportIcon(item.sport), item.gear)
         equipment(R.drawable.ic_sensor, item.device)
-        Text("Лайки · ${item.kudos}", Modifier.padding(top = 6.dp).clickable(onClickLabel = "Кто поставил лайк",
-            onClick = likers).padding(vertical = 8.dp), fontSize = 12.sp)
-        Box(Modifier.padding(horizontal = 16.dp)) {
+        Box(Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp)) {
             SocialButtons(item, busy, like, likers, comments, compact = false, share = if (url == null) null else ({
                 val intent = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, url)
                 context.startActivity(Intent.createChooser(intent, "Поделиться тренировкой"))

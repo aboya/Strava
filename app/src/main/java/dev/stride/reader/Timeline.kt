@@ -52,8 +52,12 @@ internal fun Timeline(session: Session) {
                 { state.openComments(current) }, session::expired, { state.selected = null },
                 // The activity page is newer than the feed entry: its title and description go back to the feed.
                 { page ->
-                    if (page.title != current.title || page.description.isNotBlank() && page.description != current.description)
+                    if (state.outside != null && state.outside == current.id) {
+                        state.selected = current.copy(kudos = page.kudos, comments = page.comments,
+                            commentsEnabled = page.commentsEnabled)
+                    } else if (page.title != current.title || page.description.isNotBlank() && page.description != current.description) {
                         store.update(current) { it.copy(title = page.title, description = page.description.ifBlank { it.description }) }
+                    }
                 }
             ) { saved, changes ->
                 if (state.demo) state.demoChanges = changes
@@ -145,20 +149,28 @@ private fun FeedPage(session: Session, state: TimelineState) {
     if (pull.isRefreshing) LaunchedEffect(true) { if (!tab.refreshing) refresh() }
     LaunchedEffect(tab, tab.refreshing) { if (tab.refreshing) pull.startRefresh() else pull.endRefresh() }
 
+    val calendar = store.calendarOpen
     Column(Modifier.widthIn(max = 680.dp).fillMaxSize()) {
-        if (tab.searching) {
+        if (tab.searching && !calendar) {
             SearchBar(query, { tab.search(it, scope) }, ::closeSearch)
         } else {
-            FeedHeader(demo, session, { if (state.pending == null) refresh() }) { tab.searching = true }
+            FeedHeader(demo, session, {
+                if (calendar) store.calendar.reload() else if (state.pending == null) refresh()
+            }, if (calendar) null else ({ tab.searching = true }))
         }
-        TabRow(selectedTabIndex = store.selected, indicator = { positions ->
-            TabRowDefaults.SecondaryIndicator(Modifier.tabIndicatorOffset(positions[store.selected]), color = Orange)
+        val index = if (calendar) store.tabs.size else store.selected
+        TabRow(selectedTabIndex = index, indicator = { positions ->
+            TabRowDefaults.SecondaryIndicator(Modifier.tabIndicatorOffset(positions[index]), color = Orange)
         }) {
-            store.tabs.forEachIndexed { i, page ->
-                Tab(store.selected == i, onClick = { store.choose(i, scope) }, text = { Text(page.type.label, fontWeight = FontWeight.Bold) },
+            (store.tabs.map { it.type.label } + "Календарь").forEachIndexed { i, label ->
+                Tab(index == i, onClick = { store.choose(i, scope) }, text = { Text(label, fontWeight = FontWeight.Bold) },
                     selectedContentColor = MaterialTheme.colorScheme.primary,
                     unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+        }
+        if (calendar) {
+            CalendarPage(store.calendar, session::expired, state::openFromCalendar)
+            return@Column
         }
         SnackbarHost(state.snackbar)
         if (state.pending != null) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
@@ -194,9 +206,16 @@ private fun FeedPage(session: Session, state: TimelineState) {
     }
 }
 
-// A second tap on the open tab scrolls it to the top.
+// A second tap on the open tab scrolls it to the top. On the calendar it returns to the current month.
 private fun FeedStore.choose(index: Int, scope: CoroutineScope) {
-    if (selected != index) selected = index else scope.launch { tabs[index].list.animateScrollToItem(0) }
+    when {
+        index == tabs.size -> if (calendarOpen) calendar.month = java.time.YearMonth.now() else calendarOpen = true
+        calendarOpen || selected != index -> {
+            calendarOpen = false
+            selected = index
+        }
+        else -> scope.launch { tabs[index].list.animateScrollToItem(0) }
+    }
 }
 
 private fun FeedTab.search(text: String, scope: CoroutineScope) {
@@ -219,7 +238,7 @@ private fun FeedEnd(tab: FeedTab, retry: () -> Unit) {
 }
 
 @Composable
-private fun FeedHeader(demo: Boolean, session: Session, refresh: () -> Unit, search: () -> Unit) {
+private fun FeedHeader(demo: Boolean, session: Session, refresh: () -> Unit, search: (() -> Unit)?) {
     var menu by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(end = 4.dp),
         verticalAlignment = Alignment.CenterVertically) {
@@ -227,9 +246,9 @@ private fun FeedHeader(demo: Boolean, session: Session, refresh: () -> Unit, sea
         Text(if (demo) "Пример ленты" else "Лента", modifier = Modifier.weight(1f),
             fontSize = 23.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
-        IconButton(onClick = search) { Icon(Icons.Default.Search, "Поиск по ленте") }
+        if (search != null) IconButton(onClick = search) { Icon(Icons.Default.Search, "Поиск по ленте") }
         if (!demo) {
-            IconButton(onClick = refresh) { Icon(Icons.Default.Refresh, "Обновить ленту", tint = Orange) }
+            IconButton(onClick = refresh) { Icon(Icons.Default.Refresh, "Обновить", tint = Orange) }
             Box {
                 IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "Меню") }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {

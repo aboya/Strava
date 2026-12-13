@@ -54,7 +54,7 @@ internal fun KudosIcon(liked: Boolean, modifier: Modifier, tint: Color = if (lik
         if (liked) "Лайк поставлен" else "Лайк", modifier, tint)
 }
 
-// A thumb that cannot add a kudo opens the list of athletes who gave one.
+// A thumb that cannot add a kudo opens the list of athletes who gave one. The counter always opens the list.
 @Composable
 internal fun SocialButtons(item: Workout, busy: Boolean, like: () -> Unit, likers: () -> Unit, comments: () -> Unit,
                            compact: Boolean, share: (() -> Unit)? = null) {
@@ -64,17 +64,23 @@ internal fun SocialButtons(item: Workout, busy: Boolean, like: () -> Unit, liker
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp),
         horizontalArrangement = if (compact) Arrangement.Start else Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically) {
-        Row(Modifier.heightIn(min = 48.dp).widthIn(min = 48.dp)
-            .clickable(enabled = !canLike || !busy, onClickLabel = if (canLike) "Поставить лайк" else "Кто поставил лайк",
-                onClick = if (canLike) like else likers)
-            .padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
             val tint = when {
                 item.liked -> Orange
                 !item.canLike || item.mine -> colors.onSurfaceVariant.copy(alpha = .65f)
                 else -> colors.onSurface
             }
-            KudosIcon(item.liked, Modifier.size(iconSize), tint)
-            if (compact) Text(item.kudos.toString(), Modifier.padding(start = 6.dp), fontSize = 14.sp, color = tint)
+            val counter = compact || item.kudos > 0
+            Box(Modifier.heightIn(min = 48.dp).widthIn(min = 48.dp)
+                .clickable(enabled = !canLike || !busy, onClickLabel = if (canLike) "Поставить лайк" else "Кто поставил лайк",
+                    onClick = if (canLike) like else likers)
+                .padding(start = 12.dp, end = if (counter) 6.dp else 12.dp), contentAlignment = Alignment.Center) {
+                KudosIcon(item.liked, Modifier.size(iconSize), tint)
+            }
+            if (counter) Box(Modifier.heightIn(min = 48.dp).clickable(onClickLabel = "Кто поставил лайк", onClick = likers)
+                .padding(end = 12.dp), contentAlignment = Alignment.Center) {
+                Text(item.kudos.toString(), fontSize = 14.sp, color = tint)
+            }
         }
         Row(Modifier.heightIn(min = 48.dp).widthIn(min = 48.dp).clickable(onClick = comments)
             .padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {

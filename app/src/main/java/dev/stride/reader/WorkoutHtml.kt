@@ -83,8 +83,18 @@ internal object WorkoutHtml {
         val canEdit = item.mine && item.id != null &&
             page.select("a[href]").any { it.attr("href") == "/activities/${item.id}/edit" }
         val gear = page.selectFirst(".gear-section span")?.text()?.takeUnless { it in listOf("—", "-") }.orEmpty()
-        return Details(item.copy(title = title, description = description, gear = gear,
-            metrics = stats.ifEmpty { item.metrics }), canEdit,
+        // Counters and the owner from the kudos block. An activity opened outside the feed has nothing else.
+        val social = page.selectFirst("[data-react-class=ADPKudosAndComments]")?.attr("data-react-props")
+            ?.let { runCatching { JsonParser.parseString(it).asJsonObject }.getOrNull() }
+        fun text(key: String) = social?.get(key)?.takeIf { it.isJsonPrimitive }?.asString?.trim()
+        val workout = item.copy(title = title, description = description, gear = gear,
+            metrics = stats.ifEmpty { item.metrics },
+            kudos = text("kudosCount")?.toIntOrNull() ?: item.kudos,
+            comments = text("commentsCount")?.toIntOrNull() ?: item.comments,
+            commentsEnabled = text("commentsEnabled")?.toBooleanStrictOrNull() ?: item.commentsEnabled,
+            author = text("ownerName")?.takeIf { it.isNotEmpty() } ?: item.author,
+            avatar = text("ownerAvatarUrl")?.takeIf { it.startsWith("https://") } ?: item.avatar)
+        return Details(workout, canEdit,
             page.selectFirst("meta[name=csrf-token]")?.attr("content")?.takeIf { it.isNotBlank() }?.let(::StreamHeaders),
             Regex(""""showLaps"\s*:\s*true""").containsMatchIn(source))
     }

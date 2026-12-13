@@ -3,6 +3,7 @@ package dev.stride.reader
 import android.graphics.Paint
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
@@ -34,45 +35,81 @@ private val powerViolet = Color(0xFFB792EE)
 @Composable
 internal fun Splits(rows: List<Split>, byLap: Boolean) {
     if (rows.isEmpty()) return
-    val fastest = rows.minOf { it.pace }
-    val slowest = rows.maxOf { it.pace }
     // Streams give climb and descent inside each kilometre. Laps only allow a net estimate from the grade.
     val climbs = rows.any { it.climb != null }
     val elevation = !climbs && rows.any { it.elevation != null }
     val pulse = rows.any { it.pulse != null }
+    val watts = rows.any { it.power != null }
+    var byPower by rememberSaveable { mutableStateOf(false) }
+    val power = watts && byPower
+    // A longer bar is better: a faster pace or more power.
+    val values = rows.map { if (power) it.power else 1 / it.pace }
+    val low = values.filterNotNull().minOrNull() ?: 0.0
+    val high = values.filterNotNull().maxOrNull() ?: 0.0
+    val color = if (power) powerViolet else splitBlue
     Text(if (byLap) "Круги" else "Отрезки", fontWeight = FontWeight.Bold, fontSize = 23.sp, lineHeight = 29.sp)
-    Spacer(Modifier.height(20.dp))
-    @Composable fun line(km: String, pace: String, width: Float?, up: String, down: String, hr: String) {
+    Spacer(Modifier.height(16.dp))
+    @Composable fun cell(text: String, width: Int, start: Boolean = false) =
+        Text(text, Modifier.width(width.dp), textAlign = if (start) TextAlign.Start else TextAlign.End,
+            fontSize = 12.sp, lineHeight = 16.sp, maxLines = 1, softWrap = false)
+    @Composable fun line(km: String, pace: String, height: String, hr: String, w: String, bar: @Composable BoxScope.() -> Unit) {
         Row(Modifier.fillMaxWidth().heightIn(min = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(km, Modifier.width(40.dp), fontSize = 12.sp, lineHeight = 16.sp)
-            Text(pace, Modifier.width(52.dp), fontSize = 12.sp, lineHeight = 16.sp)
-            Box(Modifier.weight(1f)) {
-                if (width != null) Spacer(Modifier.fillMaxWidth(width).height(16.dp)
-                    .background(splitBlue, RoundedCornerShape(4.dp)))
-            }
-            if (climbs) {
-                Text(up, Modifier.width(38.dp), textAlign = TextAlign.End, fontSize = 12.sp, lineHeight = 16.sp)
-                Text(down, Modifier.width(38.dp), textAlign = TextAlign.End, fontSize = 12.sp, lineHeight = 16.sp)
-            }
-            if (elevation) Text(up, Modifier.width(46.dp), textAlign = TextAlign.End, fontSize = 12.sp, lineHeight = 16.sp)
-            if (pulse) Text(hr, Modifier.width(42.dp), textAlign = TextAlign.End, fontSize = 12.sp, lineHeight = 16.sp)
+            cell(km, 32, start = true)
+            cell(pace, 40, start = true)
+            Box(Modifier.weight(1f).padding(end = 10.dp), content = bar)
+            if (climbs) cell(height, 50)
+            if (elevation) cell(height, 42)
+            if (pulse) cell(hr, 34)
+            if (watts) cell(w, 36)
         }
     }
-    if (climbs) line("Км", "Темп", null, "↑ м", "↓ м", "ЧСС")
-    else line("Км", "Темп", null, if (byLap) "≈ Выс." else "Выс.", "", "ЧСС")
-    HorizontalDivider(Modifier.padding(vertical = 9.dp))
-    rows.forEach { split ->
+    line("Км", "Темп", when {
+        climbs -> "↑/↓ м"
+        byLap -> "≈ Выс."
+        else -> "Выс."
+    }, "ЧСС", "Вт") {
+        if (watts) BarsButton(power) { byPower = !byPower }
+    }
+    HorizontalDivider(Modifier.padding(vertical = 8.dp))
+    rows.forEachIndexed { i, split ->
         val km = when {
             byLap -> String.format(Locale.ROOT, "%.2f", split.meters / 1000)
             split.meters >= 999.99 -> ((split.start / 1000).toInt() + 1).toString()
             split.meters < 100 -> "${split.meters.roundToInt()} м"
             else -> String.format(Locale.ROOT, "%.1f", floor(split.meters / 100) / 10)
         }
-        val ratio = if (fastest == slowest) 1.0 else
-            (1 / split.pace - 1 / slowest) / (1 / fastest - 1 / slowest)
-        val up = if (climbs) split.climb?.toString() else split.elevation?.toString()
-        line(km, duration(split.pace), (.22 + .70 * ratio).toFloat().coerceIn(.22f, .92f),
-            up ?: "—", split.descent?.toString() ?: "—", split.pulse?.toString() ?: "—")
+        val height = when {
+            climbs -> "${split.climb ?: "—"}/${split.descent ?: "—"}"
+            else -> split.elevation?.toString() ?: "—"
+        }
+        line(km, duration(split.pace), height, split.pulse?.toString() ?: "—",
+            split.power?.roundToInt()?.toString() ?: "—") {
+            val value = values[i] ?: return@line
+            val ratio = if (high == low) 1.0 else (value - low) / (high - low)
+            Spacer(Modifier.fillMaxWidth((.18 + .82 * ratio).toFloat().coerceIn(.18f, 1f)).height(12.dp)
+                .background(color, RoundedCornerShape(3.dp)))
+        }
+    }
+}
+
+// Switches the split bars between pace and power. The label names what the bars show now.
+@Composable
+private fun BarsButton(power: Boolean, toggle: () -> Unit) {
+    val ink = if (power) powerViolet else splitBlue
+    Row(Modifier.heightIn(min = 32.dp).clickable(onClickLabel = if (power) "Полоски по темпу" else "Полоски по мощности",
+        onClick = toggle).padding(end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Canvas(Modifier.size(18.dp)) {
+            val bolt = Path()
+            listOf(.62f to .04f, .18f to .58f, .48f to .58f, .38f to .96f, .82f to .4f, .52f to .4f)
+                .forEachIndexed { i, (x, y) ->
+                    if (i == 0) bolt.moveTo(size.width * x, size.height * y) else bolt.lineTo(size.width * x, size.height * y)
+                }
+            bolt.close()
+            if (power) drawPath(bolt, ink)
+            else drawPath(bolt, ink, style = Stroke(1.6.dp.toPx(), join = StrokeJoin.Round))
+        }
+        Text(if (power) "мощность" else "темп", Modifier.padding(start = 3.dp), color = ink,
+            fontSize = 11.sp, lineHeight = 14.sp, maxLines = 1, softWrap = false)
     }
 }
 
@@ -232,30 +269,26 @@ internal fun Graph(profile: Profile, channel: Channel) {
     val elevation = selected?.takeIf { !byTime }?.let { profile.heightAt(it) }
     val color = channel.color
     Row(Modifier.fillMaxWidth().heightIn(min = 70.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column {
-            Text(channel.title, fontSize = 23.sp, fontWeight = FontWeight.Bold)
-            val note = listOfNotNull(if (byTime) curveName(channel, curve) else null,
-                "расчёт Strava".takeIf { channel == Channel.POWER && profile.estimatedPower })
-            if (note.isNotEmpty()) Text(note.joinToString(" · "), fontSize = 12.sp, lineHeight = 15.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
+        Text(channel.title, fontSize = 23.sp, fontWeight = FontWeight.Bold)
+        // The label keeps its own width and never wraps. A long one may cover the free space beside it.
         Box(Modifier.weight(1f).padding(horizontal = 6.dp), contentAlignment = Alignment.Center) {
             if (selected != null) {
                 val ink = Color(0xFF15202A)
-                Column(Modifier.background(color, RoundedCornerShape(8.dp))
+                @Composable fun line(text: String, size: Int, bold: Boolean = false) = Text(text, color = ink,
+                    fontSize = size.sp, lineHeight = (size + 3).sp, maxLines = 1, softWrap = false,
+                    fontWeight = if (bold) FontWeight.Bold else null)
+                Column(Modifier.wrapContentWidth(unbounded = true).background(color, RoundedCornerShape(8.dp))
                     .padding(horizontal = 12.dp, vertical = 5.dp)) {
-                    Text("${value?.let(::label) ?: "—"} $unit", color = ink, fontSize = 16.sp,
-                        lineHeight = 19.sp, fontWeight = FontWeight.Bold)
+                    line("${value?.let(::label) ?: "—"} $unit", 16, bold = true)
                     if (byTime) {
-                        Text("за ${span(selected)}", color = ink, fontSize = 12.sp, lineHeight = 16.sp)
+                        line("за ${span(selected)}", 12)
                     } else {
-                        val altitude = when {
+                        line(String.format(Locale.ROOT, "%.2f км", selected / 1000), 12)
+                        line(when {
                             elevation == null -> "Высота —"
                             profile.byLap -> String.format(Locale.ROOT, "≈ %+.0f м от старта", elevation)
                             else -> "Высота ${elevation.roundToInt()} м"
-                        }
-                        Text(String.format(Locale.ROOT, "%.2f км", selected / 1000), color = ink, fontSize = 12.sp, lineHeight = 16.sp)
-                        Text(altitude, color = ink, fontSize = 12.sp, lineHeight = 16.sp)
+                        }, 12)
                     }
                 }
             }
@@ -266,6 +299,11 @@ internal fun Graph(profile: Profile, channel: Channel) {
             CurveButton(curve, next, channel) { chosen = next }
         }
     }
+    // Under the row, so a long curve name does not squeeze the value label.
+    val note = listOfNotNull(if (byTime) curveName(channel, curve) else null,
+        "расчёт Strava".takeIf { channel == Channel.POWER && profile.estimatedPower })
+    if (note.isNotEmpty()) Text(note.joinToString(" · "), Modifier.padding(bottom = 6.dp), fontSize = 12.sp,
+        lineHeight = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
     val heights = if (byTime) emptyList() else profile.altitude
     val base = remember(heights) { heights.minOfOrNull { it.value } ?: 0.0 }
     val peak = remember(heights) { heights.maxOfOrNull { it.value } ?: 0.0 }
@@ -336,19 +374,22 @@ internal fun Graph(profile: Profile, channel: Channel) {
             val km = (m / 1000).toString().removeSuffix(".0")
             canvas.drawText(if (interval < 1000) "${m.roundToInt()} м" else "$km км", x(m), bottom + 23.dp.toPx(), paint)
         }
-        // Terrain lies behind the data on a separate vertical scale.
+        // Terrain lies behind the data on a separate vertical scale. Its outline is drawn again
+        // over the data, so the shape of the course stays visible under any value.
         fun heightY(h: Double): Float {
             val fraction = if (peak == base) .5 else (h - base) / (peak - base)
             return bottom - (bottom - top) * (.04f + .94f * fraction.toFloat())
         }
+        val ridge = Path()
         if (heights.size > 1) {
-            val terrain = Path()
-            terrain.moveTo(x(heights.first().meters), heightY(heights.first().value))
-            for (i in 1 until heights.size) terrain.lineTo(x(heights[i].meters), heightY(heights[i].value))
-            drawPath(terrain, Color(0xFFCDCDC7).copy(alpha = .55f), style = Stroke(1.dp.toPx()))
-            terrain.lineTo(x(heights.last().meters), bottom)
-            terrain.lineTo(x(heights.first().meters), bottom)
-            terrain.close()
+            ridge.moveTo(x(heights.first().meters), heightY(heights.first().value))
+            for (i in 1 until heights.size) ridge.lineTo(x(heights[i].meters), heightY(heights[i].value))
+            val terrain = Path().apply {
+                addPath(ridge)
+                lineTo(x(heights.last().meters), bottom)
+                lineTo(x(heights.first().meters), bottom)
+                close()
+            }
             drawPath(terrain, Color(0xFF676765).copy(alpha = .44f))
         }
         if (bars) {
@@ -370,6 +411,11 @@ internal fun Graph(profile: Profile, channel: Channel) {
             path.lineTo(right, bottom)
             path.close()
             drawPath(path, color)
+        }
+        if (heights.size > 1) {
+            // A dark edge under a light line reads on red, blue and violet alike.
+            drawPath(ridge, Color.Black.copy(alpha = .28f), style = Stroke(2.6.dp.toPx(), join = StrokeJoin.Round))
+            drawPath(ridge, Color(0xFFF4F4F0).copy(alpha = .62f), style = Stroke(1.2.dp.toPx(), join = StrokeJoin.Round))
         }
         if (average != null && average > 0) drawLine(Color.White, Offset(left, y(average)), Offset(right, y(average)),
             strokeWidth = 1.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx())))

@@ -19,8 +19,8 @@ internal suspend fun TimelineState.handle(command: DebugCommand, screen: Screen)
     val target = FeedType.entries.firstOrNull { it.name.equals(command.personName, true) }?.let { store[it] } ?: store.tab
     try {
         when (command.name) {
-            "state" -> Debug.log("screen=$screen demo=$demo tab=${store.tab.type} " +
-                "selected=${selected?.id} discussion=${discussion?.id} pending=${pending?.id} layers=" +
+            "state" -> Debug.log("screen=$screen demo=$demo tab=${store.tab.type} calendar=${store.calendarOpen} " +
+                "selected=${selected?.let { "${it.id} kudos=${it.kudos} comments=${it.comments}" }} discussion=${discussion?.id} pending=${pending?.id} layers=" +
                 layers.map {
                     when (it) {
                         Layer.Discussion -> "discussion"
@@ -90,6 +90,21 @@ internal suspend fun TimelineState.handle(command: DebugCommand, screen: Screen)
                 // The set the workout screen asks for, which depends on the sport.
                 val usual = Workouts.streams(page.workout, page.streams)
                 Debug.log("Как на экране: " + withContext(Dispatchers.Default) { Debug.describeStreams(usual, page.workout) })
+            }
+            // The calendar page of a year: counts and sport types per month, no names.
+            "calendar" -> {
+                val year = command.id?.toIntOrNull() ?: java.time.YearMonth.now().year
+                val data = Workouts.calendar(year)
+                Debug.log("Календарь $year: дней=${data.days.size} тренировок=${data.days.values.sumOf { it.size }}" +
+                    data.days.entries.groupBy { it.key.monthValue }.entries.joinToString("") { (month, days) ->
+                        "\n  $month: дней=${days.size} тренировок=${days.sumOf { it.value.size }} " +
+                            "виды=${days.flatMap { it.value }.groupingBy { it.sport }.eachCount()}"
+                    } + "\nids=${data.days.values.flatten().take(5).map { it.id }}")
+            }
+            // Opens an activity the way a calendar line does.
+            "calendar_open" -> if (command.id == null) Debug.log(Debug.USAGE) else {
+                openFromCalendar(CalendarEntry(command.id, command.personName ?: "?", "Бег"), java.time.LocalDate.now())
+                Debug.log("Открыта ${selected?.id}, вне ленты=${outside != null}")
             }
             "probe_athlete" -> if (command.id == null) Debug.log(Debug.USAGE) else {
                 val html = Workouts.athleteHtml(Person(command.id, "?", null))
