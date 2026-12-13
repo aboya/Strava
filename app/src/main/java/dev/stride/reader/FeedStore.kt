@@ -48,6 +48,9 @@ internal class FeedStore(
     var selected by mutableIntStateOf(0)
     val tab get() = tabs[selected]
     val offline get() = cache == null
+    // The calendar is the tab after the feeds. The feed tab chosen before stays selected under it.
+    val calendar = CalendarState(cache == null)
+    var calendarOpen by mutableStateOf(false)
     // Form metadata comes with the HTML first page of either tab.
     val actions get() = tabs.firstNotNullOfOrNull { it.feed?.actions }
 
@@ -162,6 +165,8 @@ internal class FeedStore(
             tab.searching = false
         }
         selected = 0
+        calendar.clear()
+        calendarOpen = false
     }
 
     suspend fun forgetAll() {
@@ -194,8 +199,13 @@ internal class FeedStore(
     companion object {
         // Sample entries never touch the network or the cache.
         fun sample(scope: CoroutineScope, feed: Feed) = FeedStore(scope, null) { _, _ -> error("offline") }.apply {
-            this[FeedType.MINE].feed = feed.copy(workouts = feed.workouts.filter { it.mine })
+            val mine = feed.workouts.filter { it.mine }
+            this[FeedType.MINE].feed = feed.copy(workouts = mine)
             this[FeedType.FOLLOWING].feed = feed
+            // The sample workouts are dated today. Ids are empty, they open by title.
+            val today = java.time.LocalDate.now()
+            calendar.years[today.year] = CalendarYear(today.year,
+                mapOf(today to mine.map { CalendarEntry(it.id.orEmpty(), it.title, it.sport) }))
         }
     }
 }

@@ -47,6 +47,21 @@ internal class TimelineState(val store: FeedStore, val demo: Boolean, private va
         layers += Layer.Likers(source, comment != null)
     }
 
+    // An activity from the calendar may be missing from the loaded feeds. Then it opens from its
+    // calendar line, and the activity page fills in the rest. See outside.
+    fun openFromCalendar(entry: CalendarEntry, date: java.time.LocalDate) {
+        val loaded = store.tabs.flatMap { it.feed?.workouts.orEmpty() }
+        val known = loaded.firstOrNull { entry.id.isNotEmpty() && it.id == entry.id }
+            ?: loaded.firstOrNull { demo && it.mine && it.title == entry.name }
+        if (known == null && (demo || entry.id.isEmpty())) return
+        outside = if (known == null) entry.id else null
+        selected = known ?: Workout(entry.id, "Вы", entry.name, entry.sport, calendarDate(date), emptyList(), 0, 0, mine = true)
+    }
+
+    // Id of an open activity that no feed has. Its counters come from its page.
+    var outside: String? = null
+        private set
+
     fun openPhotos(item: Workout, start: Int) {
         layers += Layer.Photos(item.photos, start)
     }

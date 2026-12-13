@@ -126,6 +126,12 @@ internal object Workouts {
 
     suspend fun activityHtml(id: String) = request(activity(id))
 
+    suspend fun calendar(year: Int): CalendarYear {
+        require(year in 1990..2200)
+        val html = request("$ORIGIN/athlete/calendar/$year")
+        return withContext(Dispatchers.Default) { requireNotNull(CalendarParser.parse(html, year)) }
+    }
+
     suspend fun details(item: Workout): Details {
         val html = activityHtml(requireNotNull(item.id))
         return withContext(Dispatchers.Default) { WorkoutHtml.details(html, item) }
