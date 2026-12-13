@@ -10,20 +10,25 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
 internal sealed interface Layer {
-    data object Discussion : Layer
+    class Discussion(item: Workout) : Layer {
+        var workout by mutableStateOf(item)
+        var error by mutableStateOf<String?>(null)
+    }
+    class Detail(item: Workout, val fromLink: Boolean = false) : Layer {
+        var workout by mutableStateOf(item)
+    }
     data class Likers(val source: LikeSource?, val reply: Boolean) : Layer
-    data class Athlete(val person: Person) : Layer
-    data class Photos(val photos: List<Photo>, val start: Int) : Layer
+    class Athlete(val person: Person) : Layer {
+        var graph by mutableStateOf<Graph?>(null)
+    }
+    data class Photos(val photos: List<Photo>, val start: Int, val workouts: Map<String, Workout>) : Layer
 }
 
 // What is open above the feed and the social actions on it. The feed itself lives in FeedStore.
 internal class TimelineState(val store: FeedStore, val demo: Boolean, private val scope: CoroutineScope) {
     val snackbar = SnackbarHostState()
     var selected by mutableStateOf<Workout?>(null)
-    var discussion by mutableStateOf<Workout?>(null)
-        private set
-    var error by mutableStateOf<String?>(null)
-        private set
+    val discussion get() = layers.filterIsInstance<Layer.Discussion>().lastOrNull()?.workout
     var pending by mutableStateOf<Workout?>(null)
         private set
     var demoChanges by mutableStateOf<Changes?>(null)
@@ -32,10 +37,16 @@ internal class TimelineState(val store: FeedStore, val demo: Boolean, private va
     val pinned get() = selected != null || layers.isNotEmpty()
 
     fun openComments(item: Workout) {
-        error = null
-        discussion = item
-        layers.remove(Layer.Discussion)
-        layers += Layer.Discussion
+        layers += Layer.Discussion(item)
+    }
+
+    fun openAthlete(person: Person) {
+        if ((layers.lastOrNull() as? Layer.Athlete)?.person?.id != person.id) layers += Layer.Athlete(person)
+    }
+
+    fun author(item: Workout): Person? {
+        val id = item.athleteId ?: if (item.mine) store.tabs.firstNotNullOfOrNull { it.feed?.athlete } else null
+        return id?.let { Person(it, item.author, item.avatar) }
     }
 
     fun openLikers(item: Workout, comment: Comment? = null) {
@@ -63,39 +74,60 @@ internal class TimelineState(val store: FeedStore, val demo: Boolean, private va
         private set
 
     fun openPhotos(item: Workout, start: Int) {
-        layers += Layer.Photos(item.photos, start)
+        layers += Layer.Photos(item.photos, start, item.photos.associate { it.url to item })
+    }
+
+    fun openLinkedWorkout(item: Workout) {
+        val known = layers.filterIsInstance<Layer.Athlete>().asReversed()
+            .firstNotNullOfOrNull { it.graph?.workouts?.find { workout -> workout.same(item) } }
+            ?: store.tabs.firstNotNullOfOrNull { it.feed?.workouts?.find { workout -> workout.same(item) } }
+        layers += Layer.Detail(known ?: item, fromLink = known == null)
     }
 
     suspend fun people(source: LikeSource?): List<Person> =
         if (source == null) demoPeople else Workouts.likers(source, store.actions)
 
     fun pop() {
-        if (layers.removeAt(layers.lastIndex) == Layer.Discussion) discussion = null
+        if (layers.isNotEmpty()) layers.removeAt(layers.lastIndex)
     }
 
     // The newest copy of a workout replaces the loaded ones everywhere it is shown.
     fun replace(item: Workout, change: (Workout) -> Workout) {
         store.update(item, change)
         selected?.takeIf { it.same(item) }?.let { selected = change(it) }
-        discussion?.takeIf { it.same(item) }?.let { discussion = change(it) }
+        for (layer in layers) when (layer) {
+            is Layer.Discussion -> if (layer.workout.same(item)) layer.workout = change(layer.workout)
+            is Layer.Detail -> if (layer.workout.same(item)) layer.workout = change(layer.workout)
+            is Layer.Athlete -> layer.graph?.let { graph ->
+                if (graph.workouts.any { it.same(item) }) layer.graph = graph.copy(
+                    workouts = graph.workouts.map { if (it.same(item)) change(it) else it })
+            }
+            else -> Unit
+        }
     }
 
     fun submit(item: Workout, action: SocialAction) {
         if (pending != null) return
         pending = item
-        error = null
+        val thread = (layers.lastOrNull() as? Layer.Discussion)?.takeIf { it.workout.same(item) }
+        thread?.error = null
         val actions = store.actions
         scope.launch {
             try {
                 val result = when {
                     !demo -> Workouts.submit(item, requireNotNull(actions), action)
                     action is SocialAction.Write -> item.withComment(Comment(System.nanoTime().toString(),
-                        "Вы", null, action.text.trim(), java.time.Instant.now(), 0, false))
+                        "Вы", null, action.text.trim(), java.time.Instant.now(), 0, false, demoPeople.last(), deletable = true))
+                    action is SocialAction.Delete -> action.removeFrom(item)
                     else -> action.confirmed(item, """{"success":true}""")
                 }
                 replace(item) {
-                    it.copy(kudos = result.kudos, liked = result.liked, canLike = result.canLike,
-                        thread = result.thread, comments = result.comments)
+                    when (action) {
+                        SocialAction.Kudos -> it.copy(kudos = result.kudos, liked = result.liked, canLike = result.canLike)
+                        is SocialAction.Delete -> if (it.thread.none { message -> message.id == action.id }) it else
+                            it.copy(thread = it.thread.filterNot { message -> message.id == action.id }, comments = result.comments)
+                        else -> it.copy(thread = result.thread, comments = result.comments)
+                    }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -106,7 +138,7 @@ internal class TimelineState(val store: FeedStore, val demo: Boolean, private va
                     is HttpFailure -> "Strava отклонила запрос (HTTP ${failure.status}). Обновите ленту перед повтором."
                     else -> "Нет подтверждения от Strava. Обновите ленту перед повтором."
                 }
-                if (discussion == item) error = message else scope.launch { snackbar.showSnackbar(message) }
+                if (thread != null && thread in layers) thread.error = message else scope.launch { snackbar.showSnackbar(message) }
             } finally {
                 pending = null
             }

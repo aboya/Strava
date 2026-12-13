@@ -23,7 +23,7 @@ internal object Debug {
     val commands = MutableSharedFlow<DebugCommand>(extraBufferCapacity = 8)
 
     const val USAGE = "cmd: state | feed [name=mine|following] | more [name=…] | refresh [name=…] | discussion id=A | likers id=A [comment=C] | " +
-        "athlete id=P [name=N] | back | fetch_likers id=A | fetch_likers comment=C | probe_athlete id=P | " +
+        "athlete id=P [name=N] | back | fetch_likers id=A | fetch_likers comment=C | probe_athlete id=P | my_profile | profile_tabs | workout_results | " +
         "probe_streams id=A | probe_activity id=A | calendar [id=YEAR] | calendar_open id=A"
 
     fun log(text: String) {

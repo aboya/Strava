@@ -5,8 +5,12 @@ import android.webkit.CookieManager
 import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.IOException
@@ -20,6 +24,17 @@ internal object Workouts {
         .callTimeout(30, TimeUnit.SECONDS)
         .followRedirects(false)
         .retryOnConnectionFailure(false)
+        .build()
+
+    private val profileHttp = http.newBuilder()
+        .readTimeout(40, TimeUnit.SECONDS)
+        .callTimeout(50, TimeUnit.SECONDS)
+        .build()
+
+    // Large collections are rendered server-side in one response.
+    private val trophyHttp = profileHttp.newBuilder()
+        .readTimeout(90, TimeUnit.SECONDS)
+        .callTimeout(100, TimeUnit.SECONDS)
         .build()
 
     // Public CDN pictures do not change under one address, so they stay on disk for a month
@@ -64,7 +79,7 @@ internal object Workouts {
     }
 
     private suspend fun request(url: String, edit: EditForm? = null, changes: Changes? = null,
-                                configure: Request.Builder.() -> Unit = {}): String {
+                                client: OkHttpClient = http, configure: Request.Builder.() -> Unit = {}): String {
         val cookies = CookieManager.getInstance()
         val session = cookies.getCookie(url) ?: throw LoginRequired()
         val request = Request.Builder().url(url).header("Cookie", session).apply {
@@ -79,7 +94,7 @@ internal object Workouts {
             configure()
         }.build()
         val (body, updates) = withContext(Dispatchers.IO) {
-            http.newCall(request).execute().use { response ->
+            client.newCall(request).execute().use { response ->
                 val target = response.header("Location")?.let { request.url.resolve(it) }
                 if (response.code == 401 || target?.let { Navigation.loginPage(it.toString()) || it.toString() == "$ORIGIN/" } == true)
                     throw LoginRequired()
@@ -119,10 +134,42 @@ internal object Workouts {
 
     suspend fun athleteHtml(person: Person) = request(person.url)
 
-    suspend fun athlete(person: Person): AthletePage {
-        val html = athleteHtml(person)
-        return withContext(Dispatchers.Default) { parseAthletePage(html, person.id) }
+    private suspend fun <T> athleteData(person: Person, path: String, ajax: Boolean = false,
+                                       client: OkHttpClient = profileHttp, parse: (String) -> T): T {
+        val body = request(person.url + path, client = client) {
+            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
+            header("Accept-Language", "en-US")
+            header("Referer", if (path.isEmpty()) DASHBOARD else person.url)
+            if (ajax) {
+                header("X-Requested-With", "XMLHttpRequest")
+                header("Accept", "text/javascript, application/javascript, application/ecmascript, application/x-ecmascript")
+            } else {
+                header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            }
+        }
+        return withContext(Dispatchers.Default) { parse(body) }
     }
+
+    suspend fun athlete(person: Person) = athleteData(person, "") { AthleteParser.overview(it, person.id) }
+
+    suspend fun interval(person: Person, previous: Graph, choice: IntervalChoice) =
+        athleteData(person, choice.path(previous.choice) + "&_=" + System.currentTimeMillis(), true) {
+            AthleteParser.interval(it, person.id, previous, choice)
+        }
+
+    suspend fun trophies(person: Person) = athleteData(person, "/trophy-case", client = trophyHttp, parse = AthleteTabs::trophies)
+
+    private fun paging(page: Int) = if (page > 1) "&page=$page&page_uses_modern_javascript=true" else ""
+
+    suspend fun connections(person: Person, type: Connections, page: Int) =
+        athleteData(person, "/follows?type=${type.wire}" + paging(page), parse = AthleteTabs::people)
+
+    suspend fun segments(person: Person, top: Boolean, sport: SegmentSport, page: Int) =
+        athleteData(person, "/segments/leader?top_tens=$top" +
+            (sport.code?.let { "&activity_types%5B%5D=$it" } ?: "") + paging(page), parse = AthleteTabs::segments)
+
+    suspend fun stats(person: Person, year: Int?) = athleteData(person,
+        "/profile_sidebar_comparison?hl=en-US" + (year?.let { "&ytd_year=$it" } ?: ""), true) { AthleteTabs.stats(it, year) }
 
     suspend fun activityHtml(id: String) = request(activity(id))
 
@@ -144,6 +191,20 @@ internal object Workouts {
         header("Accept", "text/javascript, application/javascript, application/ecmascript, application/x-ecmascript")
         header("Referer", activity(id))
         metadata?.applyTo(this)
+    }
+
+    suspend fun bestEfforts(details: Details): List<ResultRow> {
+        val id = requireNotNull(details.workout.id)
+        val body = request("$ORIGIN/api/next/data/activities/best-efforts", client = profileHttp) {
+            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
+            header("Accept", "application/json, text/plain, */*")
+            header("X-Requested-With", "XMLHttpRequest")
+            header("Origin", ORIGIN)
+            header("Referer", "${activity(id)}/best-efforts")
+            details.streams?.applyTo(this)
+            post(ResultParser.request(id).toRequestBody("application/json".toMediaType()))
+        }
+        return withContext(Dispatchers.Default) { ResultParser.best(body) }
     }
 
     suspend fun laps(details: Details): Profile? {
@@ -197,10 +258,14 @@ internal object Workouts {
         }
     )
 
+    // Keep scrolling through a large grid from queuing dozens of simultaneous CDN downloads.
+    private val trophyDownloads = Semaphore(4)
+    suspend fun trophyIcon(url: String) = trophyDownloads.withPermit { thumbnail(url) }
+
     suspend fun thumbnail(url: String) = withContext(Dispatchers.IO) {
         val address = url.toHttpUrlOrNull() ?: return@withContext null
         if (!address.isHttps || address.port != 443 ||
-            address.host !in setOf("dgalywyr863hv.cloudfront.net", "lh3.googleusercontent.com")) return@withContext null
+            address.host !in setOf("dgalywyr863hv.cloudfront.net", "lh3.googleusercontent.com", "lh6.googleusercontent.com")) return@withContext null
         thumbnails.get(url)?.let { return@withContext it }
         image(address, 4194304, 256)?.also { thumbnails.put(url, it) }
     }

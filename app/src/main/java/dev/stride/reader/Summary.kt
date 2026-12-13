@@ -26,7 +26,7 @@ internal fun Section(content: @Composable ColumnScope.() -> Unit) {
 
 @Composable
 internal fun Summary(item: Workout, profile: Profile?, busy: Boolean, like: () -> Unit, likers: () -> Unit,
-                     comments: () -> Unit) {
+                     comments: () -> Unit, author: Person?, athlete: (Person) -> Unit) {
     val context = LocalContext.current
     val url = item.id?.let { "$ORIGIN/activities/$it" }
     fun open(link: String) {
@@ -38,7 +38,7 @@ internal fun Summary(item: Workout, profile: Profile?, busy: Boolean, like: () -
     }
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Avatar(item.author, item.avatar, Modifier.size(48.dp))
+            AuthorAvatar(item, author, athlete, Modifier.size(48.dp))
             Column(Modifier.weight(1f).padding(start = 12.dp)) {
                 Text(item.author, fontWeight = FontWeight.Bold, fontSize = 14.sp, lineHeight = 18.sp)
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -91,7 +91,7 @@ internal fun Summary(item: Workout, profile: Profile?, busy: Boolean, like: () -
                 Text(name, Modifier.padding(start = 12.dp), fontSize = 15.sp)
             }
         }
-        equipment(sportIcon(item.sport), item.gear)
+        equipment(if (item.usesShoes) R.drawable.ic_shoe else sportIcon(item.sport), item.gear)
         equipment(R.drawable.ic_sensor, item.device)
         Box(Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp)) {
             SocialButtons(item, busy, like, likers, comments, compact = false, share = if (url == null) null else ({

@@ -88,6 +88,28 @@ class WorkoutTest {
         </form>
     """
 
+    @Test fun changingAndClearingShoesUsesOneValueFromTheLiveForm() {
+        val options = form.replace("<select name=\"activity[athlete_gear_id]\">", """
+            <select disabled name="activity[athlete_gear_id]">
+            <option value=""></option>
+            <option value="10">Road &amp; Track</option>
+            <option value="11" disabled>Retired</option>
+        """)
+        val editor = WorkoutHtml.edit(options, "42")
+        assertEquals("9", editor.initial.shoeId)
+        assertEquals("Road & Track", editor.shoes["10"])
+        fun fields(id: String, sport: String = "Run", edit: EditForm = editor): List<String> {
+            val body = edit.body(edit.initial.copy(shoeId = id, sport = sport, tags = emptySet()))
+            return (0 until body.size).filter { body.name(it) == "activity[athlete_gear_id]" }.map { body.value(it) }
+        }
+        assertEquals(listOf("10"), fields("10"))
+        assertEquals(listOf(""), fields(""))
+        assertThrows(IllegalArgumentException::class.java) { fields("11") }
+        assertThrows(IllegalArgumentException::class.java) { fields("99") }
+        val mixed = WorkoutHtml.edit(options.replace("Run</option>", "Run</option><option value='Ride'>Ride</option>"), "42")
+        assertTrue(fields("10", "Ride", mixed).isEmpty())
+    }
+
     @Test fun editingPreservesOtherFieldsAndDoesNotPublishPrivateNotes() {
         val editor = WorkoutHtml.edit(form, "42")
         val initial = editor.initial

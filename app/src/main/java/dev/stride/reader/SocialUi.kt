@@ -38,6 +38,13 @@ internal fun remoteThumbnail(url: String?): ImageBitmap? {
 }
 
 @Composable
+internal fun AuthorAvatar(workout: Workout, author: Person?, open: (Person) -> Unit, modifier: Modifier) {
+    val clickable = if (author == null) modifier else modifier.clip(CircleShape)
+        .clickable(onClickLabel = "Открыть профиль") { open(author) }
+    Avatar(workout.author, workout.avatar, clickable)
+}
+
+@Composable
 internal fun Avatar(name: String, url: String?, modifier: Modifier) {
     val colors = MaterialTheme.colorScheme
     val photo = remoteThumbnail(url)

@@ -51,7 +51,8 @@ data class Workout(
     val thread: List<Comment> = emptyList(),
     val photos: List<Photo> = emptyList(),
     // Position in the feed from cursorData. Null outside the feed.
-    val position: Position? = null
+    val position: Position? = null,
+    val athleteId: String? = null
 )
 
 enum class FeedType(val wire: String, val label: String) {
@@ -187,7 +188,7 @@ object FeedParser {
         return Position(updated, data.string("rank").toBigDecimalOrNull()?.toLong())
     }
 
-    private fun workout(activity: JsonObject): Workout {
+    internal fun workout(activity: JsonObject): Workout {
         val stats = activity.get("stats")?.takeIf { it.isJsonArray }?.asJsonArray
             ?.filter { it.isJsonObject }
             ?.associate { it.asJsonObject.string("key") to metricText(it.asJsonObject.string("value")) }
@@ -207,6 +208,7 @@ object FeedParser {
             description = activity.string("description"),
             location = child("timeAndLocation").string("location"),
             device = activity.string("deviceName"),
+            athleteId = child("athlete").string("athleteId").takeIf { it.matches(Regex("[0-9]{1,20}")) },
             avatar = child("athlete").string("avatarUrl").ifBlank { null },
             elapsedSeconds = activity.string("elapsedTime").toIntOrNull(),
             challenge = child("maharajAchievement")?.takeIf { it.string("type") == "challenge_completion" }
