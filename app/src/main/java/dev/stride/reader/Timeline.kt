@@ -47,28 +47,44 @@ internal fun Timeline(session: Session) {
     val current = state.selected
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         if (current != null) {
-            WorkoutScreen(current, state.demo, state.demoChanges, state.pending != null,
-                { state.submit(current, SocialAction.Kudos) }, { state.openLikers(current) },
-                { state.openComments(current) }, session::expired, { state.selected = null },
-                // The activity page is newer than the feed entry: its title and description go back to the feed.
-                { page ->
-                    if (state.outside != null && state.outside == current.id) {
-                        state.selected = current.copy(kudos = page.kudos, comments = page.comments,
-                            commentsEnabled = page.commentsEnabled)
-                    } else if (page.title != current.title || page.description.isNotBlank() && page.description != current.description) {
-                        store.update(current) { it.copy(title = page.title, description = page.description.ifBlank { it.description }) }
-                    }
-                }
-            ) { saved, changes ->
-                if (state.demo) state.demoChanges = changes
-                state.replace(current) { saved }
+            WorkoutDetail(session, state, current, state.outside == current.id && current.id != null, null) {
+                state.selected = null
             }
-            SnackbarHost(state.snackbar, Modifier.align(Alignment.BottomCenter))
         } else {
             FeedPage(session, state)
         }
         Layers(session, state)
+        if (state.pinned) SnackbarHost(state.snackbar, Modifier.align(Alignment.BottomCenter))
     }
+}
+
+@Composable
+private fun WorkoutDetail(session: Session, state: TimelineState, current: Workout, outside: Boolean,
+                          detail: Layer.Detail?, back: () -> Unit) {
+    WorkoutScreen(current, state.demo, state.demoChanges, state.pending != null,
+        { state.submit(current, SocialAction.Kudos) }, { state.openLikers(current) },
+        { state.openComments(current) }, session::expired, back, state::author, state::openAthlete,
+        { page ->
+            if (detail?.fromLink == true) {
+                detail.workout = page
+            } else if (outside) {
+                state.selected = current.copy(kudos = page.kudos, comments = page.comments,
+                    commentsEnabled = page.commentsEnabled, athleteId = page.athleteId)
+            } else if (page.title != current.title || page.description.isNotBlank() && page.description != current.description) {
+                state.replace(current) { it.copy(title = page.title, description = page.description.ifBlank { it.description }) }
+            }
+        }
+    ) { saved, changes ->
+        if (state.demo) state.demoChanges = changes
+        state.replace(current) { it.copy(title = saved.title, description = saved.description, sport = saved.sport, gear = saved.gear) }
+    }
+}
+
+@Composable
+internal fun TimelineCard(workout: Workout, state: TimelineState, details: () -> Unit) {
+    WorkoutCard(workout, state.demo, state.pending != null, { state.submit(workout, SocialAction.Kudos) },
+        { state.openLikers(workout) }, { state.openComments(workout) }, { state.openPhotos(workout, it) },
+        state.author(workout), state::openAthlete, details)
 }
 
 @Composable
@@ -77,16 +93,17 @@ private fun Layers(session: Session, state: TimelineState) {
         key(level, layer) {
             BackHandler { state.pop() }
             when (layer) {
-                Layer.Discussion -> state.discussion?.let { item ->
-                    Discussion(item, state.demo, state.pending != null, state.error,
+                is Layer.Detail -> WorkoutDetail(session, state, layer.workout, false, layer, state::pop)
+                is Layer.Discussion -> layer.workout.let { item ->
+                    Discussion(item, state.demo, state.pending != null, layer.error,
                         { state.people(if (state.demo) null else LikeSource.Activity(requireNotNull(item.id))) },
                         state::pop, { state.submit(item, SocialAction.Kudos) }, { state.openLikers(item, it) },
-                        { state.layers += Layer.Athlete(it) }) { state.submit(item, it) }
+                        state::openAthlete) { state.submit(item, it) }
                 }
                 is Layer.Likers -> LikersScreen(if (layer.reply) "Лайки комментария" else "Лайки",
-                    { state.people(layer.source) }, session::expired, state::pop) { state.layers += Layer.Athlete(it) }
-                is Layer.Athlete -> AthleteScreen(layer.person, state.demo, session::expired, state::pop)
-                is Layer.Photos -> PhotoViewer(layer.photos, layer.start, state::pop)
+                    { state.people(layer.source) }, session::expired, state::pop, state::openAthlete)
+                is Layer.Athlete -> AthleteScreen(layer, state, session::expired)
+                is Layer.Photos -> PhotoViewer(layer, state::pop, state::openLinkedWorkout)
             }
         }
     }
@@ -172,7 +189,7 @@ private fun FeedPage(session: Session, state: TimelineState) {
             CalendarPage(store.calendar, session::expired, state::openFromCalendar)
             return@Column
         }
-        SnackbarHost(state.snackbar)
+        if (!state.pinned) SnackbarHost(state.snackbar)
         if (state.pending != null) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
         if (tab.failed == FeedTab.Request.REFRESH) {
             TextButton(onClick = { store.retry(tab, session::expired) }, modifier = Modifier.fillMaxWidth()) {
@@ -192,10 +209,7 @@ private fun FeedPage(session: Session, state: TimelineState) {
                         modifier = Modifier.padding(24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 itemsIndexed(workouts, key = { index, workout -> workout.id ?: "index-$index" }) { _, workout ->
-                    WorkoutCard(workout, demo, state.pending != null, { state.submit(workout, SocialAction.Kudos) },
-                        { state.openLikers(workout) }, { state.openComments(workout) }, { state.openPhotos(workout, it) }) {
-                        state.selected = workout
-                    }
+                    TimelineCard(workout, state) { state.selected = workout }
                 }
                 if (!demo && feed != null && query.isBlank()) item(key = "end") {
                     FeedEnd(tab) { store.retry(tab, session::expired) }

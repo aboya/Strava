@@ -30,6 +30,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
@@ -40,7 +41,7 @@ private const val TILE_EDGE = 1024
 private const val FULL_EDGE = 2048
 
 @Composable
-private fun remotePhoto(url: String, edge: Int): ImageBitmap? {
+internal fun remotePhoto(url: String, edge: Int): ImageBitmap? {
     var image by remember(url, edge) { mutableStateOf(Workouts.cachedPhoto(url, edge) ?: Workouts.cachedPhoto(url, TILE_EDGE)) }
     LaunchedEffect(url, edge) {
         try {
@@ -82,15 +83,26 @@ internal fun FeedMedia(item: Workout, demo: Boolean, open: (Int) -> Unit) {
 }
 
 @Composable
-private fun VideoBadge() {
+internal fun VideoBadge() {
     Box(Modifier.size(44.dp).background(Color.Black.copy(alpha = .55f), CircleShape), contentAlignment = Alignment.Center) {
         Icon(Icons.Default.PlayArrow, "Видео", Modifier.size(28.dp), Color.White)
     }
 }
 
+@Composable
+internal fun PhotoWorkoutButton(workout: Workout, modifier: Modifier, open: (Workout) -> Unit) {
+    IconButton(onClick = { open(workout) }, modifier = modifier.size(48.dp)) {
+        Icon(painterResource(sportIcon(workout.sport)), "Открыть тренировку",
+            Modifier.size(32.dp).background(Color.Black.copy(alpha = .7f), CircleShape).padding(6.dp),
+            tint = Color.White)
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun PhotoViewer(photos: List<Photo>, start: Int, back: () -> Unit) {
+internal fun PhotoViewer(layer: Layer.Photos, back: () -> Unit, open: (Workout) -> Unit) {
+    val photos = layer.photos
+    val start = layer.start
     val pager = rememberPagerState(initialPage = start.coerceIn(0, max(0, photos.lastIndex))) { photos.size }
     Surface(Modifier.fillMaxSize(), color = Color.Black, contentColor = Color.White) {
         Box(Modifier.fillMaxSize()) {
@@ -101,6 +113,9 @@ internal fun PhotoViewer(photos: List<Photo>, start: Int, back: () -> Unit) {
                 verticalAlignment = Alignment.CenterVertically) {
                 BackButton(back)
                 Text("${pager.currentPage + 1} из ${photos.size}", Modifier.weight(1f), fontSize = 17.sp)
+                layer.workouts[photos[pager.currentPage].url]?.let { workout ->
+                    PhotoWorkoutButton(workout, Modifier, open)
+                }
             }
             if (photos.getOrNull(pager.currentPage)?.video == true) {
                 Text("Видео: показан кадр. Просмотр доступен в Strava.",

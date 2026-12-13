@@ -6,7 +6,7 @@ import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
 
 internal data class Details(val workout: Workout, val editable: Boolean, val streams: StreamHeaders? = null,
-                            val showLaps: Boolean = false)
+                            val showLaps: Boolean = false, val segments: List<ResultRow> = emptyList())
 
 internal class StreamHeaders(private val csrf: String) {
     fun applyTo(builder: okhttp3.Request.Builder) {
@@ -21,8 +21,12 @@ internal data class Changes(
     val visibility: String,
     val effort: Int?,
     val tags: Set<String>,
-    val sport: String
+    val sport: String,
+    val shoeId: String? = null
 )
+
+internal val shoeSports = setOf("Run", "TrailRun", "VirtualRun", "Walk", "Hike")
+internal val Workout.usesShoes get() = shoeSports.any { (FeedParser.sports[it] ?: it) == sport }
 
 internal data class Tag(val value: String, val sports: Set<String>)
 
@@ -31,7 +35,8 @@ internal class EditForm(
     val audiences: List<String>,
     val sports: List<String>,
     val tags: List<Tag>,
-    private val preserved: List<Pair<String, String>>
+    private val preserved: List<Pair<String, String>>,
+    val shoes: Map<String, String> = emptyMap()
 ) {
     fun body(changes: Changes): FormBody {
         require(changes.name.isNotBlank() && changes.visibility in audiences && changes.sport in sports)
@@ -45,6 +50,11 @@ internal class EditForm(
             add("activity[visibility]", changes.visibility)
             add("activity[perceived_exertion]", changes.effort?.toString().orEmpty())
             add("activity[sport_type]", changes.sport)
+            if (changes.sport in shoeSports && shoes.isNotEmpty()) {
+                val id = requireNotNull(changes.shoeId)
+                require(id in shoes)
+                add("activity[athlete_gear_id]", id)
+            }
             add("activity[tags][]", "")
             changes.tags.forEach { add("activity[tags][]", it) }
         }.build()
@@ -52,6 +62,8 @@ internal class EditForm(
 }
 
 internal object WorkoutHtml {
+    private val staticMap = Regex("""\.staticMapUrl\(\s*['"](https://d3o5xota0a1fcr\.cloudfront\.net/[^'"\s]+)['"]\s*\)""")
+
     fun details(source: String, item: Workout): Details {
         val page = Jsoup.parse(source)
         val title = page.selectFirst(".activity-summary .activity-name")?.text()
@@ -80,23 +92,29 @@ internal object WorkoutHtml {
                 metric("$prefix $label".trim(), cell.text())
             }
         }
-        val canEdit = item.mine && item.id != null &&
-            page.select("a[href]").any { it.attr("href") == "/activities/${item.id}/edit" }
-        val gear = page.selectFirst(".gear-section span")?.text()?.takeUnless { it in listOf("—", "-") }.orEmpty()
+        val gearBlock = page.selectFirst(".activity-stats .gear-name")
+        val gear = (gearBlock?.selectFirst("span") ?: gearBlock ?: page.selectFirst(".gear-section span"))
+            ?.text()?.takeUnless { it in listOf("—", "-") }.orEmpty()
+        val scripts = page.select("script").map { it.data() }
+        val map = item.mapUrl ?: scripts.firstNotNullOfOrNull { staticMap.find(it)?.groupValues?.get(1) }
         // Counters and the owner from the kudos block. An activity opened outside the feed has nothing else.
         val social = page.selectFirst("[data-react-class=ADPKudosAndComments]")?.attr("data-react-props")
             ?.let { runCatching { JsonParser.parseString(it).asJsonObject }.getOrNull() }
         fun text(key: String) = social?.get(key)?.takeIf { it.isJsonPrimitive }?.asString?.trim()
-        val workout = item.copy(title = title, description = description, gear = gear,
+        val mine = text("ownedByCurrentAthlete")?.toBooleanStrictOrNull() ?: item.mine
+        val canEdit = mine && item.id != null &&
+            page.select("a[href]").any { it.attr("href") == "/activities/${item.id}/edit" }
+        val workout = item.copy(mine = mine, title = title, description = description, gear = gear, mapUrl = map,
             metrics = stats.ifEmpty { item.metrics },
             kudos = text("kudosCount")?.toIntOrNull() ?: item.kudos,
             comments = text("commentsCount")?.toIntOrNull() ?: item.comments,
             commentsEnabled = text("commentsEnabled")?.toBooleanStrictOrNull() ?: item.commentsEnabled,
+            athleteId = text("ownerAthleteId")?.takeIf { it.matches(Regex("[0-9]{1,20}")) } ?: item.athleteId,
             author = text("ownerName")?.takeIf { it.isNotEmpty() } ?: item.author,
             avatar = text("ownerAvatarUrl")?.takeIf { it.startsWith("https://") } ?: item.avatar)
         return Details(workout, canEdit,
             page.selectFirst("meta[name=csrf-token]")?.attr("content")?.takeIf { it.isNotBlank() }?.let(::StreamHeaders),
-            Regex(""""showLaps"\s*:\s*true""").containsMatchIn(source))
+            Regex(""""showLaps"\s*:\s*true""").containsMatchIn(source), ResultParser.segments(scripts))
     }
 
     // Only carry controls belonging to this activity's live edit form.
@@ -128,6 +146,12 @@ internal object WorkoutHtml {
         }
         val audiences = visibility.getAsJsonArray("options").map { it.asJsonObject["value"].asString }
         val sport = selected("sport_type")
+        // Strava enables the run selector in JavaScript after the sport has been chosen.
+        val shoeSelect = form.select("select[name]").singleOrNull { it.attr("name") == "activity[athlete_gear_id]" }
+        val shoeOptions = shoeSelect?.select("option[value]").orEmpty()
+        val shoeId = shoeOptions.firstOrNull { it.hasAttr("selected") }?.value()
+        val shoes = shoeOptions.filter { !it.hasAttr("disabled") || it.hasAttr("selected") }
+            .associate { it.value() to if (it.value().isBlank()) "Не указаны" else it.text() }
         val initial = Changes(
             input("activity[name]").value(),
             description["activityDescription"].takeUnless { it.isJsonNull }?.asString.orEmpty(),
@@ -135,7 +159,7 @@ internal object WorkoutHtml {
             visibility["selectedValue"].asString,
             component("PerceivedExertionInput")["perceivedExertion"].takeUnless { it.isJsonNull }?.asInt,
             options.filter { it["selected"].asBoolean }.map { it["gqlString"].asString }.toSet(),
-            sport
+            sport, shoeId ?: shoes.keys.firstOrNull()
         )
         require(initial.visibility in audiences)
         val preserved = buildList {
@@ -150,14 +174,13 @@ internal object WorkoutHtml {
             add("activity[trainer]" to if (trainer) "1" else "0")
             for (select in form.select("select[name]")) {
                 val key = select.attr("name")
-                if (key !in setOf("activity[bike_id]", "activity[athlete_gear_id]", "activity[selected_polyline_style]")) continue
+                if (key !in setOf("activity[bike_id]", "activity[selected_polyline_style]")) continue
                 val value = select.selectFirst("option[selected]")?.value().orEmpty()
-                if (!select.hasAttr("disabled") || value.isNotEmpty() ||
-                    key == "activity[athlete_gear_id]" && sport in setOf("Run", "TrailRun", "Walk", "Hike")) {
+                if (!select.hasAttr("disabled") || value.isNotEmpty()) {
                     add(key to value)
                 }
             }
         }
-        return EditForm(initial, audiences, options("sport_type").map { it.value() }, tags, preserved)
+        return EditForm(initial, audiences, options("sport_type").map { it.value() }, tags, preserved, shoes)
     }
 }

@@ -125,11 +125,12 @@ internal data class AthletePage(
     val empty get() = this == AthletePage()
 }
 
-// The dumps contain no athlete page. These selectors are assumptions based on the classic
-// profile layout. Every field is optional, and counters are accepted only from links of this athlete.
 internal fun parseAthletePage(html: String, id: String): AthletePage {
+    return parseAthletePage(Jsoup.parse(html), id)
+}
+
+internal fun parseAthletePage(page: Element, id: String): AthletePage {
     require(id.matches(numericId))
-    val page = Jsoup.parse(html)
     fun meta(property: String) = page.selectFirst("meta[property=$property][content]")?.attr("content")
         ?.trim()?.ifBlank { null }
     fun count(type: String) = page.select("a[href*=/athletes/$id/follows?type=$type]").firstNotNullOfOrNull {
@@ -139,7 +140,8 @@ internal fun parseAthletePage(html: String, id: String): AthletePage {
     return AthletePage(
         name = heading?.selectFirst(".athlete-name")?.text()?.ifBlank { null }
             ?: meta("og:title")?.substringBefore(" | ")?.ifBlank { null },
-        avatar = meta("og:image")?.takeIf { it.contains("/athletes/$id/") },
+        avatar = heading?.selectFirst("[data-react-class=AvatarWrapper]")?.reactProps().field("src").ifBlank { null }
+            ?: meta("og:image")?.takeIf { it.contains("/athletes/$id/") },
         location = heading?.selectFirst(".location")?.text()?.ifBlank { null },
         bio = heading?.selectFirst(".description-content")?.text()?.ifBlank { null },
         followers = count("followers"),

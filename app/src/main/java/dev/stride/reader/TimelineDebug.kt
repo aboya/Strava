@@ -23,7 +23,8 @@ internal suspend fun TimelineState.handle(command: DebugCommand, screen: Screen)
                 "selected=${selected?.let { "${it.id} kudos=${it.kudos} comments=${it.comments}" }} discussion=${discussion?.id} pending=${pending?.id} layers=" +
                 layers.map {
                     when (it) {
-                        Layer.Discussion -> "discussion"
+                        is Layer.Detail -> "detail"
+                        is Layer.Discussion -> "discussion"
                         is Layer.Likers -> "likers(${it.source?.path})"
                         is Layer.Athlete -> "athlete(${it.person.id})"
                         is Layer.Photos -> "photos(${it.start + 1}/${it.photos.size})"
@@ -62,6 +63,9 @@ internal suspend fun TimelineState.handle(command: DebugCommand, screen: Screen)
                 else layers += Layer.Likers(source.takeUnless { demo }, source is LikeSource.Reply)
             "athlete" -> if (command.id == null) Debug.log(Debug.USAGE)
                 else layers += Layer.Athlete(Person(command.id, command.personName ?: "Спортсмен ${command.id}", null))
+            "my_profile" -> store.tabs.firstNotNullOfOrNull { it.feed?.athlete }?.let {
+                openAthlete(Person(it, "Вы", null))
+            }
             "back" -> when {
                 layers.isNotEmpty() -> pop()
                 selected != null -> selected = null
@@ -106,6 +110,16 @@ internal suspend fun TimelineState.handle(command: DebugCommand, screen: Screen)
                 openFromCalendar(CalendarEntry(command.id, command.personName ?: "?", "Бег"), java.time.LocalDate.now())
                 Debug.log("Открыта ${selected?.id}, вне ленты=${outside != null}")
             }
+            "workout_results" -> {
+                val id = store.tabs.firstNotNullOfOrNull { it.feed?.athlete }
+                if (demo || id == null) Debug.log("WorkoutResults: unavailable")
+                else checkWorkoutResults(Person(id, "Вы", null))
+            }
+            "profile_tabs" -> {
+                val id = store.tabs.firstNotNullOfOrNull { it.feed?.athlete }
+                if (demo || id == null) Debug.log("ProfileTabs: unavailable")
+                else checkProfileTabs(Person(id, "Вы", null))
+            }
             "probe_athlete" -> if (command.id == null) Debug.log(Debug.USAGE) else {
                 val html = Workouts.athleteHtml(Person(command.id, "?", null))
                 Debug.log(withContext(Dispatchers.Default) { Debug.describeAthletePage(html, command.id) })
@@ -117,4 +131,84 @@ internal suspend fun TimelineState.handle(command: DebugCommand, screen: Screen)
     } catch (failure: Exception) {
         Debug.log("${command.name}: ${Debug.failure(failure)}")
     }
+}
+
+// Follow a profile photo and a best effort without relying on feed data or changing the activity.
+private suspend fun checkWorkoutResults(person: Person) {
+    suspend fun check(source: String, load: suspend () -> Workout?) {
+        try {
+            val item = load() ?: return Debug.log("WorkoutResults: $source empty")
+            val page = Workouts.details(item)
+            val map = page.workout.mapUrl?.let { Workouts.map(it) } != null
+            Debug.log("WorkoutResults: $source map=$map segments=${page.segments.size} shoes=${page.workout.gear.isNotEmpty()}")
+            if (page.editable) {
+                val form = Workouts.editor(page.workout)
+                val selected = form.initial.shoeId?.takeIf { it.isNotBlank() }
+                val name = form.shoes[selected]
+                val gear = page.workout.gear
+                val matches = if (selected == null) gear.isBlank() else !name.isNullOrBlank() && gear.contains(name)
+                val prefix = if (matches && !name.isNullOrBlank()) gear.indexOf(name) else -1
+                val suffix = if (prefix >= 0) gear.length - prefix - name.orEmpty().length else -1
+                Debug.log("WorkoutResults: $source choices=${form.shoes.keys.count { it.isNotBlank() }} matches=$matches prefix=$prefix suffix=$suffix")
+            }
+            val efforts = Workouts.bestEfforts(page)
+            Debug.log("WorkoutResults: $source efforts=${efforts.size} medals=${efforts.count { it.awarded }}")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val error = if (e is HttpFailure) "HTTP ${e.status}" else e.javaClass.simpleName
+            Debug.log("WorkoutResults: $source $error")
+        }
+    }
+    check("photo") {
+        Workouts.athlete(person).photoWorkouts.values.firstOrNull { it.usesShoes }
+    }
+    check("stats") {
+        Workouts.stats(person, null).firstOrNull { it.sport == "Бег" }?.sections?.flatMap { it.rows }
+            ?.firstNotNullOfOrNull { it.activityId }?.let { Workout(it, "Вы", "", "Бег", "", emptyList(), 0, 0, mine = true) }
+    }
+    Debug.log("WorkoutResults: done")
+}
+
+// Same read-only loads as opening the tabs. Never include personal data or response bodies.
+private suspend fun checkProfileTabs(person: Person) {
+    suspend fun report(tab: String, load: suspend () -> Boolean) {
+        val status = try {
+            if (load()) "ok" else "empty"
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: HttpFailure) {
+            "HTTP ${e.status}"
+        } catch (e: Exception) {
+            e.javaClass.simpleName
+        }
+        Debug.log("ProfileTabs: $tab $status")
+    }
+    var overview: AthleteOverview? = null
+    report("overview") {
+        overview = Workouts.athlete(person)
+        overview.graph?.visible?.isNotEmpty() == true
+    }
+    report("following") { Workouts.connections(person, Connections.FOLLOWING, 1).items.isNotEmpty() }
+    report("followers") { Workouts.connections(person, Connections.FOLLOWERS, 1).items.isNotEmpty() }
+    report("trophies") {
+        val first = Workouts.trophies(person).firstOrNull() ?: return@report false
+        Workouts.trophyIcon(first.icon) != null
+    }
+    report("segments") { Workouts.segments(person, false, SegmentSport.ALL, 1).items.isNotEmpty() }
+    report("stats") {
+        val sports = Workouts.stats(person, null)
+        sports.any { it.sections.isNotEmpty() }
+    }
+    report("photoDetail") {
+        val item = overview?.photoWorkouts?.values?.firstOrNull() ?: return@report false
+        Workouts.details(item).workout.metrics.isNotEmpty()
+    }
+    report("month") {
+        val page = overview ?: return@report false
+        val graph = page.graph ?: return@report false
+        val selected = page.switchSpan(graph.choice, Span.MONTH)
+        Workouts.interval(person, graph, selected).visible.any { it.date == selected.date && it.value > 0 }
+    }
+    Debug.log("ProfileTabs: done")
 }

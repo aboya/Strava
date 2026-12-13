@@ -18,6 +18,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -63,6 +64,8 @@ internal fun WorkoutScreen(
     comments: () -> Unit,
     expired: () -> Unit,
     back: () -> Unit,
+    author: (Workout) -> Person?,
+    athlete: (Person) -> Unit,
     fresh: (Workout) -> Unit,
     saved: (Workout, Changes) -> Unit
 ) {
@@ -70,6 +73,8 @@ internal fun WorkoutScreen(
     var attempt by remember { mutableIntStateOf(0) }
     var failed by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf(false) }
+    var showingResults by remember { mutableStateOf(false) }
+    var resultAttempt by remember { mutableIntStateOf(0) }
     val scroll = rememberLazyListState()
     var profile by remember { mutableStateOf<Profile?>(null) }
     var streamError by remember { mutableStateOf<String?>(null) }
@@ -89,7 +94,7 @@ internal fun WorkoutScreen(
 
     val activity = details?.workout?.copy(kudos = item.kudos, comments = item.comments, liked = item.liked,
         canLike = item.canLike, thread = item.thread) ?: item
-    LaunchedEffect(details, retry) {
+    LaunchedEffect(details?.streams, details != null, retry) {
         streamError = null
         val page = details ?: return@LaunchedEffect
         if (demo) {
@@ -118,13 +123,39 @@ internal fun WorkoutScreen(
             }
         }
     }
+    val page = details
+    val hasEfforts = activity.sport in setOf("Бег", "Трейл", "VirtualRun", "Велосипед", "Велотренажёр")
+    var results by remember(page?.streams, page != null, resultAttempt) {
+        mutableStateOf(WorkoutResults(emptyList(), page?.segments.orEmpty(), if (activity.challenge != null) 1 else 0,
+            loading = hasEfforts && !demo && page != null))
+    }
+    LaunchedEffect(page?.streams, page != null, resultAttempt) {
+        if (page == null || !results.loading) return@LaunchedEffect
+        results = try {
+            results.copy(best = Workouts.bestEfforts(page), loading = false)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: LoginRequired) {
+            expired()
+            return@LaunchedEffect
+        } catch (_: Exception) {
+            results.copy(loading = false, failed = true)
+        }
+    }
+    if (showingResults) {
+        MaterialTheme(colorScheme = WorkoutColors) {
+            ResultsScreen(results, { resultAttempt++ }) { showingResults = false }
+        }
+        return
+    }
     if (editing) {
-        WorkoutEditor(activity, demo, demoChanges, expired, { editing = false }) { changes ->
+        WorkoutEditor(activity, demo, demoChanges, expired, { editing = false }) { changes, shoe ->
             val updated = activity.copy(
                 title = changes.name.trim(), description = changes.description,
-                sport = FeedParser.sports[changes.sport] ?: changes.sport
+                sport = FeedParser.sports[changes.sport] ?: changes.sport,
+                gear = if (changes.sport in shoeSports) shoe ?: activity.gear else if (activity.usesShoes) "" else activity.gear
             )
-            details = Details(updated, true)
+            details = page?.copy(workout = updated)
             saved(updated.copy(metrics = item.metrics), changes)
             editing = false
             if (!demo) attempt++
@@ -153,7 +184,7 @@ internal fun WorkoutScreen(
                             Text("Не удалось обновить детали. Повторить")
                         }
                     }
-                    item { Summary(activity, profile, busy, like, likers, comments) }
+                    item { Summary(activity, profile, busy, like, likers, comments, author(activity), athlete) }
                     // Lap means replace the streams without a notice.
                     val failure = streamError.takeIf { profile?.byLap != true }
                     if (failure == "HTTP 403") item {
@@ -166,14 +197,19 @@ internal fun WorkoutScreen(
                     }
                     val data = profile
                     if (data != null) {
-                        val onFoot = activity.sport in listOf("Бег", "Трейл", "Ходьба", "Поход", "VirtualRun")
+                        val onFoot = activity.usesShoes
                         if (onFoot && data.splits.isNotEmpty()) item {
                             Section { Splits(data.splits, data.byLap) }
                         }
                         if (data.heart.isNotEmpty()) item(key = "heart") { Section { Graph(data, Channel.HEART) } }
                         if (onFoot && data.pace.isNotEmpty()) item(key = "pace") { Section { Graph(data, Channel.PACE) } }
-                        if (data.power.isNotEmpty()) item(key = "power") { Section { Graph(data, Channel.POWER) } }
                     }
+                    if (page != null && (hasEfforts || results.segments.isNotEmpty() || results.challenges > 0)) {
+                        item(key = "results") {
+                            ResultsSummary(results, { resultAttempt++ }) { showingResults = true }
+                        }
+                    }
+                    if (data != null && data.power.isNotEmpty()) item(key = "power") { Section { Graph(data, Channel.POWER) } }
                     item { WorkoutMap(activity, demo) }
                 }
             }
@@ -193,16 +229,17 @@ private val tagNames = mapOf(
 private fun demoForm(item: Workout, previous: Changes?): EditForm {
     val sports = FeedParser.sports.keys.toList()
     val initial = previous ?: Changes(item.title, item.description, "", "only_me", null, emptySet(),
-        FeedParser.sports.entries.firstOrNull { it.value == item.sport }?.key ?: "Workout")
+        FeedParser.sports.entries.firstOrNull { it.value == item.sport }?.key ?: "Workout", shoeId = "")
     return EditForm(initial, visibilityNames.keys.toList(), sports,
-        listOf("Race", "Workout", "Recovery").map { Tag(it, sports.toSet()) }, emptyList())
+        listOf("Race", "Workout", "Recovery").map { Tag(it, sports.toSet()) }, emptyList(),
+        mapOf("" to "Не указаны", "1" to "Tempo 2", "2" to "Trail 5"))
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun WorkoutEditor(
     item: Workout, demo: Boolean, previous: Changes?, expired: () -> Unit,
-    close: () -> Unit, saved: (Changes) -> Unit
+    close: () -> Unit, saved: (Changes, String?) -> Unit
 ) {
     val scope = rememberCoroutineScope()
     var request by remember { mutableIntStateOf(0) }
@@ -250,7 +287,7 @@ private fun WorkoutEditor(
                 scope.launch {
                     try {
                         if (!demo) Workouts.save(item, data, value)
-                        saved(value)
+                        saved(value, value.shoeId?.let { if (it.isEmpty()) "" else data.shoes[it] })
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (_: LoginRequired) {
@@ -281,6 +318,27 @@ private fun WorkoutEditor(
                 draft = value.copy(sport = sport, tags = value.tags.filterTo(mutableSetOf()) { tag ->
                     data.tags.any { it.value == tag && sport in it.sports }
                 })
+            }
+            if (value.sport in shoeSports) {
+                val choices = data.shoes
+                if (choices.keys.any { it.isNotBlank() }) {
+                    Choice("Кроссовки", value.shoeId.orEmpty(), choices.keys.toList(), choices, !saving) {
+                        draft = value.copy(shoeId = it)
+                    }
+                } else {
+                    val uri = LocalUriHandler.current
+                    Column {
+                        Text("Кроссовки", fontWeight = FontWeight.Bold)
+                        Text("В форме Strava нет доступных пар.", fontSize = 14.sp)
+                        TextButton(enabled = !saving, onClick = {
+                            try {
+                                uri.openUri("$ORIGIN/settings/gear")
+                            } catch (_: IllegalArgumentException) {
+                                error = "Не удалось открыть снаряжение Strava."
+                            }
+                        }) { Text("Открыть снаряжение в Strava") }
+                    }
+                }
             }
             Choice("Кто видит тренировку", value.visibility, data.audiences, visibilityNames, !saving) {
                 draft = value.copy(visibility = it)

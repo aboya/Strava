@@ -1,0 +1,356 @@
+package dev.stride.reader
+
+import android.content.Intent
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.net.toUri
+import kotlinx.coroutines.CancellationException
+
+private enum class AthleteTab(val title: String) {
+    OVERVIEW("Обзор"), FOLLOWING("Following"), TROPHIES("Трофеи"), SEGMENTS("KOMs / CRs / Top 10"),
+    PHOTOS("Фото"), STATS("Статистика")
+}
+
+@Composable
+private fun <T : Any> LoadTab(filter: Any, expired: () -> Unit, load: suspend () -> T, content: @Composable (T) -> Unit) {
+    var value by remember(filter) { mutableStateOf<T?>(null) }
+    var failure by remember(filter) { mutableStateOf<String?>(null) }
+    var attempt by remember { mutableIntStateOf(0) }
+    LaunchedEffect(filter, attempt) {
+        failure = null
+        try {
+            value = load()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: LoginRequired) {
+            expired()
+        } catch (e: Exception) {
+            failure = profileError(e)
+        }
+    }
+    when {
+        failure != null -> TextButton(onClick = { attempt++ }) { Text("$failure · Повторить") }
+        value == null -> LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
+        else -> key(filter) { content(requireNotNull(value)) }
+    }
+}
+
+@Composable
+internal fun ProfileMenu(value: String, choices: List<String>, choose: (Int) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        OutlinedButton(onClick = { expanded = true }, contentPadding = PaddingValues(start = 14.dp, end = 6.dp)) {
+            Text(value, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+            Icon(Icons.Default.ArrowDropDown, "Выбрать")
+        }
+        DropdownMenu(expanded, onDismissRequest = { expanded = false },
+            modifier = Modifier.heightIn(max = LocalConfiguration.current.screenHeightDp.dp * .8f)) {
+            choices.forEachIndexed { index, text ->
+                DropdownMenuItem(text = { Text(text, color = if (text == value) Orange else LocalContentColor.current) },
+                    onClick = { expanded = false; choose(index) })
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ProfileSwitch(options: List<String>, selected: Int, icons: Boolean = false, change: (Int) -> Unit) {
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.outlineVariant)
+        .padding(3.dp)) {
+        options.forEachIndexed { index, label ->
+            val active = index == selected
+            val tint = if (active) Color.Black else MaterialTheme.colorScheme.onSurface
+            Box(Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
+                .background(if (active) Orange else Color.Transparent)
+                .clickable(onClickLabel = label) { change(index) }.heightIn(min = 40.dp),
+                contentAlignment = Alignment.Center) {
+                if (icons && label != "Все") Icon(painterResource(sportIcon(label)), label, Modifier.size(24.dp), tint)
+                else Text(label, color = tint, textAlign = TextAlign.Center, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ProfileNotice(message: String) {
+    Text(message, Modifier.fillMaxWidth().padding(20.dp), textAlign = TextAlign.Center,
+        color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+@Composable
+internal fun AthleteScreen(layer: Layer.Athlete, state: TimelineState, expired: () -> Unit) {
+    val person = layer.person
+    val context = LocalContext.current
+    var tab by remember { mutableStateOf(AthleteTab.OVERVIEW) }
+    var overview by remember { mutableStateOf<AthleteOverview?>(null) }
+    val scope = rememberCoroutineScope()
+    val people = remember(layer) {
+        Connections.entries.associateWith { type ->
+            ConnectionList(ProfilePages(scope, expired, Person::id) { Workouts.connections(person, type, it) })
+        }
+    }
+    val trophies = remember(layer) {
+        ProfilePages<Trophy>(scope, expired, { it }) { AthleteList(Workouts.trophies(person), false) }
+    }
+    val trophyScroll = rememberLazyGridState()
+    var connections by remember { mutableStateOf(Connections.FOLLOWING) }
+    var top by remember { mutableStateOf(false) }
+    var sport by remember { mutableStateOf(SegmentSport.ALL) }
+    var year by remember { mutableStateOf<Int?>(null) }
+    var statsSport by remember { mutableStateOf<String?>(null) }
+    val statsList = remember(statsSport) { LazyListState() }
+    fun launch(intent: Intent) {
+        try {
+            context.startActivity(intent)
+        } catch (_: android.content.ActivityNotFoundException) {
+            android.widget.Toast.makeText(context, "Не удалось открыть Strava", android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+    Overlay {
+        val info = overview?.info
+        Row(Modifier.widthIn(max = 680.dp).fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            BackButton(state::pop)
+            Avatar(person.name, info?.avatar ?: person.avatar, Modifier.size(44.dp))
+            Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+                Text(info?.name ?: person.name, fontSize = 19.sp, fontWeight = FontWeight.Bold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val subtitle = listOfNotNull(
+                    if (overview?.mine == true) "Мой профиль" else null,
+                    (info?.location ?: person.location).ifBlank { null },
+                    if (person.private) "Закрытый профиль" else if (person.following == true) "Вы подписаны" else null
+                )
+                if (subtitle.isNotEmpty()) Text(subtitle.joinToString(" · "), fontSize = 12.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (!state.demo) IconButton(onClick = {
+                launch(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
+                    .putExtra(Intent.EXTRA_TEXT, person.url), "Поделиться профилем"))
+            }) { Icon(Icons.Default.Share, "Поделиться") }
+        }
+        ScrollableTabRow(tab.ordinal, edgePadding = 0.dp, modifier = Modifier.widthIn(max = 680.dp)) {
+            AthleteTab.entries.forEach { option ->
+                Tab(tab == option, onClick = { tab = option }, text = { Text(option.title, maxLines = 1) },
+                    selectedContentColor = Orange, unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        Column(Modifier.widthIn(max = 680.dp).fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+            if (state.pending != null) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
+            if (state.demo) {
+                if (tab == AthleteTab.OVERVIEW) {
+                    val workouts = state.store.tabs.flatMap { it.feed?.workouts.orEmpty() }.distinct().filter { it.athleteId == person.id }
+                    LazyColumn {
+                        item { ProfileNotice("Демонстрационные тренировки") }
+                        items(workouts) { workout -> TimelineCard(workout, state) { state.layers += Layer.Detail(workout) } }
+                    }
+                } else ProfileNotice("Войдите в Strava, чтобы увидеть этот раздел.")
+                return@Column
+            }
+            LoadTab(person.id, expired, {
+                Workouts.athlete(person).also { overview = it; layer.graph = it.graph }
+            }) { profile ->
+                when (tab) {
+                    AthleteTab.OVERVIEW -> OverviewTab(profile, layer, state, expired,
+                        { launch(Intent(Intent.ACTION_VIEW, person.url.toUri())) })
+                    AthleteTab.TROPHIES -> {
+                        LaunchedEffect(trophies) { if (trophies.failure == null) trophies.next() }
+                        val failure = trophies.failure
+                        if (failure != null) TextButton(onClick = { trophies.next() }) {
+                            Text("$failure · Повторить")
+                        } else if (trophies.more) {
+                            LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
+                            Text("Загружаем трофеи…", Modifier.padding(12.dp))
+                        }
+                        val awards = if (trophies.more) profile.recentTrophies else trophies.items
+                        if (awards.isNotEmpty()) Trophies(awards, trophyScroll)
+                        else if (!trophies.more) ProfileNotice("Пока нет трофеев.")
+                    }
+                    AthleteTab.FOLLOWING -> ConnectionsTab(profile, people, connections,
+                        { connections = it }, state::openAthlete)
+                    AthleteTab.SEGMENTS -> {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ProfileSwitch(listOf("KOMs / CRs", "Top 10"), if (top) 1 else 0) { top = it == 1 }
+                            ProfileSwitch(SegmentSport.entries.map { it.label }, sport.ordinal, icons = true) {
+                                sport = SegmentSport.entries[it]
+                            }
+                            Text(sport.label, fontSize = 13.sp, modifier = Modifier.align(Alignment.CenterHorizontally))
+                        }
+                        key(top, sport) {
+                            val selectedTop = top
+                            val selectedSport = sport
+                            val tabScope = rememberCoroutineScope()
+                            val segments = remember {
+                                ProfilePages<SegmentResult>(tabScope, expired, { it.effortPath ?: it }) {
+                                    Workouts.segments(person, selectedTop, selectedSport, it)
+                                }
+                            }
+                            ProfileList(segments) { SegmentRow(it) }
+                        }
+                    }
+                    AthleteTab.PHOTOS -> PhotoGrid(profile, state::openLinkedWorkout) {
+                        state.layers += Layer.Photos(profile.photos, it, profile.photoWorkouts)
+                    }
+                    AthleteTab.STATS -> LoadTab(year ?: 0, expired, { Workouts.stats(person, year) }) { stats ->
+                        StatsTab(stats, statsList, statsSport, { statsSport = it }, { year = it }) { id, sportName ->
+                            state.openLinkedWorkout(Workout(id, profile.info.name ?: person.name, "Тренировка",
+                                sportName, "", emptyList(), 0, 0, mine = profile.mine,
+                                avatar = profile.info.avatar ?: person.avatar, athleteId = person.id))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SegmentRow(item: SegmentResult) {
+    Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(item.rank?.let { "#$it" } ?: "—", Modifier.width(46.dp), fontWeight = FontWeight.Bold, color = Orange)
+        Column {
+            Text(item.name, fontWeight = FontWeight.Bold)
+            Text("${item.sport} · ${item.distance} · ↑ ${item.elevation} · ${item.time}", fontSize = 14.sp)
+            Text(item.date, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+    HorizontalDivider()
+}
+
+@Composable
+private fun TrophyIcon(item: Trophy) {
+    var image by remember(item.icon) { mutableStateOf<ImageBitmap?>(null) }
+    var attempt by remember(item.icon) { mutableIntStateOf(0) }
+    var failed by remember(item.icon) { mutableStateOf(false) }
+    LaunchedEffect(item.icon, attempt) {
+        failed = false
+        repeat(2) { index ->
+            if (index > 0) kotlinx.coroutines.delay(750)
+            try {
+                image = Workouts.trophyIcon(item.icon)
+                if (image != null) return@LaunchedEffect
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: java.io.IOException) {
+                // Retry a transient CDN failure while the tile is visible.
+            }
+        }
+        failed = true
+    }
+    Box(Modifier.size(78.dp), contentAlignment = Alignment.Center) {
+        val bitmap = image
+        when {
+            bitmap != null -> Image(bitmap, item.title, Modifier.fillMaxSize())
+            failed -> IconButton(onClick = { attempt++ }) {
+                Icon(Icons.Default.Refresh, "Повторить загрузку значка", tint = Orange)
+            }
+            else -> CircularProgressIndicator(Modifier.size(24.dp), color = Orange, strokeWidth = 2.dp)
+        }
+    }
+}
+
+@Composable
+private fun Trophies(list: List<Trophy>, scroll: LazyGridState) {
+    LazyVerticalGrid(GridCells.Adaptive(108.dp), state = scroll, contentPadding = PaddingValues(8.dp)) {
+        items(list.size) { index ->
+            val item = list[index]
+            Column(Modifier.padding(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                TrophyIcon(item)
+                Text(item.title, textAlign = TextAlign.Center, fontSize = 13.sp, lineHeight = 16.sp)
+                Text(listOf(item.date, item.effort).filter(String::isNotBlank).joinToString(" · "),
+                    fontSize = 11.sp, lineHeight = 14.sp, textAlign = TextAlign.Center,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PhotoGrid(profile: AthleteOverview, detail: (Workout) -> Unit, open: (Int) -> Unit) {
+    val photos = profile.photos
+    if (photos.isEmpty()) ProfileNotice("Нет доступных фотографий.")
+    if (profile.morePhotos) Text("Последние фото · ${photos.size}", Modifier.padding(10.dp), fontSize = 13.sp)
+    LazyVerticalGrid(GridCells.Fixed(3), horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        itemsIndexed(photos, key = { _, photo -> photo.url }) { i, photo ->
+            val image = remotePhoto(photo.url, 512)
+            Box(Modifier.aspectRatio(1f).background(MaterialTheme.colorScheme.outlineVariant)
+                .clickable(onClickLabel = "Открыть фото") { open(i) }, contentAlignment = Alignment.Center) {
+                if (image != null) Image(image, "Фото ${i + 1}", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                if (photo.video) VideoBadge()
+                profile.photoWorkouts[photo.url]?.let { workout ->
+                    PhotoWorkoutButton(workout, Modifier.align(Alignment.TopEnd), detail)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatsTab(stats: List<SportStats>, list: LazyListState,
+                     selected: String?, sport: (String) -> Unit, year: (Int) -> Unit,
+                     open: (String, String) -> Unit) {
+    val current = stats.firstOrNull { it.sport == selected } ?: stats.first()
+    Column(Modifier.padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        ProfileSwitch(stats.map { it.sport }, stats.indexOf(current), icons = true) { sport(stats[it].sport) }
+        Text(current.sport, Modifier.padding(top = 6.dp), fontSize = 14.sp)
+    }
+    key(current.sport) {
+        LazyColumn(state = list, contentPadding = PaddingValues(bottom = 16.dp)) {
+            current.sections.forEach { section ->
+                item {
+                    if (section.years.isEmpty()) Text(section.title, Modifier.padding(16.dp), fontWeight = FontWeight.Bold)
+                    else Box(Modifier.padding(start = 16.dp, top = 10.dp)) {
+                        ProfileMenu(section.title, section.years.map { it.toString() }) { year(section.years[it]) }
+                    }
+                }
+                itemsIndexed(section.rows) { i, metric ->
+                    val id = metric.activityId
+                    val action = if (id == null) Modifier else Modifier.clickable(onClickLabel = "Открыть тренировку") {
+                        open(id, current.sport)
+                    }.heightIn(min = 48.dp)
+                    Row(Modifier.fillMaxWidth().background(if (i % 2 == 0) Color.White.copy(.05f) else Color.Transparent)
+                        .then(action).padding(horizontal = 16.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text(metric.label, Modifier.weight(1f), fontSize = 15.sp)
+                        Text(metric.value, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                            color = if (id != null) Orange else LocalContentColor.current)
+                        if (id != null) Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null,
+                            Modifier.size(20.dp), tint = Orange)
+                    }
+                }
+            }
+        }
+    }
+}
