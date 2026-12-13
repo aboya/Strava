@@ -6,6 +6,16 @@
     {
       "entity": "Activity",
       "activity": {
+        "activityName": "Утренний круг по парку",
+        "ownedByCurrentAthlete": true,
+        "description": "Лёгкая разминка и три круга у озера.",
+        "athlete": {"athleteName": "Анна Орлова"},
+        "timeAndLocation": {"displayDateAtTime": "Сегодня в 07:15"},
+        "kudosAndComments": {"kudosCount": 18, "commentsEnabled": true, "comments": [
+          {"comment_id": 1, "athlete": {"name": "Максим Соколов"}, "comment": "Хороший темп!", "reactions_summary": {"reaction_count": 1}},
+          {"comment_id": 2, "athlete": {"name": "Ира Ким"}, "comment": "Как дорожки после дождя?"},
+          {"comment_id": 3, "athlete": {"name": "Анна Орлова"}, "comment": "Уже высохли."}
+        ]},
         "stats": [
           {
             "key": "stat_one",
@@ -38,8 +48,27 @@
             "value_object": null
           }
         ],
-        "type": "Run",
-        "ownedByCurrentAthlete": true
+        "type": "Run"
+      }
+    },
+    {
+      "entity": "Activity",
+      "activity": {
+        "activityName": "По набережной на велосипеде",
+        "athlete": {"athleteName": "Максим Соколов"},
+        "timeAndLocation": {"displayDateAtTime": "Вчера в 18:40"},
+        "kudosAndComments": {"kudosCount": 12, "canKudo": true, "commentsEnabled": true, "comments": [
+          {"comment_id": 4, "athlete": {"name": "Анна Орлова"}, "comment": "Красивый маршрут!"}
+        ]},
+        "type": "Ride",
+        "stats": [
+          {"key": "distance", "value": "28,4 км"},
+          {"key": "distance_subtitle", "value": "Distance"},
+          {"key": "gain", "value": "215 м"},
+          {"key": "gain_subtitle", "value": "Elev Gain"},
+          {"key": "time", "value": "1 ч 14 мин"},
+          {"key": "time_subtitle", "value": "Time"}
+        ]
       }
     }
   ],

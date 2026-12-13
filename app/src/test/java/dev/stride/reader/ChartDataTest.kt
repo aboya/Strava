@@ -1,0 +1,110 @@
+package dev.stride.reader
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class ChartDataTest {
+    @Test fun pulseAxisKeepsNarrowRangeReadableAndHandlesConstantData() {
+        val scale = chartAxis(listOf(125.0, 130.0, 140.0), 133.0, Scale.PULSE)
+        assertTrue(scale.from < 125 && scale.to > 140)
+        assertTrue(scale.to - scale.from <= 24)
+        assertEquals(3.0, scale.tick, .001)
+        val constant = chartAxis(listOf(132.0), 132.0, Scale.PULSE)
+        assertTrue(constant.from < 132 && constant.to > 132)
+    }
+
+    @Test fun heightsUseTheSelectedDistanceIndependentlyOfBarWidth() {
+        val data = parseProfile("""{"distance":[0,600,1000,1300],"time":[0,180,300,360],
+            "altitude":[80,110,130,100],"heartrate":[120,125,135,140]}""")!!
+        assertEquals(95.0, data.heightAt(300.0)!!, .001)
+        assertEquals(115.0, data.heightAt(1150.0)!!, .001)
+        assertEquals(100.0, data.heightAt(data.distance)!!, .001)
+        val pace = data.kilometers(true)
+        assertEquals(300.0, pace.barAt(999.99)!!, .001)
+        assertEquals(200.0, pace.barAt(1000.0)!!, .001)
+        assertEquals(200.0, pace.barAt(1300.0)!!, .001)
+        assertEquals(129.0, data.kilometers(false).barAt(400.0)!!, .001)
+    }
+
+    @Test fun lapsUseMidpointsForLinesAndReweightOverlappingKilometers() {
+        val laps = parseLaps("""[
+            {"distance":500,"moving_time":150,"avg_hr":125,"avg_grade":2.1},
+            {"distance":1250,"moving_time":450,"avg_hr":140,"avg_grade":-2}
+        ]""")!!
+        assertEquals(10.5, laps.heightAt(500.0)!!, .001)
+        assertEquals(.5, laps.heightAt(1000.0)!!, .001)
+        assertEquals(-14.5, laps.heightAt(laps.distance)!!, .001)
+        assertNull(laps.curves)
+        assertEquals(330.0, laps.kilometers(true).barAt(750.0)!!, .001)
+        assertEquals(360.0, laps.kilometers(true).barAt(1200.0)!!, .001)
+        assertEquals((125.0 * 150 + 140.0 * 180) / 330, laps.kilometers(false).barAt(10.0)!!, .001)
+        assertEquals(132.5, laps.heart.interpolate(687.5)!!, .001)
+        assertEquals(330.0, laps.pace.interpolate(687.5)!!, .001)
+    }
+
+    @Test fun missingGradeStopsTheRelativeHeightSeries() {
+        val laps = parseLaps("""[
+            {"distance":1000,"moving_time":200,"avg_grade":0},
+            {"distance":1000,"moving_time":220,"avg_hr":128},
+            {"distance":1000,"moving_time":240,"avg_grade":1}
+        ]""")!!
+        assertEquals(0.0, laps.heightAt(500.0)!!, .001)
+        assertNull(laps.heightAt(1500.0))
+        assertNull(laps.heightAt(3000.0))
+        assertNull(laps.kilometers(false).barAt(400.0))
+        assertEquals(128.0, laps.kilometers(false).barAt(1100.0)!!, .001)
+        assertNull(parseProfile("""{"distance":[0,500],"time":[0,120]}""")!!.heightAt(120.0))
+    }
+
+    // The ±1 m dead band trims a metre at the start of each climb and each descent.
+    @Test fun kilometreClimbCountsEveryRiseNotTheNetDifference() {
+        val data = parseProfile("""{"distance":[0,500,1000,1500,2000],"time":[0,150,300,450,600],
+            "altitude":[10,40,10,25,15]}""")!!
+        val first = data.splits.first()
+        assertEquals(0, first.elevation)
+        assertEquals(29, first.climb)
+        assertEquals(28, first.descent)
+        assertEquals(13, data.splits.last().climb)
+        assertEquals(8, data.splits.last().descent)
+        assertEquals(data.gain, data.splits.sumOf { it.climb!! })
+    }
+
+    @Test fun altimeterJitterAddsNoClimb() {
+        val data = parseProfile("""{"distance":[0,250,500,750,1000],"time":[0,60,120,180,240],
+            "altitude":[100,101,99.5,101,100]}""")!!
+        assertEquals(0, data.gain)
+        assertEquals(0, data.splits.single().climb)
+    }
+
+    @Test fun effortCurvesFindBestWindowsOnMovingTime() {
+        // 100 s at 4 m/s, a 60 s stop flagged as resting, then 100 s at 2 m/s.
+        val time = (0..260).map { it.toDouble() }
+        val distance = time.map { t -> if (t <= 100) 4 * t else if (t <= 160) 400.0 else 400 + 2 * (t - 160) }
+        val heart = time.map { t -> if (t <= 100) 170.0 else if (t <= 160) null else 120.0 }
+        val watts = time.map { t -> if (t <= 100) 300.0 else 150.0 }
+        val curves = effortCurves(time, distance, heart, watts) { it in 101..160 }!!
+        assertEquals(250.0, curves.pace.first { it.seconds == 10.0 }.value, .001)
+        assertEquals(1000.0 / 3, curves.pace.last().value, 1.0)
+        assertEquals(200.0, curves.pace.last().seconds, .001)
+        assertEquals(170.0, curves.heartHigh.first().value, .001)
+        assertEquals(120.0, curves.heartLow.first().value, .001)
+        assertEquals(145.0, curves.heartHigh.last().value, 1.0)
+        assertEquals(300.0, curves.power.first().value, .001)
+        assertTrue(curves.pace.zipWithNext().all { (a, b) -> b.value >= a.value - .001 })
+        assertEquals(262.5, curves.pace.effortAt(15.0)!!, 15.0)
+        assertNull(effortCurves(listOf(0.0, 5.0), listOf(0.0, 20.0), emptyList(), emptyList()) { false })
+    }
+
+    @Test fun powerPrefersMeasuredStreamAndMarksEstimate() {
+        val measured = parseProfile("""{"distance":[0,100,200],"time":[0,20,40],"watts":[0,200,300],
+            "watts_calc":[0,10,10]}""")!!
+        assertFalse(measured.estimatedPower)
+        assertEquals(300, measured.maxPower)
+        assertEquals(250, measured.averagePower)
+        assertEquals(250.0, measured.kilometers(false) { it.power }.barAt(100.0)!!, .001)
+        val estimate = parseProfile("""{"distance":[0,100,200],"time":[0,20,40],"watts_calc":[0,100,null]}""")!!
+        assertTrue(estimate.estimatedPower)
+        assertEquals(100, estimate.averagePower)
+        assertTrue(parseProfile("""{"distance":[0,100],"time":[0,20]}""")!!.power.isEmpty())
+    }
+}

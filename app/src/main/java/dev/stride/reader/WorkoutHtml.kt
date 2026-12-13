@@ -1,0 +1,153 @@
+package dev.stride.reader
+
+import com.google.gson.JsonParser
+import okhttp3.FormBody
+import org.jsoup.Jsoup
+import org.jsoup.nodes.Element
+
+internal data class Details(val workout: Workout, val editable: Boolean, val streams: StreamHeaders? = null,
+                            val showLaps: Boolean = false)
+
+internal class StreamHeaders(private val csrf: String) {
+    fun applyTo(builder: okhttp3.Request.Builder) {
+        builder.header("X-CSRF-Token", csrf)
+    }
+}
+
+internal data class Changes(
+    val name: String,
+    val description: String,
+    val note: String,
+    val visibility: String,
+    val effort: Int?,
+    val tags: Set<String>,
+    val sport: String
+)
+
+internal data class Tag(val value: String, val sports: Set<String>)
+
+internal class EditForm(
+    val initial: Changes,
+    val audiences: List<String>,
+    val sports: List<String>,
+    val tags: List<Tag>,
+    private val preserved: List<Pair<String, String>>
+) {
+    fun body(changes: Changes): FormBody {
+        require(changes.name.isNotBlank() && changes.visibility in audiences && changes.sport in sports)
+        require(changes.effort == null || changes.effort in 1..10)
+        require(changes.tags.all { value -> tags.any { it.value == value && changes.sport in it.sports } })
+        return FormBody.Builder().apply {
+            for ((key, value) in preserved) add(key, value)
+            add("activity[name]", changes.name.trim())
+            add("activity[description]", changes.description)
+            add("activity[private_note]", changes.note)
+            add("activity[visibility]", changes.visibility)
+            add("activity[perceived_exertion]", changes.effort?.toString().orEmpty())
+            add("activity[sport_type]", changes.sport)
+            add("activity[tags][]", "")
+            changes.tags.forEach { add("activity[tags][]", it) }
+        }.build()
+    }
+}
+
+internal object WorkoutHtml {
+    fun details(source: String, item: Workout): Details {
+        val page = Jsoup.parse(source)
+        val title = page.selectFirst(".activity-summary .activity-name")?.text()
+        require(!title.isNullOrBlank())
+        val description = page.select(".activity-description-container .content p")
+            .joinToString("\n") { it.wholeText().trim() }
+        val stats = mutableListOf<Metric>()
+        fun metric(label: String, value: String) {
+            if (label.isBlank() || value.isBlank()) return
+            stats += Metric(FeedParser.labels[label] ?: label, value
+                .replace("/km", "/км").replace("km/h", "км/ч").replace("km", "км")
+                .replace(Regex("""\bm\b"""), "м").replace("bpm", "уд/мин"))
+        }
+        for (li in page.select(".activity-stats .inline-stats li")) {
+            metric(li.select(".label").text(), li.select("strong").text())
+        }
+        for (label in page.select(".activity-stats .more-stats .spans5")) {
+            metric(label.text(), label.nextElementSibling()?.text().orEmpty())
+        }
+        for (row in page.select(".activity-stats .more-stats tbody tr")) {
+            val label = row.select("th").text()
+            val values = row.select("td")
+            val columns = row.closest("table")?.select("thead th")
+            values.forEachIndexed { index, cell ->
+                val prefix = if (values.size > 1) columns?.getOrNull(index + 1)?.text().orEmpty() else ""
+                metric("$prefix $label".trim(), cell.text())
+            }
+        }
+        val canEdit = item.mine && item.id != null &&
+            page.select("a[href]").any { it.attr("href") == "/activities/${item.id}/edit" }
+        val gear = page.selectFirst(".gear-section span")?.text()?.takeUnless { it in listOf("—", "-") }.orEmpty()
+        return Details(item.copy(title = title, description = description, gear = gear,
+            metrics = stats.ifEmpty { item.metrics }), canEdit,
+            page.selectFirst("meta[name=csrf-token]")?.attr("content")?.takeIf { it.isNotBlank() }?.let(::StreamHeaders),
+            Regex(""""showLaps"\s*:\s*true""").containsMatchIn(source))
+    }
+
+    // Only carry controls belonging to this activity's live edit form.
+    fun edit(source: String, id: String): EditForm {
+        val page = Jsoup.parse(source)
+        val form = requireNotNull(page.select("form").singleOrNull {
+            it.attr("method").equals("post", true) && it.attr("action") == "/activities/$id"
+        })
+        val inputs = form.select("input[name]")
+        fun input(name: String) = inputs.single { it.attr("name") == name }
+        fun component(name: String) = JsonParser.parseString(
+            form.select("[data-react-class=$name]").single().attr("data-react-props")
+        ).asJsonObject
+        fun options(name: String) = form.select("select").single {
+            it.attr("name") == "activity[$name]"
+        }.select("option")
+        fun Element.value() = attr("value")
+        fun selected(name: String) = options(name).single { it.hasAttr("selected") }.value()
+
+        require(input("_method").value() == "patch")
+        require(input("authenticity_token").value().isNotBlank())
+        val description = component("ActivityDescriptionEdit")
+        require(description["entityId"].asString == id)
+        val visibility = component("VisibilitySetting")
+        val tagData = component("ActivityTagInput")
+        val options = tagData.getAsJsonArray("tagOptions").map { it.asJsonObject }
+        val tags = options.map { option ->
+            Tag(option["gqlString"].asString, option.getAsJsonArray("sportTypes").map { it.asString }.toSet())
+        }
+        val audiences = visibility.getAsJsonArray("options").map { it.asJsonObject["value"].asString }
+        val sport = selected("sport_type")
+        val initial = Changes(
+            input("activity[name]").value(),
+            description["activityDescription"].takeUnless { it.isJsonNull }?.asString.orEmpty(),
+            form.select("textarea").single { it.attr("name") == "activity[private_note]" }.wholeText(),
+            visibility["selectedValue"].asString,
+            component("PerceivedExertionInput")["perceivedExertion"].takeUnless { it.isJsonNull }?.asInt,
+            options.filter { it["selected"].asBoolean }.map { it["gqlString"].asString }.toSet(),
+            sport
+        )
+        require(initial.visibility in audiences)
+        val preserved = buildList {
+            for (el in inputs) {
+                val key = el.attr("name")
+                if (key !in setOf("utf8", "_method", "authenticity_token", "commit", "activity[hide_from_home]") &&
+                    !key.startsWith("activity[stats_visibility][")) continue
+                if (el.hasAttr("disabled") || el.attr("type") == "checkbox" && !el.hasAttr("checked")) continue
+                add(key to el.value())
+            }
+            val trainer = tagData.getAsJsonObject("trainerOption")["selected"].asBoolean
+            add("activity[trainer]" to if (trainer) "1" else "0")
+            for (select in form.select("select[name]")) {
+                val key = select.attr("name")
+                if (key !in setOf("activity[bike_id]", "activity[athlete_gear_id]", "activity[selected_polyline_style]")) continue
+                val value = select.selectFirst("option[selected]")?.value().orEmpty()
+                if (!select.hasAttr("disabled") || value.isNotEmpty() ||
+                    key == "activity[athlete_gear_id]" && sport in setOf("Run", "TrailRun", "Walk", "Hike")) {
+                    add(key to value)
+                }
+            }
+        }
+        return EditForm(initial, audiences, options("sport_type").map { it.value() }, tags, preserved)
+    }
+}

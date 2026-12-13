@@ -1,0 +1,332 @@
+package dev.stride.reader
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+
+internal val WorkoutColors = darkColorScheme(surface = Color(0xFF141412), onSurface = Color.White,
+    onSurfaceVariant = Color(0xFFE0E0DF), outlineVariant = Color(0xFF333332),
+    primary = Orange, secondaryContainer = Color(0xFF422718))
+
+@Composable
+internal fun WorkoutMap(item: Workout, demo: Boolean, modifier: Modifier = Modifier) {
+    val size = modifier.fillMaxWidth().aspectRatio(400f / 210f)
+    if (demo) {
+        if (item.mine) Image(painterResource(R.drawable.sample_route), "Пример маршрута", size)
+        return
+    }
+    val url = (if (isSystemInDarkTheme()) item.darkMapUrl else null) ?: item.mapUrl ?: return
+    var image by remember(url) { mutableStateOf(Workouts.cachedMap(url)) }
+    LaunchedEffect(url) {
+        if (image != null) return@LaunchedEffect
+        try {
+            image = Workouts.map(url)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // A missing preview must not prevent reading the activity.
+        }
+    }
+    image?.let { Image(it, "Маршрут", size, contentScale = ContentScale.Crop) }
+}
+
+@Composable
+internal fun WorkoutScreen(
+    item: Workout,
+    demo: Boolean,
+    demoChanges: Changes?,
+    busy: Boolean,
+    like: () -> Unit,
+    likers: () -> Unit,
+    comments: () -> Unit,
+    expired: () -> Unit,
+    back: () -> Unit,
+    fresh: (Workout) -> Unit,
+    saved: (Workout, Changes) -> Unit
+) {
+    var details by remember { mutableStateOf<Details?>(null) }
+    var attempt by remember { mutableIntStateOf(0) }
+    var failed by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf(false) }
+    val scroll = rememberLazyListState()
+    var profile by remember { mutableStateOf<Profile?>(null) }
+    var streamError by remember { mutableStateOf<String?>(null) }
+    var retry by remember { mutableIntStateOf(0) }
+    LaunchedEffect(attempt) {
+        failed = false
+        try {
+            details = if (demo) Details(item, item.mine) else Workouts.details(item).also { fresh(it.workout) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: LoginRequired) {
+            expired()
+        } catch (_: Exception) {
+            failed = true
+        }
+    }
+
+    val activity = details?.workout?.copy(kudos = item.kudos, comments = item.comments, liked = item.liked,
+        canLike = item.canLike, thread = item.thread) ?: item
+    LaunchedEffect(details, retry) {
+        streamError = null
+        val page = details ?: return@LaunchedEffect
+        if (demo) {
+            profile = if (item.mine) sampleProfile() else null
+            return@LaunchedEffect
+        }
+        try {
+            profile = Workouts.profile(activity, page.streams)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            streamError = when (failure) {
+                is HttpFailure -> "HTTP ${failure.status}"
+                is LoginRequired -> "Требуется вход"
+                is java.io.IOException -> "Ошибка сети"
+                else -> "Неизвестный формат данных"
+            }
+        }
+        if (profile == null && page.showLaps) {
+            try {
+                profile = Workouts.laps(page)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Keep the summary when neither data set is available.
+            }
+        }
+    }
+    if (editing) {
+        WorkoutEditor(activity, demo, demoChanges, expired, { editing = false }) { changes ->
+            val updated = activity.copy(
+                title = changes.name.trim(), description = changes.description,
+                sport = FeedParser.sports[changes.sport] ?: changes.sport
+            )
+            details = Details(updated, true)
+            saved(updated.copy(metrics = item.metrics), changes)
+            editing = false
+            if (!demo) attempt++
+        }
+        return
+    }
+    BackHandler(onBack = back)
+    val dark = WorkoutColors
+    MaterialTheme(colorScheme = dark) {
+        Surface(Modifier.fillMaxSize()) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Row(Modifier.widthIn(max = 680.dp).fillMaxWidth().heightIn(min = 52.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    BackButton(back)
+                    Text(activity.sport, fontWeight = FontWeight.Bold, fontSize = 19.sp,
+                        modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (details?.editable == true) {
+                        IconButton(enabled = !busy, onClick = { editing = true }) { Icon(Icons.Default.Edit, "Редактировать") }
+                    }
+                }
+                if (details == null && !failed || busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
+                LazyColumn(Modifier.widthIn(max = 680.dp).fillMaxWidth(), state = scroll,
+                    contentPadding = PaddingValues(bottom = 24.dp)) {
+                    if (failed) item {
+                        TextButton(onClick = { attempt++ }, modifier = Modifier.fillMaxWidth()) {
+                            Text("Не удалось обновить детали. Повторить")
+                        }
+                    }
+                    item { Summary(activity, profile, busy, like, likers, comments) }
+                    // Lap means replace the streams without a notice.
+                    val failure = streamError.takeIf { profile?.byLap != true }
+                    if (failure == "HTTP 403") item {
+                        Text("Strava не предоставила доступ к измерениям этой тренировки.",
+                            Modifier.padding(16.dp), fontSize = 14.sp, color = dark.onSurfaceVariant)
+                    } else if (failure != null) item {
+                        TextButton(onClick = { retry++ }, modifier = Modifier.fillMaxWidth()) {
+                            Text("Графики · $failure. Повторить")
+                        }
+                    }
+                    val data = profile
+                    if (data != null) {
+                        val onFoot = activity.sport in listOf("Бег", "Трейл", "Ходьба", "Поход", "VirtualRun")
+                        if (onFoot && data.splits.isNotEmpty()) item {
+                            Section { Splits(data.splits, data.byLap) }
+                        }
+                        if (data.heart.isNotEmpty()) item(key = "heart") { Section { Graph(data, Channel.HEART) } }
+                        if (onFoot && data.pace.isNotEmpty()) item(key = "pace") { Section { Graph(data, Channel.PACE) } }
+                        if (data.power.isNotEmpty()) item(key = "power") { Section { Graph(data, Channel.POWER) } }
+                    }
+                    item { WorkoutMap(activity, demo) }
+                }
+            }
+        }
+    }
+}
+
+private val visibilityNames = mapOf(
+    "everyone" to "Все", "followers_only" to "Подписчики", "only_me" to "Только я"
+)
+private val tagNames = mapOf(
+    "Race" to "Соревнование", "Workout" to "Тренировка", "LongRun" to "Длинный бег",
+    "Commute" to "Поездка на работу", "Recovery" to "Восстановление", "WithPet" to "С питомцем",
+    "WithKid" to "С ребёнком", "ForACause" to "Благотворительность", "Competition" to "Состязание"
+)
+
+private fun demoForm(item: Workout, previous: Changes?): EditForm {
+    val sports = FeedParser.sports.keys.toList()
+    val initial = previous ?: Changes(item.title, item.description, "", "only_me", null, emptySet(),
+        FeedParser.sports.entries.firstOrNull { it.value == item.sport }?.key ?: "Workout")
+    return EditForm(initial, visibilityNames.keys.toList(), sports,
+        listOf("Race", "Workout", "Recovery").map { Tag(it, sports.toSet()) }, emptyList())
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun WorkoutEditor(
+    item: Workout, demo: Boolean, previous: Changes?, expired: () -> Unit,
+    close: () -> Unit, saved: (Changes) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var request by remember { mutableIntStateOf(0) }
+    var form by remember { mutableStateOf<EditForm?>(null) }
+    var draft by remember { mutableStateOf<Changes?>(null) }
+    var saving by remember { mutableStateOf(false) }
+    var discard by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(request) {
+        error = null
+        try {
+            val result = if (demo) demoForm(item, previous) else Workouts.editor(item)
+            form = result
+            draft = result.initial
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: LoginRequired) {
+            expired()
+        } catch (_: Exception) {
+            error = "Не удалось открыть форму редактирования."
+        }
+    }
+    val data = form
+    val value = draft
+    val changed = value != data?.initial
+    fun leave() {
+        if (saving) return
+        if (changed) discard = true else close()
+    }
+    BackHandler { leave() }
+    if (discard) AlertDialog(
+        onDismissRequest = { discard = false },
+        title = { Text("Отменить изменения?") },
+        confirmButton = { TextButton(onClick = close) { Text("Не сохранять") } },
+        dismissButton = { TextButton(onClick = { discard = false }) { Text("Продолжить") } }
+    )
+    Column(Modifier.widthIn(max = 680.dp).fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
+            BackButton(::leave)
+            Text("Изменить", fontSize = 19.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            TextButton(enabled = changed && !saving && !value?.name.isNullOrBlank(), onClick = {
+                if (saving || data == null || value == null) return@TextButton
+                saving = true
+                error = null
+                scope.launch {
+                    try {
+                        if (!demo) Workouts.save(item, data, value)
+                        saved(value)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: LoginRequired) {
+                        error = "Сессия истекла. Скопируйте изменения перед повторным входом."
+                    } catch (_: Exception) {
+                        error = "Strava не подтвердила сохранение. Проверьте подключение и повторите."
+                    } finally {
+                        saving = false
+                    }
+                }
+            }) { Text("Сохранить", fontWeight = FontWeight.Bold) }
+        }
+        HorizontalDivider()
+        if (saving || data == null && error == null) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
+        error?.let {
+            Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp))
+            if (data == null) TextButton(onClick = { request++ }) { Text("Повторить") }
+        }
+        if (data == null || value == null) return@Column
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            if (demo) Text("Пример. Изменения видны только в демоленте.", fontSize = 14.sp)
+            OutlinedTextField(value.name, { draft = value.copy(name = it) }, Modifier.fillMaxWidth(),
+                enabled = !saving, label = { Text("Название") }, singleLine = true, isError = value.name.isBlank())
+            OutlinedTextField(value.description, { draft = value.copy(description = it) }, Modifier.fillMaxWidth(),
+                enabled = !saving, label = { Text("Описание") }, minLines = 3)
+            Choice("Вид спорта", value.sport, data.sports, FeedParser.sports, !saving) { sport ->
+                draft = value.copy(sport = sport, tags = value.tags.filterTo(mutableSetOf()) { tag ->
+                    data.tags.any { it.value == tag && sport in it.sports }
+                })
+            }
+            Choice("Кто видит тренировку", value.visibility, data.audiences, visibilityNames, !saving) {
+                draft = value.copy(visibility = it)
+            }
+            val tags = data.tags.filter { value.sport in it.sports }
+            if (tags.isNotEmpty()) {
+                Text("Метки", fontWeight = FontWeight.Bold)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for ((tag) in tags) {
+                        val checked = tag in value.tags
+                        FilterChip(selected = checked, enabled = !saving, onClick = {
+                            draft = value.copy(tags = if (checked) value.tags - tag else value.tags + tag)
+                        }, label = { Text(tagNames[tag] ?: tag) })
+                    }
+                }
+            }
+            Choice("Оценка усилий", value.effort?.toString().orEmpty(),
+                listOf("") + (1..10).map { it.toString() }, mapOf("" to "Не указана"), !saving) {
+                draft = value.copy(effort = it.toIntOrNull())
+            }
+            OutlinedTextField(value.note, { draft = value.copy(note = it) }, Modifier.fillMaxWidth(),
+                enabled = !saving, label = { Text("Личная заметка") },
+                supportingText = { Text("Видна только вам") }, minLines = 2)
+        }
+    }
+}
+
+@Composable
+private fun Choice(label: String, selected: String, options: List<String>, names: Map<String, String>,
+                   enabled: Boolean, choose: (String) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        OutlinedButton(onClick = { expanded = true }, enabled = enabled, shape = ButtonShape,
+            modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.weight(1f)) {
+                Text(label, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(names[selected] ?: selected, fontSize = 16.sp, color = MaterialTheme.colorScheme.onSurface)
+            }
+            Text("▾")
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false },
+            modifier = Modifier.heightIn(max = 360.dp)) {
+            options.forEach { option ->
+                DropdownMenuItem(text = { Text(names[option] ?: option) },
+                    onClick = { expanded = false; choose(option) })
+            }
+        }
+    }
+}

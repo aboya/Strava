@@ -35,7 +35,9 @@ class Session(private val owner: ComponentActivity) {
         private set
     var message by mutableStateOf("")
         private set
-    var feed by mutableStateOf(Feed(emptyList(), false))
+    private val live = FeedStore(owner.lifecycleScope, FeedCache(java.io.File(owner.cacheDir, "feed")))
+    // The sample screen swaps in its own offline store.
+    internal var feeds by mutableStateOf(live)
         private set
     var loading by mutableStateOf(false)
         private set
@@ -48,8 +50,11 @@ class Session(private val owner: ComponentActivity) {
     private var autoSigningIn = false
     private var autoAttempted = false
 
+    init {
+        Workouts.attach(owner.cacheDir)
+    }
+
     private fun asset(name: String) = owner.assets.open(name).bufferedReader().use { it.readText() }
-    private val readFeed by lazy { asset("dashboard.js") }
 
     @SuppressLint("SetJavaScriptEnabled")
     fun createBrowser(): WebView {
@@ -72,7 +77,7 @@ class Session(private val owner: ComponentActivity) {
 
     fun release(view: WebView) {
         if (browser === view) {
-            navigation++
+            if (screen != Screen.CHECK) navigation++
             browser = null
         }
         view.stopLoading()
@@ -90,7 +95,7 @@ class Session(private val owner: ComponentActivity) {
     // Вызывается один раз при запуске. Если сессии нет, но сохранён пароль —
     // пробуем войти автоматически, иначе показываем приветствие или проверку.
     fun startup() {
-        if (screen == Screen.HOME) autoSignIn()
+        if (screen == Screen.CHECK) refresh(instant = true) else if (screen == Screen.HOME) autoSignIn()
     }
 
     // Прямой вход без участия пользователя: токен reCAPTCHA из скрытого WebView,
@@ -116,7 +121,7 @@ class Session(private val owner: ComponentActivity) {
             when (result) {
                 StravaLogin.Result.SUCCESS -> {
                     returning = true
-                    refresh()
+                    refresh(instant = false)
                 }
                 StravaLogin.Result.NEEDS_MANUAL -> login()
                 StravaLogin.Result.FAILED ->
@@ -164,10 +169,49 @@ class Session(private val owner: ComponentActivity) {
         }
     }
 
-    fun refresh() = open(Screen.CHECK, DASHBOARD)
+    // Loading the own activities also checks the session. On a start with a live session the cached
+    // feed shows at once and the check runs behind it. After a sign-in the cache waits for the check,
+    // because a different account may have signed in.
+    fun refresh(instant: Boolean = false) {
+        val current = ++navigation
+        feeds = live
+        screen = Screen.CHECK
+        loading = true
+        owner.lifecycleScope.launch {
+            val tab = live[FeedType.MINE]
+            if (instant && live.restore(FeedType.MINE) && current == navigation) {
+                live.selected = 0
+                screen = Screen.FEED
+            }
+            try {
+                live.restore(FeedType.MINE)
+                live.refresh(tab)
+                if (current != navigation) return@launch
+                returning = true
+                autoAttempted = false
+                loading = false
+                lastChecked = SystemClock.elapsedRealtime()
+                screen = Screen.FEED
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: LoginRequired) {
+                if (current == navigation) expired()
+            } catch (_: Exception) {
+                // With cached entries the feed stays open and offers a retry.
+                if (current == navigation) {
+                    loading = false
+                    error("Не удалось загрузить тренировки. Проверьте подключение и повторите.")
+                }
+            }
+        }
+    }
+
+    fun expired() {
+        returning = false
+        if (!autoAttempted && autoSignIn()) return
+        home("Сессия истекла. Войдите снова.")
+    }
     fun retry() = if (retryLogin) login() else refresh()
-    fun fullPage(id: String? = null) =
-        open(Screen.WEB, if (id == null) DASHBOARD else "$ORIGIN/activities/$id")
 
     private fun open(target: Screen, url: String) {
         navigation++
@@ -177,12 +221,17 @@ class Session(private val owner: ComponentActivity) {
         browser?.loadUrl(url)
     }
 
+    internal var workoutOpen = false
+
+    // Back in the app after a minute: the open tab gets its first page without leaving the feed.
     fun resume() {
-        if (screen == Screen.FEED && SystemClock.elapsedRealtime() - lastChecked > 60_000) refresh()
+        if (screen != Screen.FEED || workoutOpen || SystemClock.elapsedRealtime() - lastChecked < 60_000) return
+        lastChecked = SystemClock.elapsedRealtime()
+        live.refreshInBackground(live.tab, ::expired)
     }
 
     fun sample() {
-        feed = requireNotNull(FeedParser.parse(asset("sample.json")))
+        feeds = FeedStore.sample(owner.lifecycleScope, requireNotNull(FeedParser.parse(asset("sample.json"))))
         screen = Screen.SAMPLE
     }
 
@@ -194,7 +243,8 @@ class Session(private val owner: ComponentActivity) {
         navigation++
         message = text
         loading = false
-        feed = Feed(emptyList(), false)
+        feeds = live
+        live.clear()
         screen = Screen.HOME
     }
 
@@ -202,6 +252,10 @@ class Session(private val owner: ComponentActivity) {
         navigation++
         screen = Screen.SIGN_OUT
         returning = false
+        owner.lifecycleScope.launch {
+            live.forgetAll()
+            Workouts.clearImages()
+        }
         browser?.apply {
             stopLoading()
             clearHistory()
@@ -242,30 +296,6 @@ class Session(private val owner: ComponentActivity) {
         """.trimIndent(), null)
     }
 
-    private fun dashboard(view: WebView) {
-        val current = navigation
-        view.postDelayed({
-            if (current == navigation && screen in setOf(Screen.CHECK, Screen.LOGIN)) {
-                screen = Screen.WEB
-            }
-        }, 5_000)
-        view.evaluateJavascript(readFeed) { result ->
-            if (current != navigation || browser !== view) return@evaluateJavascript
-            val parsed = result?.let(FeedParser::parse)
-            if (parsed == null) {
-                // Keep the actual page usable if Strava changes its server-rendered data.
-                screen = Screen.WEB
-            } else {
-                returning = true
-                autoAttempted = false
-                lastChecked = SystemClock.elapsedRealtime()
-                CookieManager.getInstance().flush()
-                feed = parsed
-                screen = Screen.FEED
-            }
-        }
-    }
-
     private inner class Client : WebViewClient() {
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
             request.isForMainFrame && !Navigation.allowed(request.url.toString())
@@ -285,7 +315,7 @@ class Session(private val owner: ComponentActivity) {
             if (browser !== view || url != view.url) return
             loading = false
             when (Navigation.finished(screen, url)) {
-                Action.READ_FEED -> dashboard(view)
+                Action.READ_FEED -> refresh()
                 Action.RETURN_HOME -> expired()
                 Action.FILL_EMAIL -> fillEmail(view)
                 Action.GO_TO_FEED -> refresh()
@@ -309,11 +339,5 @@ class Session(private val owner: ComponentActivity) {
             }
         }
 
-        private fun expired() {
-            returning = false
-            // Сессия умерла — пробуем перелогиниться сами; если уже пробовали, просим вручную.
-            if (!autoAttempted && autoSignIn()) return
-            home("Сессия истекла. Войдите снова.")
-        }
     }
 }

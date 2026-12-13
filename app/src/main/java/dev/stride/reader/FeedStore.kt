@@ -1,0 +1,203 @@
+package dev.stride.reader
+
+import android.os.SystemClock
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
+
+internal class FeedTab(val type: FeedType) {
+    var feed by mutableStateOf<Feed?>(null)
+    var refreshing by mutableStateOf(false)
+        internal set
+    var appending by mutableStateOf(false)
+        internal set
+    // Which request failed. A failed continuation waits for a tap instead of retrying in a loop.
+    var failed by mutableStateOf<Request?>(null)
+        internal set
+    var query by mutableStateOf("")
+    var searching by mutableStateOf(false)
+    val list = LazyListState()
+
+    // Wall clock of the newest server page under the loaded entries, also kept in the cache.
+    internal var savedAt = 0L
+    // Uptime of the last refresh in this process. Zero means the entries came from the cache only.
+    internal var checkedAt = 0L
+    internal var job: Job? = null
+
+    val busy get() = refreshing || appending
+    val canLoadMore get() = feed?.next != null && !busy && failed == null
+
+    enum class Request { REFRESH, MORE }
+}
+
+internal class FeedStore(
+    private val scope: CoroutineScope,
+    private val cache: FeedCache?,
+    private val load: suspend (FeedType, Cursor?) -> Feed = Workouts::feed
+) {
+    val tabs = FeedType.entries.map(::FeedTab)
+    var selected by mutableIntStateOf(0)
+    val tab get() = tabs[selected]
+    val offline get() = cache == null
+    // Form metadata comes with the HTML first page of either tab.
+    val actions get() = tabs.firstNotNullOfOrNull { it.feed?.actions }
+
+    operator fun get(type: FeedType) = tabs.first { it.type == type }
+
+    // Reads the cache into empty tabs. True when the tab has something to show.
+    suspend fun restore(type: FeedType): Boolean {
+        val tab = get(type)
+        if (tab.feed == null && cache != null) {
+            val snapshot = withContext(Dispatchers.IO) { cache.read(type) }
+            if (snapshot != null && tab.feed == null) {
+                tab.feed = Feed(snapshot.workouts, snapshot.next, athlete = snapshot.athlete)
+                tab.savedAt = snapshot.savedAt
+            }
+        }
+        return tab.feed != null
+    }
+
+    // The first page goes on top of loaded entries. Feed.refresh decides whether the older ones stay.
+    suspend fun refresh(tab: FeedTab) {
+        if (offline) return
+        val job = coroutineContext[Job]
+        tab.job?.takeIf { it != job }?.cancel()
+        tab.job = job
+        tab.appending = false
+        tab.refreshing = true
+        tab.failed = null
+        try {
+            val fresh = load(tab.type, null)
+            tab.feed = tab.feed?.refresh(fresh) ?: fresh
+            tab.savedAt = System.currentTimeMillis()
+            tab.checkedAt = SystemClock.elapsedRealtime()
+            fresh.athlete?.let(::forget)
+            save(tab)
+        } catch (failure: Exception) {
+            if (failure !is CancellationException) tab.failed = FeedTab.Request.REFRESH
+            throw failure
+        } finally {
+            // A newer request that cancelled this one owns the flags now.
+            if (tab.job == job) {
+                tab.refreshing = false
+                tab.job = null
+            }
+        }
+    }
+
+    fun refreshInBackground(tab: FeedTab, expired: () -> Unit) {
+        scope.launch { quietly(expired) { refresh(tab) } }
+    }
+
+    fun loadMore(tab: FeedTab, expired: () -> Unit) {
+        if (offline || !tab.canLoadMore) return
+        val before = tab.feed ?: return
+        val cursor = before.next ?: return
+        tab.appending = true
+        tab.job = scope.launch {
+            quietly(expired) {
+                try {
+                    val page = load(tab.type, cursor)
+                    // A refresh in between replaces the feed and cancels this request.
+                    tab.feed = (tab.feed ?: before).append(page)
+                    save(tab)
+                } catch (failure: Exception) {
+                    if (failure !is CancellationException) tab.failed = FeedTab.Request.MORE
+                    throw failure
+                } finally {
+                    if (tab.job == coroutineContext[Job]) {
+                        tab.appending = false
+                        tab.job = null
+                    }
+                }
+            }
+        }
+    }
+
+    fun retry(tab: FeedTab, expired: () -> Unit) {
+        val request = tab.failed ?: return
+        tab.failed = null
+        if (request == FeedTab.Request.MORE) loadMore(tab, expired) else refreshInBackground(tab, expired)
+    }
+
+    // Applies a change to the workout in every tab where it is loaded.
+    fun update(item: Workout, change: (Workout) -> Workout) {
+        for (tab in tabs) {
+            val feed = tab.feed ?: continue
+            if (feed.workouts.none { it.same(item) }) continue
+            tab.feed = feed.copy(workouts = feed.workouts.map { if (it.same(item)) change(it) else it })
+            scope.launch { save(tab) }
+        }
+    }
+
+    // Another account signed in: its tabs must not show the previous one's entries.
+    private fun forget(athlete: String) {
+        for (tab in tabs) {
+            val owner = tab.feed?.athlete ?: continue
+            if (owner == athlete) continue
+            tab.job?.cancel()
+            tab.feed = null
+            tab.checkedAt = 0
+            scope.launch(Dispatchers.IO) { cache?.clear(tab.type) }
+        }
+    }
+
+    fun clear() {
+        for (tab in tabs) {
+            tab.job?.cancel()
+            tab.feed = null
+            tab.failed = null
+            tab.checkedAt = 0
+            tab.savedAt = 0
+            tab.query = ""
+            tab.searching = false
+        }
+        selected = 0
+    }
+
+    suspend fun forgetAll() {
+        clear()
+        withContext(Dispatchers.IO) { cache?.clear() }
+    }
+
+    private suspend fun save(tab: FeedTab) {
+        val feed = tab.feed ?: return
+        val savedAt = tab.savedAt
+        cache ?: return
+        withContext(Dispatchers.IO) {
+            runCatching { cache.write(tab.type, feed, savedAt) }
+                .onFailure { Debug.log("Кеш ${tab.type}: ${Debug.failure(it)}") }
+        }
+    }
+
+    private suspend fun quietly(expired: () -> Unit, block: suspend () -> Unit) {
+        try {
+            block()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: LoginRequired) {
+            expired()
+        } catch (failure: Exception) {
+            Debug.log("Лента: ${Debug.failure(failure)}")
+        }
+    }
+
+    companion object {
+        // Sample entries never touch the network or the cache.
+        fun sample(scope: CoroutineScope, feed: Feed) = FeedStore(scope, null) { _, _ -> error("offline") }.apply {
+            this[FeedType.MINE].feed = feed.copy(workouts = feed.workouts.filter { it.mine })
+            this[FeedType.FOLLOWING].feed = feed
+        }
+    }
+}
+
+internal fun Workout.same(other: Workout) = if (other.id == null) this == other else id == other.id
