@@ -1,0 +1,15 @@
+.gradle/
+.build/
+.kotlin/
+.idea/
+build/
+local.properties
+*.apk
+*.jks
+*.keystore
+flows*
+.tools/
+decompiled/
+strava-apk/
+app/src/debug/assets/account.txt
+__pycache__/
