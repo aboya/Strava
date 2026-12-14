@@ -32,7 +32,8 @@ internal object Workouts {
         .callTimeout(50, TimeUnit.SECONDS)
         .build()
 
-    // Large collections are rendered server-side in one response.
+    // Large collections are rendered server-side in one response. A tag filter over a long training
+    // history takes Strava more than 30 seconds the first time; a repeated search answers at once.
     private val trophyHttp = profileHttp.newBuilder()
         .readTimeout(90, TimeUnit.SECONDS)
         .callTimeout(100, TimeUnit.SECONDS)
@@ -207,7 +208,7 @@ internal object Workouts {
     }
 
     suspend fun training(filter: TrainingFilter, searchId: String, page: Int): TrainingPage {
-        val body = request(filter.url(searchId, page)) {
+        val body = request(filter.url(searchId, page), client = trophyHttp) {
             header("User-Agent", RecaptchaMinter.DESKTOP_UA)
             header("Referer", TRAINING)
             header("X-Requested-With", "XMLHttpRequest")

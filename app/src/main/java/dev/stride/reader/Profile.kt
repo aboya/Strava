@@ -10,16 +10,19 @@ internal data class Split(
     val power: Double? = null, val climb: Int? = null, val descent: Int? = null,
     val seconds: Double = pace * meters / 1000
 )
-internal data class Effort(val seconds: Double, val value: Double)
+// The best window of a given moving time or length, with the distance and time it covered.
+internal data class Effort(val seconds: Double, val value: Double, val meters: Double = 0.0)
 internal data class Curves(val pace: List<Effort>, val heartHigh: List<Effort>, val heartLow: List<Effort>,
-                           val power: List<Effort>)
+                           val power: List<Effort>, val byDistance: Curves? = null)
 internal data class Profile(
     val distance: Double, val moving: Double, val elapsed: Double, val adjusted: Double?,
     val gain: Int?, val pulse: Int?, val maxPulse: Int?, val splits: List<Split>,
     val altitude: List<Point>, val heart: List<Point>, val pace: List<Point>,
     val byLap: Boolean = false, val power: List<Point> = emptyList(), val averagePower: Int? = null,
     val maxPower: Int? = null, val estimatedPower: Boolean = false, val curves: Curves? = null,
-    val streams: SegmentStreams? = null
+    val streams: SegmentStreams? = null,
+    // Moving time reached at each distance, from zero to the end of the activity.
+    val clock: List<Point> = emptyList()
 ) {
     val averagePace get() = moving * 1000 / distance
     val fastest get() = splits.filter { it.meters > 0 && (byLap || it.meters >= 999.99) }.minOfOrNull { it.pace }
@@ -122,7 +125,8 @@ internal fun parseLaps(body: String, streams: SegmentStreams? = null): Profile? 
     val average = if (measured > 0) (beats / measured).roundToInt() else null
     return Profile(distance, moving, elapsed, null, null, average, peak.takeIf { it > 0 }?.roundToInt(),
         splits, heights.takeIf { it.size > 1 }.orEmpty(), heart, pace, byLap = true, power = powers,
-        averagePower = if (powered > 0) (joules / powered).roundToInt() else null)
+        averagePower = if (powered > 0) (joules / powered).roundToInt() else null,
+        clock = splits.runningFold(Point(0.0, 0.0)) { at, lap -> Point(lap.start + lap.meters, at.value + lap.seconds) })
 }
 
 // Synthetic streams match the fictional 9.93 km run in sample.json.
@@ -304,5 +308,6 @@ internal fun parseProfile(body: String, movingSeconds: Int? = null, elapsedSecon
         averagePower = if (powered > 0) (km.sumOf { it.joules } / powered).roundToInt() else null,
         maxPower = powers.maxOfOrNull { it.value }?.roundToInt(), estimatedPower = estimated && powers.isNotEmpty(),
         streams = if (keepStreams) SegmentStreams(meters, time, altitude, heart, watts, estimated, level, resting) else null,
-        curves = effortCurves(time, meters, heart, watts) { i -> resting.getOrNull(i) == true })
+        curves = effortCurves(time, meters, heart, watts) { i -> resting.getOrNull(i) == true },
+        clock = bins.runningFold(0.0) { sum, bin -> sum + bin.seconds }.mapIndexed { i, s -> Point(i * binWidth, s) })
 }

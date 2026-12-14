@@ -76,6 +76,32 @@ class ReaderTest {
         assertEquals(7, workout.comments)
     }
 
+    @Test fun groupEntryShowsEveryMember() {
+        val feed = FeedParser.parse("""{"entries":[{"entity":"GroupActivity",
+            "cursorData":{"updated_at":1700000000,"rank":null},
+            "timeAndLocation":{"displayDate":"Сегодня"},
+            "rowData":{"activities":[
+              {"activity_id":11,"athlete_id":1,"athlete_name":"Вы","owned_by_current_athlete":true,"type":"Run"},
+              {"activity_id":12,"athlete_id":2,"athlete_name":"Ада","owned_by_current_athlete":false,"name":"Вместе","type":"Run"}]},
+            "kudosAndComments":{"12":{"kudosCount":3,"commentCount":1,"canKudo":true}},
+            "photos":{"12":{"activityMap":{"url":"https://example.org/12.png"}}}}]}""")!!
+        assertEquals(listOf("11", "12"), feed.workouts.map { it.id })
+        val other = feed.workouts.last()
+        assertEquals("2", other.athleteId)
+        assertEquals("Ада", other.author)
+        assertEquals("Вместе", other.title)
+        assertEquals("Сегодня", other.date)
+        assertEquals(3, other.kudos)
+        assertTrue(other.canLike)
+        assertEquals("https://example.org/12.png", other.mapUrl)
+        assertFalse(other.mine)
+        assertEquals(listOf(other), feed.filteredWorkouts("", setOf("2")))
+        val mine = FeedParser.parse("""{"entries":[{"entity":"GroupActivity","rowData":{"activities":[
+            {"activity_id":11,"athlete_id":1,"owned_by_current_athlete":true},
+            {"activity_id":12,"athlete_id":2,"owned_by_current_athlete":false}]}}]}""", FeedType.MINE)!!
+        assertEquals(listOf("11"), mine.workouts.map { it.id })
+    }
+
     @Test fun loginAndOnboarding() {
         assertEquals(Action.FILL_EMAIL, Navigation.finished(Screen.LOGIN, LOGIN))
         assertEquals(Action.GO_TO_FEED, Navigation.finished(Screen.LOGIN, "$ORIGIN/onboarding/continue"))

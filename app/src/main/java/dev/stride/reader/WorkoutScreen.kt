@@ -288,6 +288,7 @@ internal fun WorkoutScreen(
                             }
                         }
                         if (data.heart.isNotEmpty()) item(key = "heart") { Section { Graph(data, Channel.HEART) } }
+                        if (data.power.isNotEmpty()) item(key = "power") { Section { Graph(data, Channel.POWER) } }
                         if (onFoot && data.pace.isNotEmpty()) item(key = "pace") { Section { Graph(data, Channel.PACE) } }
                     }
                     if (page != null && (hasEfforts || results.segments.isNotEmpty() || results.challenges > 0)) {
@@ -295,7 +296,6 @@ internal fun WorkoutScreen(
                             ResultsSummary(results, { resultAttempt++ }, { segment = it }) { showingResults = true }
                         }
                     }
-                    if (data != null && data.power.isNotEmpty()) item(key = "power") { Section { Graph(data, Channel.POWER) } }
                     if (page?.hasRoute == true) item(key = "route") {
                         when {
                             demo || source != null -> RouteMap(route, source, { fullMap = true },

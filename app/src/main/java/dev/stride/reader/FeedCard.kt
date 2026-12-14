@@ -39,7 +39,13 @@ internal fun WorkoutCard(workout: Workout, demo: Boolean, busy: Boolean, like: (
         }
         Text(workout.title, fontSize = 21.sp, lineHeight = 26.sp, fontWeight = FontWeight.Bold,
             letterSpacing = (-0.35).sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
-        if (workout.metrics.isNotEmpty()) WorkoutStats(workout.metrics)
+        // Like the Strava app, achievements take the place of the third metric.
+        val awarded = workout.awards.isNotEmpty() || workout.highlight?.award?.kind == AwardKind.LEGEND
+        if (workout.metrics.isNotEmpty() || awarded) {
+            WorkoutStats(if (awarded) workout.metrics.take(2) else workout.metrics,
+                if (awarded) ({ AwardsSummary(workout.awards, workout.highlight) }) else null)
+        }
+        AchievementBanner(workout, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp))
         FeedMedia(workout, demo, photos, map.takeIf { openable })
         if (demo || workout.id != null || workout.kudos > 0 || workout.comments > 0) {
             HorizontalDivider(color = colors.outlineVariant)
@@ -62,27 +68,31 @@ private val units = Regex("""[\p{L}/%]+""")
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun WorkoutStats(metrics: List<Metric>) {
+internal fun WorkoutStats(metrics: List<Metric>, trailing: (@Composable () -> Unit)? = null) {
     BoxWithConstraints(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 16.dp)) {
         // Leave extra space for units. Long values can move to the next row as a group.
         val columnWidth = maxOf(84.dp, (maxWidth - 48.dp) / 3)
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp), maxItemsInEachRow = 3
-        ) {
-            for (metric in metrics) {
-                Column(Modifier.widthIn(min = columnWidth)) {
-                    Text(metric.label, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 12.sp, lineHeight = 17.sp)
-                    Text(buildAnnotatedString {
-                        append(metric.value)
-                        units.findAll(metric.value).forEach {
-                            addStyle(SpanStyle(fontWeight = FontWeight.Normal, fontSize = 14.sp),
-                                it.range.first, it.range.last + 1)
-                        }
-                    }, fontSize = 20.sp, lineHeight = 25.sp, fontWeight = FontWeight.Medium)
+        Row(verticalAlignment = Alignment.Top) {
+            FlowRow(
+                Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp), maxItemsInEachRow = 3
+            ) {
+                for (metric in metrics) {
+                    Column(Modifier.widthIn(min = columnWidth)) {
+                        Text(metric.label, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 12.sp, lineHeight = 17.sp)
+                        Text(buildAnnotatedString {
+                            append(metric.value)
+                            units.findAll(metric.value).forEach {
+                                addStyle(SpanStyle(fontWeight = FontWeight.Normal, fontSize = 14.sp),
+                                    it.range.first, it.range.last + 1)
+                            }
+                        }, fontSize = 20.sp, lineHeight = 25.sp, fontWeight = FontWeight.Medium)
+                    }
                 }
             }
+            trailing?.invoke()
         }
     }
 }

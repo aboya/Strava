@@ -57,6 +57,33 @@ class ChartDataTest {
         assertEquals(330.0, laps.pace.interpolate(687.5)!!, .001)
     }
 
+    @Test fun clockMapsDistanceToMovingTimeAndBack() {
+        val data = parseProfile("""{"distance":[0,600,1000,1300],"time":[0,180,300,360]}""")!!
+        assertEquals(Point(0.0, 0.0), data.clock.first())
+        assertEquals(data.distance, data.clock.last().meters, .001)
+        assertEquals(360.0, data.clock.last().value, .001)
+        assertEquals(240.0, data.clock.interpolate(800.0)!!, .001)
+        assertEquals(800.0, data.clock.map { Point(it.value, it.meters) }.interpolate(240.0)!!, .001)
+        val laps = parseLaps("""[{"distance":500,"moving_time":150},{"distance":1250,"moving_time":450}]""")!!
+        assertEquals(listOf(Point(0.0, 0.0), Point(500.0, 150.0), Point(1750.0, 600.0)), laps.clock)
+    }
+
+    @Test fun cursorResetsOnSwitchAndFollowsTouchesInTheNewView() {
+        val cursor = ChartCursor()
+        cursor.view = "HIGH/false/false/true"
+        cursor.pick(.3)
+        assertEquals(.3, cursor.marker!!, .0)
+        // Switching the scale hides the cursor, and the same handler still moves it afterwards.
+        cursor.view = "HIGH/false/false/false"
+        assertNull(cursor.marker)
+        cursor.pick(.6)
+        assertEquals(.6, cursor.marker!!, .0)
+        cursor.view = "HIGH/false/false/true"
+        assertNull(cursor.marker)
+        cursor.pick(.1)
+        assertEquals(.1, cursor.marker!!, .0)
+    }
+
     @Test fun missingGradeStopsTheRelativeHeightSeries() {
         val laps = parseLaps("""[
             {"distance":1000,"moving_time":200,"avg_grade":0},
@@ -106,7 +133,21 @@ class ChartDataTest {
         assertEquals(145.0, curves.heartHigh.last().value, 1.0)
         assertEquals(300.0, curves.power.first().value, .001)
         assertTrue(curves.pace.zipWithNext().all { (a, b) -> b.value >= a.value - .001 })
-        assertEquals(262.5, curves.pace.effortAt(15.0)!!, 15.0)
+        assertEquals(262.5, curves.pace.effortAt(15.0)!!.value, 15.0)
+        assertEquals(40.0, curves.pace.first { it.seconds == 10.0 }.meters, .001)
+        assertEquals(600.0, curves.pace.last().meters, 1.0)
+        // Along distance: 100 m at 4 m/s takes 25 s, the whole 600 m take 200 s of moving time.
+        val lengths = curves.byDistance!!
+        assertEquals(50.0, lengths.pace.first().meters, .001)
+        assertEquals(250.0, lengths.pace.first().value, .001)
+        assertEquals(250.0, lengths.pace.effortAt(100.0, byDistance = true)!!.value, .001)
+        assertEquals(25.0, lengths.pace.effortAt(100.0, byDistance = true)!!.seconds, .5)
+        assertEquals(600.0, lengths.pace.last().meters, .001)
+        assertEquals(200.0, lengths.pace.last().seconds, 1.0)
+        assertEquals(170.0, lengths.heartHigh.first().value, .001)
+        assertEquals(120.0, lengths.heartLow.first().value, .001)
+        assertEquals(145.0, lengths.heartHigh.last().value, 1.0)
+        assertTrue(lengths.pace.zipWithNext().all { (a, b) -> b.meters > a.meters })
         assertNull(effortCurves(listOf(0.0, 5.0), listOf(0.0, 20.0), emptyList(), emptyList()) { false })
     }
 

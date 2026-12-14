@@ -74,9 +74,11 @@ internal class FeedCache(private val dir: File) {
 
         // Gson fills fields without constructors, so a field added to the model would come back null.
         // The layout of the stored classes is part of the key, and any change drops the old file.
+        // So is the parser version: a refresh replaces only the first page, older ones stay as parsed.
         val schema = listOf(Snapshot::class.java, AthleteStats::class.java, Workout::class.java, Metric::class.java, Photo::class.java,
-            Comment::class.java, Person::class.java, Challenge::class.java, Position::class.java, Cursor::class.java)
-            .joinToString(";") { type ->
+            Comment::class.java, Person::class.java, Challenge::class.java, Position::class.java, Cursor::class.java,
+            Award::class.java, Highlight::class.java)
+            .joinToString(";", "parser${FeedParser.VERSION};") { type ->
                 type.name + type.declaredFields.filterNot { Modifier.isStatic(it.modifiers) }
                     .sortedBy { it.name }.joinToString(",") { it.name + ":" + it.genericType }
             }.hashCode()

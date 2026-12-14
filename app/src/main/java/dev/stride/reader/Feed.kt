@@ -52,7 +52,10 @@ data class Workout(
     val photos: List<Photo> = emptyList(),
     // Position in the feed from cursorData. Null outside the feed.
     val position: Position? = null,
-    val athleteId: String? = null
+    val athleteId: String? = null,
+    // Segment places and personal records from segAndBestEffortAchievements, in the site's order.
+    val awards: List<Award> = emptyList(),
+    val highlight: Highlight? = null
 )
 
 enum class FeedType(val wire: String, val label: String) {
@@ -121,6 +124,9 @@ data class Feed(val workouts: List<Workout>, val next: Cursor? = null, val actio
 }
 
 object FeedParser {
+    // Raise when a page yields different workouts, so cached pages are read again.
+    const val VERSION = 3
+
     private val nextScript = Regex(
         """<script\b[^>]*\sid\s*=\s*["']__NEXT_DATA__["'][^>]*>""",
         RegexOption.IGNORE_CASE
@@ -180,16 +186,47 @@ object FeedParser {
             if (row.string("feedType").let { it.isNotEmpty() && it != type.wire }) return null
             // Clubs, promos and other entries do not show, but still move the cursor.
             val position = position(row["cursorData"])?.also(positions::add)
-            if (row.string("entity") != "Activity") return@mapNotNull null
-            val activity = row["activity"]?.takeIf { it.isJsonObject } ?: return@mapNotNull null
-            runCatching { workout(activity.asJsonObject).copy(position = position) }.getOrNull()
-                ?.takeIf { type != FeedType.MINE || it.mine }
-        }
+            activities(row).mapNotNull { activity ->
+                runCatching { workout(activity).copy(position = position) }.getOrNull()
+                    ?.takeIf { type != FeedType.MINE || it.mine }
+            }
+        }.flatten()
         val actions = if (html) FeedActions.fromPage(body) else null
         val seen = mutableSetOf<String>()
         Feed(workouts.filter { it.id == null || seen.add(it.id) }, Cursor.below(athlete, positions), actions,
             athlete.ifBlank { null }, stats)
     }.getOrNull()
+
+    // A joint workout comes as one GroupActivity entry with an activity per athlete.
+    // Strava merges an activity into it when a companion uploads, so it leaves the plain entries.
+    internal fun activities(row: JsonObject): List<JsonObject> = when (row.string("entity")) {
+        "Activity" -> listOfNotNull(row["activity"]?.takeIf { it.isJsonObject }?.asJsonObject)
+        "GroupActivity" -> row["rowData"]?.takeIf { it.isJsonObject }?.asJsonObject
+            ?.get("activities")?.takeIf { it.isJsonArray }?.asJsonArray
+            ?.filter { it.isJsonObject }?.mapNotNull { member(row, it.asJsonObject) }.orEmpty()
+        else -> emptyList()
+    }
+
+    private fun member(row: JsonObject, activity: JsonObject): JsonObject? {
+        val key = activity.string("activity_id").ifEmpty { return null }
+        fun shared(name: String) = row[name]?.takeIf { it.isJsonObject }?.asJsonObject?.get(key)
+        return JsonObject().apply {
+            addProperty("id", key)
+            add("ownedByCurrentAthlete", activity["owned_by_current_athlete"])
+            add("activityName", activity["name"])
+            add("athlete", JsonObject().apply {
+                add("athleteId", activity["athlete_id"])
+                add("athleteName", activity["athlete_name"])
+                add("avatarUrl", activity["athlete_avatar_url"])
+            })
+            for (field in listOf("type", "stats", "description")) add(field, activity[field])
+            add("deviceName", activity["device_name"])
+            add("elapsedTime", activity["elapsed_time"])
+            add("timeAndLocation", row["timeAndLocation"])
+            add("mapAndPhotos", shared("photos"))
+            add("kudosAndComments", shared("kudosAndComments"))
+        }
+    }
 
     // JSON pages send the rank as a double, "1797141186325.0". A long parse drops it.
     private fun position(element: JsonElement?): Position? {
@@ -223,6 +260,9 @@ object FeedParser {
             elapsedSeconds = activity.string("elapsedTime").toIntOrNull(),
             challenge = child("maharajAchievement")?.takeIf { it.string("type") == "challenge_completion" }
                 ?.let { Challenge(it.string("text"), it.string("image"), it.string("subtitle"), it.string("url")) },
+            highlight = Highlight.parse(child("maharajAchievement")),
+            awards = activity["segAndBestEffortAchievements"]?.takeIf { it.isJsonArray }?.asJsonArray
+                ?.mapNotNull(Award::parse).orEmpty(),
             liked = social.string("hasKudoed") == "true",
             canLike = social.string("canKudo") == "true" && activity.string("ownedByCurrentAthlete") != "true",
             commentsEnabled = social.string("commentsEnabled") == "true",

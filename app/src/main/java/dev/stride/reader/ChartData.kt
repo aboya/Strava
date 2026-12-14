@@ -64,16 +64,22 @@ internal fun Profile.heightAt(meters: Double): Double? {
     return altitude.interpolate(meters)
 }
 
-internal fun List<Effort>.effortAt(seconds: Double): Double? {
+// Windows grow along time or along distance. Between two windows the value follows the
+// logarithmic axis, and the covered distance or time is interpolated geometrically.
+internal fun List<Effort>.effortAt(at: Double, byDistance: Boolean = false): Effort? {
     if (isEmpty()) return null
-    if (seconds <= first().seconds) return first().value
-    if (seconds >= last().seconds) return last().value
-    val index = binarySearchBy(seconds) { it.seconds }
-    if (index >= 0) return this[index].value
+    val key: (Effort) -> Double = if (byDistance) Effort::meters else Effort::seconds
+    if (at <= key(first())) return first()
+    if (at >= key(last())) return last()
+    val index = binarySearchBy(at, selector = key)
+    if (index >= 0) return this[index]
     val left = this[-index - 2]
     val right = this[-index - 1]
-    val fraction = ln(seconds / left.seconds) / ln(right.seconds / left.seconds)
-    return left.value + fraction * (right.value - left.value)
+    val fraction = ln(at / key(left)) / ln(key(right) / key(left))
+    val value = left.value + fraction * (right.value - left.value)
+    fun across(a: Double, b: Double) = if (a > 0 && b > 0) exp(ln(a) + fraction * ln(b / a)) else a + fraction * (b - a)
+    return if (byDistance) Effort(across(left.seconds, right.seconds), value, at)
+    else Effort(at, value, across(left.meters, right.meters))
 }
 
 // Cumulative sums on a moving-time axis. An interval flagged as resting or longer
@@ -120,61 +126,82 @@ internal fun effortCurves(time: List<Double?>, distance: List<Double?>, heart: L
     }
     val total = if (totals.size > 1) totals.clock[totals.size - 1] else 0.0
     if (total < 10) return null
+    val time = bestWindows(totals, false)
+    val length = totals.meters[totals.size - 1]
+    if (length < 100) return time.copy(pace = emptyList())
+    return time.copy(byDistance = bestWindows(totals, true))
+}
+
+// Windows of a fixed moving time, or of a fixed length starting at 50 m.
+private fun bestWindows(totals: Totals, byDistance: Boolean): Curves {
+    val axis = if (byDistance) totals.meters else totals.clock
+    val total = axis[totals.size - 1]
     val step = max(1.0, ceil(total / 20_000))
     val cells = (total / step).toInt()
-    // Values at whole multiples of the step. Stops have equal clock values and equal sums.
+    // Values at whole multiples of the step. Stops have equal axis values and equal sums.
     fun grid(series: DoubleArray): DoubleArray {
         val result = DoubleArray(cells + 1)
         var j = 0
         for (k in 0..cells) {
             val at = k * step
-            while (j < totals.size - 2 && totals.clock[j + 1] < at) j++
-            val a = totals.clock[j]
-            val b = totals.clock[j + 1]
+            while (j < totals.size - 2 && axis[j + 1] < at) j++
+            val a = axis[j]
+            val b = axis[j + 1]
             val f = if (b > a) ((at - a) / (b - a)).coerceIn(0.0, 1.0) else 1.0
             result[k] = series[j] + (series[j + 1] - series[j]) * f
         }
         return result
     }
+    val clock = grid(totals.clock)
     val meters = grid(totals.meters)
     val beats = grid(totals.beats)
     val pulsed = grid(totals.pulsed)
     val joules = grid(totals.joules)
     val powered = grid(totals.powered)
     val windows = sortedSetOf<Int>()
-    var w = 1.0
+    var w = if (byDistance) max(1.0, ceil(50 / step)) else 1.0
     while (w <= cells) {
         windows += w.toInt()
         w = max(w + 1, w * 1.12)
     }
-    windows += cells
+    if (cells >= 1 && (!byDistance || total >= 50)) windows += cells
     val pace = mutableListOf<Effort>()
     val high = mutableListOf<Effort>()
     val low = mutableListOf<Effort>()
     val power = mutableListOf<Effort>()
     for (window in windows) {
-        val seconds = window * step
-        var farthest = 0.0
-        var hottest = -1.0
-        var calmest = Double.MAX_VALUE
-        var strongest = -1.0
+        // Along either axis the fastest window has the lowest ratio of time to distance.
+        var fastest: Effort? = null
+        var hottest: Effort? = null
+        var calmest: Effort? = null
+        var strongest: Effort? = null
         for (k in 0..cells - window) {
-            farthest = max(farthest, meters[k + window] - meters[k])
+            val seconds = clock[k + window] - clock[k]
+            val covered = meters[k + window] - meters[k]
+            if (covered > 0 && seconds > 0) {
+                val value = seconds * 1000 / covered
+                if (fastest == null || value < fastest.value) fastest = Effort(seconds, value, covered)
+            }
             val measured = pulsed[k + window] - pulsed[k]
-            if (measured >= seconds * .9) {
+            if (seconds > 0 && measured >= seconds * .9) {
                 val average = (beats[k + window] - beats[k]) / measured
-                hottest = max(hottest, average)
-                calmest = min(calmest, average)
+                if (hottest == null || average > hottest.value) hottest = Effort(seconds, average, covered)
+                if (calmest == null || average < calmest.value) calmest = Effort(seconds, average, covered)
             }
             val metered = powered[k + window] - powered[k]
-            if (metered >= seconds * .9) strongest = max(strongest, (joules[k + window] - joules[k]) / metered)
+            if (seconds > 0 && metered >= seconds * .9) {
+                val average = (joules[k + window] - joules[k]) / metered
+                if (strongest == null || average > strongest.value) strongest = Effort(seconds, average, covered)
+            }
         }
-        if (seconds >= 10 && farthest > 0) pace += Effort(seconds, seconds * 1000 / farthest)
-        if (hottest > 0) {
-            high += Effort(seconds, hottest)
-            low += Effort(seconds, calmest)
+        // The window keeps its exact size on its own axis, so the curve stays sorted along it.
+        fun Effort.aligned() = if (byDistance) copy(meters = window * step) else copy(seconds = window * step)
+        if (fastest != null && (byDistance || window * step >= 10)) pace += fastest.aligned()
+        if (hottest != null && hottest.value > 0) {
+            high += hottest.aligned()
+            low += calmest!!.aligned()
         }
-        if (strongest >= 0) power += Effort(seconds, strongest)
+        if (strongest != null) power += strongest.aligned()
     }
-    return Curves(pace.takeIf { meters[cells] >= 100 }.orEmpty(), high, low, power)
+    return Curves(pace, high, low, power)
 }

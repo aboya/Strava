@@ -236,37 +236,10 @@ internal object AthleteParser {
     }
 
     private fun graph(page: Element, choice: IntervalChoice, bars: List<Bar>, context: JsonObject?, id: String): Graph {
-        val workouts = context?.getAsJsonArray("preFetchedEntries")?.mapNotNull { entry ->
-            val row = entry.asJsonObject
-            when (row["entity"]?.asString) {
-                "Activity" -> row.getAsJsonObject("activity")?.let(FeedParser::workout)
-                "GroupActivity" -> group(row, id)
-                else -> null
-            }?.takeIf { it.athleteId == id }
-        }?.distinctBy { it.id }.orEmpty()
+        val workouts = context?.getAsJsonArray("preFetchedEntries")?.flatMap { entry ->
+            FeedParser.activities(entry.asJsonObject).map(FeedParser::workout)
+        }?.filter { it.athleteId == id }?.distinctBy { it.id }.orEmpty()
         return Graph(choice, bars,
             page.select("#totals li").map { it.text() }, workouts)
-    }
-
-    private fun group(row: JsonObject, id: String): Workout? {
-        val activity = row.getAsJsonObject("rowData")?.getAsJsonArray("activities")
-            ?.map { it.asJsonObject }?.find { it["athlete_id"]?.asString == id } ?: return null
-        val key = activity["activity_id"]?.asString ?: return null
-        return FeedParser.workout(JsonObject().apply {
-            addProperty("id", key)
-            add("ownedByCurrentAthlete", activity["owned_by_current_athlete"])
-            add("activityName", activity["name"])
-            add("athlete", JsonObject().apply {
-                addProperty("athleteId", id)
-                add("athleteName", activity["athlete_name"])
-                add("avatarUrl", activity["athlete_avatar_url"])
-            })
-            for (field in listOf("type", "stats", "description")) add(field, activity[field])
-            add("deviceName", activity["device_name"])
-            add("elapsedTime", activity["elapsed_time"])
-            add("timeAndLocation", row["timeAndLocation"])
-            add("mapAndPhotos", row.getAsJsonObject("photos")?.get(key))
-            add("kudosAndComments", row.getAsJsonObject("kudosAndComments")?.get(key))
-        })
     }
 }
