@@ -171,6 +171,30 @@ class AthleteTest {
         assertEquals("Бег", segment.sport)
     }
 
+    @Test fun profileSegmentsLinkToTheExactEffortWithOrWithoutAnExtraColumn() {
+        val profile = Person("7", "Runner", null)
+        val rows = AthleteTabs.segments("""<div class="tab-content"><table class="my-segments">
+            <tr><td><img src="icon-segment-effort-01-test.png"></td><td>Run</td>
+            <td colspan="2"><a href="/segments/41">Sprint</a></td><td>0.15 km</td><td>3 m</td>
+            <td><a href="/segment_efforts/1000000000000000001">32 <abbr>s</abbr></a></td><td>May 3, 2025</td></tr>
+            <tr><td><img src="icon-segment-effort-10-test.png"></td><td>Ride</td>
+            <td><a href="/segments/42">Hill</a></td><td></td><td>12 km</td><td>350 m</td>
+            <td><a href="https://www.strava.com/segment_efforts/81?source=test">1:02:03</a></td><td>May 4, 2025</td></tr>
+            </table></div>""").items
+        assertEquals("41", rows.first().segmentId)
+        assertTrue(rows.first().resultRow().crown)
+        assertEquals(SegmentEffort("1000000000000000001", 32.0, date = "May 3, 2025", person = profile, rank = 1),
+            rows.first().effort(profile))
+        val hill = rows.last()
+        assertEquals("42", hill.segmentId)
+        assertEquals("81", hill.effortId)
+        assertEquals("12 km    1:02:03    ↑ 350 m", hill.resultRow().values)
+        assertEquals("May 4, 2025", hill.date)
+        assertEquals(10, hill.resultRow().rank)
+        assertFalse(hill.resultRow().crown)
+        assertEquals(3723.0, requireNotNull(hill.effort(profile)).seconds, 0.0)
+    }
+
     @Test fun recentTrophiesAreAvailableBeforeTheFullCollection() {
         val html = """<div id="trophy-case-summary"><ul class="list-trophies">
             <li><a class="trophy-link"><img src="logo" alt="Марафон"></a><time>Май</time></li></ul></div>"""

@@ -9,6 +9,43 @@ class SegmentComparisonTest {
         SegmentEffort("$it", 300.0 + it, "10$it", person = Person("$it", "Runner $it", null), rank = it)
     }
 
+    @Test fun topTenComparesTheSelectedEffortWithTheOverallLeader() = runBlocking {
+        val selected = rows[3].copy(activityId = null)
+        val layer = Layer.ProfileSegment("99", "Бег", selected, mine = true, compare = true)
+        val pair = layer.againstLeader(SegmentPage(rows, true), "4") { error("Already on the board") }
+        assertEquals(listOf(rows[3], rows.first()), pair.attempts)
+        assertEquals("4", pair.personalId)
+        assertEquals("99", pair.segmentId)
+        val outside = layer.againstLeader(SegmentPage(rows.take(2), true), "4") { error("Own profile") }
+        assertEquals(listOf(selected, rows.first()), outside.attempts)
+    }
+
+    @Test fun topTenKeepsProfilePhotoWhenLeaderboardOnlySuppliesActivityAndTime() = runBlocking {
+        val owner = Person("4", "Runner", "https://example.org/avatar.png")
+        val selected = rows[3].copy(activityId = null, person = owner)
+        val layer = Layer.ProfileSegment("99", "Бег", selected, mine = true, compare = true)
+        for (ranked in listOf(rows[3], rows[3].copy(person = null))) {
+            val board = SegmentPage(listOf(rows.first(), ranked), true)
+            val pair = layer.againstLeader(board, owner.id) { error("Own profile") }
+            assertEquals(owner.avatar, pair.effort.person?.avatar)
+            assertEquals(ranked.activityId, pair.effort.activityId)
+            assertEquals(rows.first(), pair.attempts.last())
+        }
+    }
+
+    @Test fun anotherProfileNeverSubstitutesItsOwnerForTheViewer() = runBlocking {
+        val other = rows[1].copy(person = Person("2", "Other", "https://example.org/other.png"))
+        val layer = Layer.ProfileSegment("99", "Бег", other, mine = false, compare = true)
+        val board = SegmentPage(rows.take(3), true)
+        val pair = layer.againstLeader(board, "7") { rows.last() }
+        assertEquals(listOf(rows.last(), rows.first()), pair.attempts)
+        assertEquals("7", pair.personalId)
+        assertTrue(runCatching { layer.againstLeader(board, "7") { null } }.exceptionOrNull() is ComparisonUnavailable)
+        assertTrue(runCatching { layer.againstLeader(board, "1") { null } }.exceptionOrNull() is ComparisonUnavailable)
+        assertTrue(runCatching { layer.againstLeader(board.copy(rows = rows.drop(1)), "7") { null } }
+            .exceptionOrNull() is ComparisonUnavailable)
+    }
+
     @Test fun popupAndFilteredBoardUsePersonalBestOutsideTheFirstTen() = runBlocking {
         val html = """<script id="__NEXT_DATA__">{"props":{"pageProps":{
           "segmentId":"1","viewingAthlete":{"id":"55"},"athleteEffortCount":4,

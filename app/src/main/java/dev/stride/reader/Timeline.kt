@@ -99,7 +99,7 @@ private fun Layers(session: Session, state: TimelineState) {
                 Layer.Maps -> MapsScreen(state, session::expired)
                 Layer.Challenges -> ChallengesScreen(state.store, state::pop, session::expired)
                 is Layer.Detail -> WorkoutDetail(session, state, layer.workout, false, layer, state::pop)
-                is Layer.Comparison -> ComparisonScreen(layer, state, session::expired)
+                is Layer.LinkedSegment -> LinkedSegmentScreen(layer, state, session::expired)
                 is Layer.Discussion -> layer.workout.let { item ->
                     Discussion(item, state.demo, state.pending != null, layer.error,
                         { state.people(if (state.demo) null else LikeSource.Activity(requireNotNull(item.id))) },
@@ -109,7 +109,7 @@ private fun Layers(session: Session, state: TimelineState) {
                 is Layer.Likers -> LikersScreen(if (layer.reply) "Лайки комментария" else "Лайки",
                     { state.people(layer.source) }, session::expired, state::pop, state::openAthlete)
                 is Layer.Athlete -> AthleteScreen(layer, state, session::expired)
-                is Layer.Photos -> PhotoViewer(layer, state::pop, state::openLinkedWorkout)
+                is Layer.Photos -> PhotoViewer(layer, level == state.layers.lastIndex, state::pop, state::openLinkedWorkout)
             }
         }
     }

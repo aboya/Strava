@@ -12,8 +12,19 @@ import kotlinx.coroutines.launch
 internal sealed interface Layer {
     data object Maps : Layer
     data object Challenges : Layer
-    class Comparison(val segmentId: String, val sport: String, val attempts: List<SegmentEffort>,
-                     val personalId: String?) : Layer
+    sealed interface LinkedSegment : Layer {
+        val segmentId: String
+        val sport: String
+        val effort: SegmentEffort
+        val mine: Boolean
+    }
+    class ProfileSegment(override val segmentId: String, override val sport: String, override val effort: SegmentEffort,
+                         override val mine: Boolean, val compare: Boolean) : LinkedSegment
+    class Comparison(override val segmentId: String, override val sport: String, val attempts: List<SegmentEffort>,
+                     val personalId: String?) : LinkedSegment {
+        override val effort get() = attempts.first()
+        override val mine get() = effort.id == personalId
+    }
     class Discussion(item: Workout) : Layer {
         var workout by mutableStateOf(item)
         var error by mutableStateOf<String?>(null)

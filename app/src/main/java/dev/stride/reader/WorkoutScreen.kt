@@ -263,7 +263,9 @@ internal fun WorkoutScreen(
                     }
                     item {
                         Summary(activity, profile, busy, like, likers, comments, timeline.author(activity), timeline::openAthlete,
-                            page?.companions.orEmpty()) { showingGroup = true }
+                            page?.companions.orEmpty(), { index ->
+                                timeline.layers += Layer.Photos(activity.photos, index, emptyMap())
+                            }) { showingGroup = true }
                     }
                     // Lap means replace the streams without a notice.
                     val failure = streamError.takeIf { profile?.byLap != true }

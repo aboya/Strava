@@ -59,48 +59,87 @@ internal fun SegmentPage.bestForViewer(viewer: String?): SegmentEffort? {
         ?: if (!more && (total ?: rows.size) == rows.size) rows.minByOrNull { it.seconds } else null
 }
 
+internal class ComparisonUnavailable(val reason: String) : Exception()
+
+internal suspend fun Layer.ProfileSegment.againstLeader(board: SegmentPage, viewer: String?,
+                                                        personal: suspend () -> SegmentEffort?): Layer.Comparison {
+    val leader = board.rows.firstOrNull { it.rank == 1 }
+        ?: board.rows.firstOrNull()?.takeIf { it.rank == null }
+        ?: throw ComparisonUnavailable("Результат лидера недоступен")
+    // On another athlete's profile only the signed-in viewer's result belongs in the first slot.
+    val own = if (mine) {
+        // The leaderboard supplies the activity ID but often omits the profile photo.
+        val ranked = board.rows.firstOrNull { it.id == effort.id } ?: effort
+        val owner = effort.person
+        if (owner?.avatar != null && (ranked.person == null || ranked.person.id == owner.id)) {
+            ranked.copy(person = owner)
+        } else ranked
+    } else board.rows.firstOrNull { viewer != null && it.person?.id == viewer } ?: board.record ?: personal()
+    if (own == null) throw ComparisonUnavailable("Нет доступного личного результата на этом сегменте")
+    val pair = withPersonalResult(own, listOf(leader))
+    if (pair.isEmpty() || viewer != null && leader.person?.id == viewer) {
+        throw ComparisonUnavailable("Вы уже лидируете на этом сегменте")
+    }
+    return Layer.Comparison(segmentId, sport, pair, own.id)
+}
+
+private suspend fun Layer.ProfileSegment.comparison(store: FeedStore): Layer.Comparison {
+    val board = Workouts.segmentBoard(segmentId, null, BoardFilter.ALL, 1, store.actions)
+    return againstLeader(board, store.ownerId) {
+        val info = Workouts.mapSegment(segmentId)
+        info.record ?: if (info.hasPersonalResult) {
+            Workouts.segmentBoard(segmentId, info.meters, BoardFilter.MINE, 1, store.actions)
+                .bestForViewer(info.viewer ?: store.ownerId)
+        } else null
+    }
+}
+
+private data class LinkedEffort(val page: Details, val segment: Segment, val comparison: Layer.Comparison?)
+
 @Composable
-internal fun ComparisonScreen(layer: Layer.Comparison, timeline: TimelineState, expired: () -> Unit) {
-    val first = layer.attempts.first()
-    var page by remember { mutableStateOf<Details?>(null) }
+internal fun LinkedSegmentScreen(layer: Layer.LinkedSegment, timeline: TimelineState, expired: () -> Unit) {
+    var loaded by remember { mutableStateOf<LinkedEffort?>(null) }
     var profile by remember { mutableStateOf<Profile?>(null) }
-    var failed by remember { mutableStateOf(false) }
+    var failure by remember { mutableStateOf<String?>(null) }
     var retry by remember { mutableIntStateOf(0) }
     LaunchedEffect(retry) {
-        failed = false
+        failure = null
         try {
+            val target = if (layer is Layer.ProfileSegment && layer.compare) layer.comparison(timeline.store) else layer
+            val comparison = target as? Layer.Comparison
+            val first = target.effort
             val id = Workouts.segmentActivity(first)
-            val item = first.workout(id, layer.sport, first.id == layer.personalId)
+            val item = first.workout(id, target.sport, target.mine)
             val details = if (timeline.demo) {
                 val segment = sampleSegments().first().segment!!.copy(effort = first)
                 Details(item, false, segments = listOf(ResultRow(segment.name, "", segment = segment)))
             } else Workouts.details(item)
-            requireNotNull(details.matchSegment(layer.segmentId, first))
-            page = details
+            val match = requireNotNull(details.matchSegment(layer.segmentId, first))
+            val selected = if (comparison == null) match else match.copy(
+                effort = first.copy(range = match.effort.range, activityId = details.workout.id))
+            loaded = LinkedEffort(details, selected, comparison)
             profile = if (timeline.demo) sampleProfile()
                 else Workouts.profile(details.workout, details.streams, keepStreams = true)
         } catch (e: CancellationException) {
             throw e
         } catch (_: LoginRequired) {
             expired()
+        } catch (e: ComparisonUnavailable) {
+            failure = e.reason
         } catch (_: Exception) {
-            failed = true
+            failure = "Не удалось открыть прохождение"
         }
     }
-    val details = page
-    if (details == null) {
+    val result = loaded
+    if (result == null) {
         Overlay {
-            TopBar("Analyze Effort", timeline::pop)
+            TopBar(if (layer is Layer.ProfileSegment && !layer.compare) "Segment" else "Analyze Effort", timeline::pop)
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                if (failed) TextButton({ retry++ }) { Text("Не удалось открыть прохождение · Повторить") }
+                if (failure != null) TextButton({ retry++ }) { Text("$failure · Повторить") }
                 else CircularProgressIndicator()
             }
         }
         return
     }
-    val segment = remember(details) {
-        val match = requireNotNull(details.matchSegment(layer.segmentId, first))
-        match.copy(effort = first.copy(range = match.effort.range, activityId = details.workout.id))
-    }
-    SegmentScreens(segment, details, profile, null, timeline, expired, layer, timeline::pop)
+    SegmentScreens(result.segment, result.page, profile, null, timeline, expired, result.comparison, timeline::pop)
 }

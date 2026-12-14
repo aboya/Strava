@@ -15,7 +15,18 @@ internal enum class SegmentSport(val code: Int?, val label: String) {
 internal data class Trophy(val title: String, val icon: String, val date: String, val effort: String)
 internal data class SegmentResult(val rank: Int?, val sport: String, val name: String,
                                   val distance: String, val elevation: String, val time: String, val date: String,
-                                  val effortPath: String? = null)
+                                  val segmentId: String? = null, val effortId: String? = null) {
+    fun resultRow() = ResultRow(name,
+        listOf(distance, time, elevation.takeIf { it.isNotBlank() }?.let { "↑ $it" }.orEmpty())
+            .filter(String::isNotBlank).joinToString("    "),
+        rank, crown = rank == 1, note = listOf(sport, date).filter(String::isNotBlank).joinToString(" · "))
+
+    fun effort(person: Person): SegmentEffort? {
+        val seconds = (clockSeconds(time) ?: time.removeSuffix("s").trim().toIntOrNull())
+            ?.takeIf { it > 0 } ?: return null
+        return SegmentEffort(effortId ?: return null, seconds.toDouble(), date = date, person = person, rank = rank)
+    }
+}
 internal data class AthleteList<T>(val items: List<T>, val more: Boolean)
 internal data class StatRow(val label: String, val value: String, val activityId: String? = null)
 internal data class StatSection(val title: String, val rows: List<StatRow>, val years: List<Int>)
@@ -47,6 +58,7 @@ internal object AthleteTabs {
     }
 
     private val rank = Regex("""icon-segment-effort-(\d+)""")
+    private val segmentLink = Regex("""(?:https://www\.strava\.com)?/(segments|segment_efforts)/([1-9]\d{0,19})/?(?:[?#].*)?""")
 
     fun segments(body: String): AthleteList<SegmentResult> {
         val root = requireNotNull(Jsoup.parse(body).selectFirst(".tab-content"))
@@ -55,9 +67,13 @@ internal object AthleteTabs {
             if (cells.size < 7) return@mapNotNull null
             val place = rank.find(cells[0].selectFirst("img")?.attr("src").orEmpty())?.groupValues?.get(1)?.toIntOrNull()
             val sport = cells[1].text()
-            SegmentResult(place, FeedParser.sports[sport] ?: sport, cells[2].text(), cells[3].text(),
-                cells[4].text(), cells[5].text(), cells[6].text(),
-                tr.selectFirst("a[href^=/segment_efforts/]")?.attr("href"))
+            val links = tr.select("a[href]").mapNotNull { segmentLink.matchEntire(it.attr("href")) }
+                .associate { it.groupValues[1] to it.groupValues[2] }
+            // Some rows have an extra cell after the segment name instead of colspan=2.
+            val start = cells.size - 4
+            SegmentResult(place, FeedParser.sports[sport] ?: sport, cells[2].text(), cells[start].text(),
+                cells[start + 1].text(), cells[start + 2].text(), cells[start + 3].text(),
+                links["segments"], links["segment_efforts"])
         }
         return AthleteList(rows, root.selectFirst(".next_page a") != null)
     }

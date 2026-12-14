@@ -126,9 +126,11 @@ internal object WorkoutHtml {
             ?.let { runCatching { JsonParser.parseString(it).asJsonObject }.getOrNull() }
         fun text(key: String) = social?.get(key)?.takeIf { it.isJsonPrimitive }?.asString?.trim()
         val mine = text("ownedByCurrentAthlete")?.toBooleanStrictOrNull() ?: item.mine
+        val media = page.selectFirst("[data-react-class=MediaThumbnailList]")?.reactProps()
         val canEdit = mine && item.id != null &&
             page.select("a[href]").any { it.attr("href") == "/activities/${item.id}/edit" }
         val workout = item.copy(mine = mine, title = title, description = description, gear = gear, mapUrl = map,
+            photos = Photo.parseList(media?.get("items")).ifEmpty { item.photos },
             metrics = stats.ifEmpty { item.metrics },
             kudos = text("kudosCount")?.toIntOrNull() ?: item.kudos,
             comments = text("commentsCount")?.toIntOrNull() ?: item.comments,

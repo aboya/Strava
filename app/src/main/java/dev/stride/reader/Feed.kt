@@ -6,8 +6,9 @@ import com.google.gson.JsonParser
 
 data class Metric(val label: String, val value: String)
 
-// A feed picture. Videos arrive as a still frame with media_type 2.
-data class Photo(val url: String, val width: Int?, val height: Int?, val video: Boolean = false) {
+// The large image is also the poster for a video. Its HLS playlist is a separate URL.
+data class Photo(val url: String, val width: Int?, val height: Int?, val video: Boolean = false,
+                 val videoUrl: String? = null, val thumbnail: String? = null) {
     companion object {
         private val hosts = setOf("dgtzuqphqg23d.cloudfront.net", "d35tn3x5zm6xrc.cloudfront.net", "sport-image.strava.com")
 
@@ -21,8 +22,13 @@ data class Photo(val url: String, val width: Int?, val height: Int?, val video: 
                 ?.get("large")?.takeIf { it.isJsonObject }?.asJsonObject
             val width = size.text("width").toIntOrNull()?.takeIf { it > 0 }
             val height = size.text("height").toIntOrNull()?.takeIf { it > 0 }
-            return Photo(url, width, height, data.text("media_type") == "2")
+            val videoUrl = data.text("video").takeIf(::allowed)
+            return Photo(url, width, height, data.text("media_type") == "2" || videoUrl != null,
+                videoUrl, data.text("thumbnail").takeIf(::allowed))
         }
+
+        fun parseList(items: JsonElement?) = items?.takeIf { it.isJsonArray }?.asJsonArray
+            ?.mapNotNull(::parse)?.distinctBy { it.url }.orEmpty()
     }
 }
 
@@ -270,8 +276,7 @@ object FeedParser {
                 ?.mapNotNull { Comment.parse(it) }.orEmpty(),
             mapUrl = map.string("url").ifBlank { null },
             darkMapUrl = map.string("dark_url").ifBlank { null },
-            photos = media?.get("photoList")?.takeIf { it.isJsonArray }?.asJsonArray
-                ?.mapNotNull(Photo::parse)?.distinctBy { it.url }.orEmpty(),
+            photos = Photo.parseList(media?.get("photoList")),
             id = activity.string("id").takeIf { it.matches(Regex("[0-9]{1,20}")) },
             author = child("athlete").string("athleteName").ifEmpty {
                 if (activity.string("ownedByCurrentAthlete") == "true") "Вы" else "Спортсмен"
