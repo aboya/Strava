@@ -41,9 +41,13 @@ internal object Workouts {
     // whatever the CDN says, within 64 MB. This client never carries account cookies.
     @Volatile private var media = http
     private var mediaCache: okhttp3.Cache? = null
+    private var tileHttp = http
+    private val tileDownloads = Semaphore(3)
 
     fun attach(cacheDir: java.io.File) {
         if (mediaCache != null) return
+        // Separate public client, with the tile server's own HTTP caching policy.
+        tileHttp = http.newBuilder().cache(okhttp3.Cache(java.io.File(cacheDir, "tiles"), 48L * 1024 * 1024)).build()
         val cache = okhttp3.Cache(java.io.File(cacheDir, "images"), 64L * 1024 * 1024)
         mediaCache = cache
         media = http.newBuilder().cache(cache).addNetworkInterceptor { chain ->
@@ -55,6 +59,7 @@ internal object Workouts {
 
     suspend fun clearImages() = withContext(Dispatchers.IO) {
         runCatching { mediaCache?.evictAll() }
+        runCatching { tileHttp.cache?.evictAll() }
         thumbnails.clear()
         synchronized(photos) { photos.clear(); photos.bytes = 0 }
         synchronized(maps) { maps.clear() }
@@ -79,7 +84,8 @@ internal object Workouts {
     }
 
     private suspend fun request(url: String, edit: EditForm? = null, changes: Changes? = null,
-                                client: OkHttpClient = http, configure: Request.Builder.() -> Unit = {}): String {
+                                client: OkHttpClient = http, activityRedirect: Boolean = false,
+                                configure: Request.Builder.() -> Unit = {}): String {
         val cookies = CookieManager.getInstance()
         val session = cookies.getCookie(url) ?: throw LoginRequired()
         val request = Request.Builder().url(url).header("Cookie", session).apply {
@@ -101,6 +107,8 @@ internal object Workouts {
                 val result = if (edit != null) {
                     check(response.code == 302 && target == request.url)
                     ""
+                } else if (activityRedirect && response.isRedirect && target != null && Navigation.allowed(target.toString())) {
+                    target.encodedPath
                 } else {
                     if (!response.isSuccessful) throw HttpFailure(response.code)
                     requireNotNull(response.body).string()
@@ -173,6 +181,21 @@ internal object Workouts {
 
     suspend fun activityHtml(id: String) = request(activity(id))
 
+    suspend fun trainingOptions(): TrainingOptions {
+        val html = request(TRAINING) { header("Accept-Language", "en-US") }
+        return withContext(Dispatchers.Default) { TrainingOptions.parse(html) }
+    }
+
+    suspend fun training(filter: TrainingFilter, searchId: String, page: Int): TrainingPage {
+        val body = request(filter.url(searchId, page)) {
+            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
+            header("Referer", TRAINING)
+            header("X-Requested-With", "XMLHttpRequest")
+            header("Accept", "text/javascript, application/javascript, application/ecmascript, application/x-ecmascript")
+        }
+        return withContext(Dispatchers.Default) { TrainingPage.parse(body, page, filter) }
+    }
+
     suspend fun calendar(year: Int): CalendarYear {
         require(year in 1990..2200)
         val html = request("$ORIGIN/athlete/calendar/$year")
@@ -214,11 +237,59 @@ internal object Workouts {
         return withContext(Dispatchers.Default) { parseLaps(body) }
     }
 
-    suspend fun profile(item: Workout, headers: StreamHeaders?): Profile? {
+    suspend fun leaderboard(page: Details, segment: Segment, filter: BoardFilter, index: Int): SegmentPage {
+        val url = filter.url(segment.id, index)
+        val body = request(url) {
+            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
+            header("Accept-Language", "en-US")
+            header("Accept", "application/json")
+            header("X-Requested-With", "XMLHttpRequest")
+            header("Referer", "$ORIGIN/segments/${segment.id}")
+            page.streams?.applyTo(this)
+        }
+        return withContext(Dispatchers.Default) { SegmentPage.parse(body, segment.meters, filter, index) }
+    }
+
+    suspend fun segmentOverview(segment: Segment): SegmentOverview {
+        val html = request("$ORIGIN/segments/${segment.id}") {
+            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
+            header("Accept-Language", "en-US")
+            header("Accept", "text/html")
+        }
+        return withContext(Dispatchers.Default) { SegmentOverview.parse(html, segment) }
+    }
+
+    suspend fun personalPage(page: Details, segment: Segment, overview: SegmentOverview?, index: Int): SegmentPage {
+        val data = if (overview?.subscriber == true) {
+            leaderboard(page, overview.segment, BoardFilter.MINE, index)
+        } else activityResults(page, segment, index)
+        val viewer = overview?.viewer ?: page.workout.athleteId?.takeIf { page.workout.mine }
+        require(data.rows.all { it.person == null || viewer == null || it.person.id == viewer })
+        return data
+    }
+
+    private suspend fun activityResults(page: Details, segment: Segment, index: Int): SegmentPage {
+        val url = "$ORIGIN/segments/${segment.id}/leaderboard?filter=my_results&gender=all&page=$index&per_page=10&viewer_context=true"
+        val body = activityData(url, requireNotNull(page.workout.id), page.streams)
+        return withContext(Dispatchers.Default) { SegmentPage.parse(body, segment.meters, BoardFilter.MINE, index) }
+    }
+
+    // The website links to the effort when the leaderboard omits activity_id.
+    suspend fun segmentActivity(row: SegmentEffort): String {
+        row.activityId?.let { return it }
+        require(row.id.matches(Regex("[1-9][0-9]{0,19}")))
+        val path = request("$ORIGIN/segment_efforts/${row.id}", activityRedirect = true) {
+            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
+            header("Accept", "text/html")
+        }
+        return requireNotNull(Regex("^/activities/([1-9][0-9]{0,19})(?:/|$)").find(path)?.groupValues?.get(1))
+    }
+
+    suspend fun profile(item: Workout, headers: StreamHeaders?, keepStreams: Boolean = false): Profile? {
         val body = streams(item, headers)
         return withContext(Dispatchers.Default) {
             parseProfile(body, clockSeconds(item.stat("В движении")),
-                clockSeconds(item.stat("Общее время")) ?: item.elapsedSeconds)
+                clockSeconds(item.stat("Общее время")) ?: item.elapsedSeconds, keepStreams)
         }
     }
 
@@ -237,6 +308,21 @@ internal object Workouts {
         if (item.sport in listOf("Бег", "Трейл", "VirtualRun")) add("grade_adjusted_distance")
         // The site requests the estimate for rides without a power meter.
         if (item.sport in listOf("Велосипед", "Велотренажёр") || item.sport.endsWith("Ride")) add("watts_calc")
+    }
+
+    suspend fun route(page: Details): Route? {
+        val body = streams(page.workout, page.streams, listOf("latlng", "privacy"))
+        return withContext(Dispatchers.Default) { Route.parse(body) }
+    }
+
+    suspend fun tile(tile: MapTile, source: TileSource) = tileDownloads.withPermit {
+        withContext(Dispatchers.IO) {
+            tileHttp.newCall(source.request(tile)).execute().use { response ->
+                val body = response.body ?: return@use null
+                if (!response.isSuccessful || body.contentType()?.type != "image") return@use null
+                BitmapFactory.decodeStream(body.byteStream())?.asImageBitmap()
+            }
+        }
     }
 
     suspend fun editor(item: Workout): EditForm {

@@ -17,7 +17,8 @@ internal data class Profile(
     val gain: Int?, val pulse: Int?, val maxPulse: Int?, val splits: List<Split>,
     val altitude: List<Point>, val heart: List<Point>, val pace: List<Point>,
     val byLap: Boolean = false, val power: List<Point> = emptyList(), val averagePower: Int? = null,
-    val maxPower: Int? = null, val estimatedPower: Boolean = false, val curves: Curves? = null
+    val maxPower: Int? = null, val estimatedPower: Boolean = false, val curves: Curves? = null,
+    val streams: SegmentStreams? = null
 ) {
     val averagePace get() = moving * 1000 / distance
     val fastest get() = splits.filter { byLap || it.meters >= 999.99 }.minOfOrNull { it.pace }
@@ -115,7 +116,7 @@ internal fun sampleProfile(): Profile? {
     series("heartrate") { 85 + 64 * (1 - exp(-it * 40)) + 11 * sin(2 * PI * it) + 3 * sin(62 * PI * it) }
     series("grade_adjusted_distance") { 10200 * it }
     series("watts") { 238 + 22 * sin(2 * PI * it) - 30 * exp(-it * 25) + 9 * sin(46 * PI * it) }
-    return parseProfile(data.toString())
+    return parseProfile(data.toString(), keepStreams = true)
 }
 
 private class Bucket {
@@ -133,7 +134,8 @@ private class Bucket {
     val power get() = if (powered > 0) joules / powered else null
 }
 
-internal fun parseProfile(body: String, movingSeconds: Int? = null, elapsedSeconds: Int? = null): Profile? {
+internal fun parseProfile(body: String, movingSeconds: Int? = null, elapsedSeconds: Int? = null,
+                          keepStreams: Boolean = false): Profile? {
     val data = JsonParser.parseString(body).asJsonObject
     fun stream(name: String) = data[name]?.takeIf { it.isJsonArray }?.asJsonArray
     val distance = stream("distance") ?: return null
@@ -245,6 +247,7 @@ internal fun parseProfile(body: String, movingSeconds: Int? = null, elapsedSecon
         binned(hearts) { it.pulse?.toDouble() }, pace, power = binned(powers) { it.power },
         averagePower = if (powered > 0) (km.sumOf { it.joules } / powered).roundToInt() else null,
         maxPower = powers.maxOfOrNull { it.value }?.roundToInt(), estimatedPower = estimated && powers.isNotEmpty(),
+        streams = if (keepStreams) SegmentStreams(meters, time, altitude, heart, watts, estimated) else null,
         curves = effortCurves(time, meters, heart, watts) { i ->
             resting != null && i < resting.size() && resting[i].let { it.isJsonPrimitive && it.asBoolean }
         })

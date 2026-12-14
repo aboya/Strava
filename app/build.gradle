@@ -14,6 +14,10 @@ android {
         versionCode 1
         versionName '0.1'
     }
+    // Keep the original Pixel signing identity independent of disposable build directories.
+    if (System.getProperty('os.name').startsWith('Windows')) {
+        signingConfigs.debug.storeFile = rootProject.file('.build/android/debug.keystore')
+    }
     // Only the local deploy script requests a debug-signed release.
     if (providers.gradleProperty('strideLocalInstall').isPresent()) {
         buildTypes.release.signingConfig = signingConfigs.debug

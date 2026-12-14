@@ -3,3 +3,10 @@ plugins {
     id 'org.jetbrains.kotlin.android' version '2.3.20' apply false
     id 'org.jetbrains.kotlin.plugin.compose' version '2.3.20' apply false
 }
+
+if (System.getProperty('os.name').startsWith('Windows')) {
+    allprojects { module ->
+        def subdir = module == rootProject ? 'build' : module.name + '/build'
+        module.layout.buildDirectory.set(new File('C:/temp/Stride', subdir))
+    }
+}

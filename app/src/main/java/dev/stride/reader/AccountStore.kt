@@ -9,9 +9,9 @@ import java.security.KeyStore
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 
-class AccountStore(context: Context) {
-    private val file = AtomicFile(File(context.noBackupFilesDir, "account.enc"))
-    private val alias = "stride.account.v1"
+class AccountStore(context: Context, name: String = "account") {
+    private val file = AtomicFile(File(context.noBackupFilesDir, "$name.enc"))
+    private val alias = "stride.$name.v1"
     private val keystore by lazy { KeyStore.getInstance("AndroidKeyStore").apply { load(null) } }
 
     private fun key(): SecretKey? = keystore.getKey(alias, null) as? SecretKey

@@ -12,7 +12,8 @@ internal data class ResultRow(
     val rank: Int? = null,
     val crown: Boolean = false,
     val note: String = "",
-    val starred: Boolean = false
+    val starred: Boolean = false,
+    val segment: Segment? = null
 ) {
     val awarded get() = rank != null || crown || note.isNotEmpty()
 }
@@ -42,12 +43,13 @@ internal object ResultParser {
     private fun String.plain() = if ('<' in this || '&' in this) Jsoup.parseBodyFragment(this).text() else trim()
 
     // Read one JSON value only. A second argument and more JavaScript follow it on the page.
-    fun segments(scripts: List<String>): List<ResultRow> {
+    fun segments(scripts: List<String>, activityDate: String = ""): List<ResultRow> {
         val marker = "pageView.segmentEfforts().reset("
         val script = scripts.firstOrNull { marker in it } ?: return emptyList()
         val data = runCatching {
             JsonReader(script.substringAfter(marker).reader()).use { JsonParser.parseReader(it).asJsonObject }
         }.getOrNull() ?: return emptyList()
+        val awards = data.rows("achievements").mapNotNull { it.child("segment_effort") }.associateBy { it.text("id") }
         return data.rows("efforts").mapNotNull { e ->
             if (e.text("hidden_by_athlete") == "true") return@mapNotNull null
             val name = e.text("display_name").ifBlank { e.text("name") }.plain().ifBlank { return@mapNotNull null }
@@ -60,7 +62,8 @@ internal object ResultParser {
                 rank == 1 && e.text("entry_type").lowercase() in setOf("kom", "qom", "cr", "overall", "course_record")
             ResultRow(name, listOf(e.text("distance").plain(), time, e.text("avg_speed").plain())
                 .filter { it.isNotBlank() }.joinToString("    "), rank, crown,
-                e.text("achievement_description").plain(), e.text("starred_by_current_athlete") == "true")
+                e.text("achievement_description").plain(), e.text("starred_by_current_athlete") == "true",
+                Segment.parse(e, name, awards[e.text("id")], activityDate))
         }
     }
 

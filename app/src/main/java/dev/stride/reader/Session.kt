@@ -137,7 +137,7 @@ class Session(private val owner: ComponentActivity) {
             logout()
         } else if (screen == Screen.LOGIN) {
             login()
-        } else {
+        } else if (screen != Screen.FEED) {
             home("Настройки сохранены. Войдите в Strava, чтобы открыть ленту.")
         }
     }

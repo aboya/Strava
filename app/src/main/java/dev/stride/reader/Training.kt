@@ -1,0 +1,151 @@
+package dev.stride.reader
+
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import org.jsoup.Jsoup
+import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import kotlin.math.roundToInt
+
+internal const val TRAINING = "$ORIGIN/athlete/training"
+internal enum class TrainingOrder(val field: String, val label: String) {
+    DATE("start_date_local", "Дата"), TIME("moving_time", "Время"),
+    DISTANCE("distance", "Дистанция"), ELEVATION("elev_gain", "Набор")
+}
+
+internal val trainingTags = linkedMapOf(
+    "15" to "Гонка",
+    "1" to "Соревнование", "2" to "Тренировка", "0" to "Длинный бег", "3" to "На работу",
+    "14" to "Благотворительность", "12" to "Восстановление", "16" to "С ребёнком",
+    "13" to "С питомцем"
+)
+
+internal enum class GearKind(val sport: String, val field: String) {
+    BIKE("Ride", "bike_id"), SHOE("Run", "athlete_gear_id")
+}
+
+internal data class TrainingGear(val kind: GearKind, val id: String)
+
+internal data class TrainingFilter(
+    val keywords: String = "", val sport: String = "", val tags: Set<String> = emptySet(),
+    val privateOnly: Boolean = false, val indoor: Boolean = false, val gear: TrainingGear? = null,
+    val order: TrainingOrder = TrainingOrder.DATE, val ascending: Boolean = false
+) {
+    val filtered get() = tags.isNotEmpty() || privateOnly || indoor || sport.isNotEmpty() || gear != null
+    val effectiveSport get() = sport.ifEmpty { gear?.kind?.sport.orEmpty() }
+
+    fun reset() = TrainingFilter(keywords = keywords, order = order, ascending = ascending)
+
+    fun withSport(id: String, options: TrainingOptions) = copy(
+        sport = id, tags = tags.intersect(options.tags(id).keys),
+        gear = gear?.takeIf { id.isNotEmpty() && it in options.gear(id) }
+    )
+
+    fun withGear(item: TrainingGear?, options: TrainingOptions): TrainingFilter {
+        val updated = copy(gear = item)
+        return updated.copy(tags = tags.intersect(options.tags(updated.effectiveSport).keys))
+    }
+
+    fun sortedBy(field: TrainingOrder) = copy(order = field, ascending = order == field && !ascending)
+
+    fun url(searchId: String, page: Int): String {
+        require(page > 0)
+        return "${TRAINING}_activities".toHttpUrl().newBuilder()
+            .addQueryParameter("keywords", keywords.trim())
+            .addQueryParameter("sport_type", effectiveSport)
+            .addQueryParameter("tags", tags.joinToString(","))
+            .addQueryParameter("commute", "")
+            .addQueryParameter("private_activities", if (privateOnly) "true" else "")
+            .addQueryParameter("trainer", if (indoor) "true" else "")
+            .addQueryParameter("gear", gear?.id.orEmpty())
+            .addQueryParameter("search_session_id", searchId)
+            .addQueryParameter("new_activity_only", "false")
+            .addQueryParameter("order", order.field + if (ascending) " ASC" else " DESC")
+            .addQueryParameter("page", page.toString())
+            .addQueryParameter("per_page", "20")
+            .build().toString()
+    }
+}
+
+internal data class TrainingOptions(
+    val sports: Map<String, String> = FeedParser.sports,
+    val shoes: Map<String, String> = emptyMap(),
+    val bikes: Map<String, String> = emptyMap(),
+    val allowed: Map<String, Set<String>> = emptyMap()
+) {
+    fun gear(sport: String) = buildMap {
+        if (sport.isEmpty() || sport.endsWith("Ride") || sport == "Handcycle" || sport == "Velomobile") {
+            bikes.forEach { (id, label) -> put(TrainingGear(GearKind.BIKE, id), label) }
+        }
+        if (sport.isEmpty() || sport in shoeSports) {
+            shoes.forEach { (id, label) -> put(TrainingGear(GearKind.SHOE, id), label) }
+        }
+    }
+
+    fun tags(sport: String) = trainingTags.filterKeys { sport.isEmpty() || allowed[it]?.contains(sport) != false }
+
+    companion object {
+        fun parse(html: String): TrainingOptions {
+            val doc = Jsoup.parse(html)
+            fun options(id: String) = doc.select("#$id option[value]").filter {
+                !it.hasAttr("disabled") && it.attr("value").isNotBlank()
+            }.associate { it.attr("value") to it.text() }
+            val sports = options("sport_type").mapValues { (id, label) -> FeedParser.sports[id] ?: label }
+            require(sports.isNotEmpty())
+            val limits = doc.select(".tag-filter-option[data-sport-types]").associate { row ->
+                row.selectFirst("input")?.attr("value").orEmpty() to
+                    JsonParser.parseString(row.attr("data-sport-types")).asJsonArray.map { it.asString }.toSet()
+            }
+            return TrainingOptions(sports, options("gear_shoe"), options("gear_bike"), limits)
+        }
+    }
+}
+
+internal data class TrainingPage(val rows: List<Workout>, val total: Int, val next: Int?, val filteredLocally: Boolean = false) {
+    companion object {
+        fun parse(json: String, requested: Int, filter: TrainingFilter = TrainingFilter()): TrainingPage {
+            val data = JsonParser.parseString(json).asJsonObject
+            val page = data["page"].asInt
+            val size = data["perPage"].asInt
+            val total = data["total"].asInt
+            require(page == requested && size > 0 && total >= 0)
+            val models = data.getAsJsonArray("models")
+            val gear = filter.gear
+            val rows = models.mapNotNull {
+                val row = it.asJsonObject
+                // Rides can also have an athlete_gear_id. Only bike_id identifies a bicycle.
+                if (gear != null && (row["sport_type"]?.asString != filter.effectiveSport ||
+                    row[gear.kind.field]?.takeIf { id -> id.isJsonPrimitive }?.asString != gear.id)) null
+                else workout(row)
+            }
+            val next = if (models.size() > 0 && page.toLong() * size < total) page + 1 else null
+            return TrainingPage(rows, total, next, rows.size != models.size())
+        }
+
+        private val clock = DateTimeFormatter.ofPattern("HH:mm")
+        private fun workout(row: JsonObject): Workout {
+            fun value(key: String) = row[key]?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+            fun number(key: String) = value(key).toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0 }
+            val id = value("id_str").ifEmpty { value("id") }
+            require(id.matches(Regex("[0-9]{1,20}")))
+            val sport = value("sport_type")
+            val local = value("start_date_local_raw").toLongOrNull()?.let { Instant.ofEpochSecond(it).atOffset(ZoneOffset.UTC) }
+            val date = local?.let { calendarDate(it.toLocalDate()) + " · " + clock.format(it) } ?: value("start_date")
+            val metrics = buildList {
+                number("distance_raw")?.let {
+                    add(Metric("Дистанция", if (it < 1000) "${it.roundToInt()} м" else String.format(Locale.ROOT, "%.2f км", it / 1000)))
+                }
+                number("moving_time_raw")?.let { add(Metric("В движении", duration(it))) }
+                number("elevation_gain_raw")?.let { add(Metric("Набор высоты", "${it.roundToInt()} м")) }
+                number("suffer_score")?.let { add(Metric("Усилие", it.roundToInt().toString())) }
+            }
+            return Workout(id, "Вы", value("name").ifBlank { "Тренировка" },
+                FeedParser.sports[sport] ?: value("activity_type_display_name").ifBlank { sport },
+                date, metrics, 0, 0, mine = true, description = value("description"),
+                elapsedSeconds = value("elapsed_time_raw").toIntOrNull())
+        }
+    }
+}

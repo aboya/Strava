@@ -110,6 +110,7 @@ internal suspend fun TimelineState.handle(command: DebugCommand, screen: Screen)
                 openFromCalendar(CalendarEntry(command.id, command.personName ?: "?", "Бег"), java.time.LocalDate.now())
                 Debug.log("Открыта ${selected?.id}, вне ленты=${outside != null}")
             }
+            "segment_check" -> if (!demo) checkSegment(store[FeedType.MINE].feed ?: Workouts.feed(FeedType.MINE))
             "workout_results" -> {
                 val id = store.tabs.firstNotNullOfOrNull { it.feed?.athlete }
                 if (demo || id == null) Debug.log("WorkoutResults: unavailable")
@@ -131,6 +132,42 @@ internal suspend fun TimelineState.handle(command: DebugCommand, screen: Screen)
     } catch (failure: Exception) {
         Debug.log("${command.name}: ${Debug.failure(failure)}")
     }
+}
+
+// Only report the presence of fields. No athlete, location, time, or activity identifiers.
+private suspend fun checkSegment(feed: Feed) {
+    for (item in feed.workouts.filter { it.mine && it.id != null }.take(3)) {
+        val page = Workouts.details(item)
+        val segment = page.segments.firstNotNullOfOrNull { it.segment } ?: continue
+        val profile = Workouts.profile(page.workout, page.streams, keepStreams = true)
+        val line = profile?.streams?.section(segment.effort.range)
+        Debug.log("SegmentCheck map=${segment.map != null} trace=${line != null} date=${segment.effort.start != null}")
+        val overview = Workouts.segmentOverview(segment)
+        Debug.log("SegmentCheck overview route=${overview.route != null} record=${overview.record != null} " +
+            "date=${overview.record?.start != null} pagination=${overview.subscriber} viewer=${overview.viewer != null}")
+        val history = SegmentBoard()
+        history.load(true, { Debug.log("SegmentCheck expired") }) { index ->
+            Workouts.personalPage(page, segment, overview, index)
+        }
+        val current = segment.effort.copy(activityId = item.id)
+        val rows = personalResults(history.rows, current, true)
+        val prior = previousBest(rows, current)
+        Debug.log("SegmentCheck history failed=${history.failed} partial=${history.incomplete} " +
+            "profile=${history.rows.all { it.person?.id == overview.viewer }} record=${rows.any { it.id == overview.record?.id }} " +
+            "pulse=${rows.any { it.pulse != null }} watts=${rows.any { it.watts != null }} previous=${prior != null}")
+        if (prior != null) {
+            val trace = previousTrace(prior, page, profile)
+            val gap = if (line != null && trace != null) line.timeGap(trace) else emptyList()
+            Debug.log("SegmentCheck comparison=${trace?.elapsed(.5f) != null} gap=${gap.isNotEmpty()}")
+        }
+        for (filter in boardFilters) {
+            val board = Workouts.leaderboard(page, segment, filter, 1)
+            Debug.log("SegmentCheck $filter rows=${board.rows.size} profile=${board.rows.all { it.person != null }} " +
+                "avatar=${board.rows.any { it.person?.avatar != null }} activity=${board.rows.all { it.activityId != null }}")
+        }
+        return
+    }
+    Debug.log("SegmentCheck no segments")
 }
 
 // Follow a profile photo and a best effort without relying on feed data or changing the activity.

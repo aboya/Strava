@@ -11,7 +11,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.*
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
-import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.material3.pulltorefresh.PullToRefreshContainer
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
@@ -63,7 +62,7 @@ private fun WorkoutDetail(session: Session, state: TimelineState, current: Worko
                           detail: Layer.Detail?, back: () -> Unit) {
     WorkoutScreen(current, state.demo, state.demoChanges, state.pending != null,
         { state.submit(current, SocialAction.Kudos) }, { state.openLikers(current) },
-        { state.openComments(current) }, session::expired, back, state::author, state::openAthlete,
+        { state.openComments(current) }, session::expired, back, state::author, state::openAthlete, state::openLinkedWorkout,
         { page ->
             if (detail?.fromLink == true) {
                 detail.workout = page
@@ -109,20 +108,71 @@ private fun Layers(session: Session, state: TimelineState) {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun FeedPage(session: Session, state: TimelineState) {
     val store = state.store
     val demo = state.demo
     val tab = store.tab
     val scope = rememberCoroutineScope()
-    val refresh = { store.refreshInBackground(tab, session::expired) }
+    val training = state.training
+    val calendar = store.calendarOpen
+    val feedOpen = !calendar && !training.open
+    fun refresh() {
+        when {
+            calendar -> store.calendar.reload()
+            training.open -> training.refresh()
+            state.pending == null -> store.refreshInBackground(tab, session::expired)
+        }
+    }
     fun closeSearch() {
         tab.searching = false
         tab.query = ""
     }
-    BackHandler(enabled = tab.searching) { closeSearch() }
+    BackHandler(enabled = tab.searching && feedOpen) { closeSearch() }
+    Column(Modifier.widthIn(max = 680.dp).fillMaxSize()) {
+        if (tab.searching && feedOpen) {
+            SearchBar(tab.query, { tab.search(it, scope) }, ::closeSearch)
+        } else {
+            val title = when {
+                demo -> "Пример ленты"
+                training.open -> "Тренировки" + training.results.total?.let { " · $it" }.orEmpty()
+                else -> "Лента"
+            }
+            FeedHeader(title, demo, session, ::refresh, if (feedOpen) ({ tab.searching = true }) else null)
+        }
+        val index = when {
+            training.open -> store.tabs.size
+            calendar -> store.tabs.size + 1
+            else -> store.selected
+        }
+        Row(Modifier.fillMaxWidth()) {
+            (store.tabs.map { it.type.label } + listOf("Тренировки", "Календарь")).forEachIndexed { i, label ->
+                val selected = index == i
+                Box(Modifier.weight(if (i == 0) .45f else if (i == store.tabs.size) 1.24f else 1f)) {
+                    Tab(selected, onClick = { state.choose(i, selected, scope) }, modifier = Modifier.heightIn(min = 48.dp),
+                        selectedContentColor = MaterialTheme.colorScheme.primary,
+                        unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant) {
+                        Text(label, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    if (selected) HorizontalDivider(Modifier.align(Alignment.BottomCenter), 3.dp, Orange)
+                }
+            }
+        }
+        when {
+            calendar -> CalendarPage(store.calendar, session::expired, state::openFromCalendar)
+            training.open -> TrainingList(state, session::expired)
+            else -> FeedList(session, state)
+        }
+    }
+}
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun FeedList(session: Session, state: TimelineState) {
+    val store = state.store
+    val demo = state.demo
+    val tab = store.tab
+    val refresh = { store.refreshInBackground(tab, session::expired) }
     // A tab first opened in this run asks for its first page. Cached entries show meanwhile.
     LaunchedEffect(tab) {
         if (demo || tab.checkedAt != 0L || tab.refreshing) return@LaunchedEffect
@@ -166,69 +216,46 @@ private fun FeedPage(session: Session, state: TimelineState) {
     if (pull.isRefreshing) LaunchedEffect(true) { if (!tab.refreshing) refresh() }
     LaunchedEffect(tab, tab.refreshing) { if (tab.refreshing) pull.startRefresh() else pull.endRefresh() }
 
-    val calendar = store.calendarOpen
-    Column(Modifier.widthIn(max = 680.dp).fillMaxSize()) {
-        if (tab.searching && !calendar) {
-            SearchBar(query, { tab.search(it, scope) }, ::closeSearch)
-        } else {
-            FeedHeader(demo, session, {
-                if (calendar) store.calendar.reload() else if (state.pending == null) refresh()
-            }, if (calendar) null else ({ tab.searching = true }))
+    if (!state.pinned) SnackbarHost(state.snackbar)
+    if (state.pending != null) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
+    if (tab.failed == FeedTab.Request.REFRESH) {
+        TextButton(onClick = { store.retry(tab, session::expired) }, modifier = Modifier.fillMaxWidth()) {
+            Text(if (feed == null) "Не удалось загрузить тренировки. Повторить" else "Не удалось обновить ленту. Повторить")
         }
-        val index = if (calendar) store.tabs.size else store.selected
-        TabRow(selectedTabIndex = index, indicator = { positions ->
-            TabRowDefaults.SecondaryIndicator(Modifier.tabIndicatorOffset(positions[index]), color = Orange)
-        }) {
-            (store.tabs.map { it.type.label } + "Календарь").forEachIndexed { i, label ->
-                Tab(index == i, onClick = { store.choose(i, scope) }, text = { Text(label, fontWeight = FontWeight.Bold) },
-                    selectedContentColor = MaterialTheme.colorScheme.primary,
-                    unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    // The resting indicator waits above the list. Without the clip it shows over the tabs.
+    Box(Modifier.fillMaxSize().clipToBounds().nestedScroll(pull.nestedScrollConnection)) {
+        LazyColumn(
+            state = tab.list,
+            modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(bottom = 16.dp)
+        ) {
+            if (workouts.isEmpty() && feed != null && feed.next == null && !tab.busy) item(key = "empty") {
+                Text(if (query.isBlank()) "В этой части ленты нет тренировок." else "Совпадений в загруженной ленте нет.",
+                    modifier = Modifier.padding(24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            itemsIndexed(workouts, key = { index, workout -> workout.id ?: "index-$index" }) { _, workout ->
+                TimelineCard(workout, state) { state.selected = workout }
+            }
+            if (!demo && feed != null && query.isBlank()) item(key = "end") {
+                FeedEnd(tab) { store.retry(tab, session::expired) }
             }
         }
-        if (calendar) {
-            CalendarPage(store.calendar, session::expired, state::openFromCalendar)
-            return@Column
-        }
-        if (!state.pinned) SnackbarHost(state.snackbar)
-        if (state.pending != null) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
-        if (tab.failed == FeedTab.Request.REFRESH) {
-            TextButton(onClick = { store.retry(tab, session::expired) }, modifier = Modifier.fillMaxWidth()) {
-                Text(if (feed == null) "Не удалось загрузить тренировки. Повторить" else "Не удалось обновить ленту. Повторить")
-            }
-        }
-        // The resting indicator waits above the list. Without the clip it shows over the tabs.
-        Box(Modifier.fillMaxSize().clipToBounds().nestedScroll(pull.nestedScrollConnection)) {
-            LazyColumn(
-                state = tab.list,
-                modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(bottom = 16.dp)
-            ) {
-                if (workouts.isEmpty() && feed != null && feed.next == null && !tab.busy) item(key = "empty") {
-                    Text(if (query.isBlank()) "В этой части ленты нет тренировок." else "Совпадений в загруженной ленте нет.",
-                        modifier = Modifier.padding(24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                itemsIndexed(workouts, key = { index, workout -> workout.id ?: "index-$index" }) { _, workout ->
-                    TimelineCard(workout, state) { state.selected = workout }
-                }
-                if (!demo && feed != null && query.isBlank()) item(key = "end") {
-                    FeedEnd(tab) { store.retry(tab, session::expired) }
-                }
-            }
-            PullToRefreshContainer(pull, Modifier.align(Alignment.TopCenter))
-        }
+        PullToRefreshContainer(pull, Modifier.align(Alignment.TopCenter))
     }
 }
 
-// A second tap on the open tab scrolls it to the top. On the calendar it returns to the current month.
-private fun FeedStore.choose(index: Int, scope: CoroutineScope) {
-    when {
-        index == tabs.size -> if (calendarOpen) calendar.month = java.time.YearMonth.now() else calendarOpen = true
-        calendarOpen || selected != index -> {
-            calendarOpen = false
-            selected = index
+private fun TimelineState.choose(index: Int, selected: Boolean, scope: CoroutineScope) {
+    if (selected) {
+        if (store.calendarOpen) store.calendar.month = java.time.YearMonth.now()
+        else scope.launch {
+            (if (training.open) training.results.list else store.tab.list).animateScrollToItem(0)
         }
-        else -> scope.launch { tabs[index].list.animateScrollToItem(0) }
+    } else {
+        training.open = index == store.tabs.size
+        store.calendarOpen = index == store.tabs.size + 1
+        if (index < store.tabs.size) store.selected = index
     }
 }
 
@@ -252,12 +279,14 @@ private fun FeedEnd(tab: FeedTab, retry: () -> Unit) {
 }
 
 @Composable
-private fun FeedHeader(demo: Boolean, session: Session, refresh: () -> Unit, search: (() -> Unit)?) {
+private fun FeedHeader(title: String, demo: Boolean, session: Session, refresh: () -> Unit, search: (() -> Unit)?) {
     var menu by remember { mutableStateOf(false) }
+    var settings by remember { mutableStateOf(false) }
+    if (settings) AccountSettings(session) { settings = false }
     Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(end = 4.dp),
         verticalAlignment = Alignment.CenterVertically) {
         if (demo) BackButton(session::back) else Spacer(Modifier.width(16.dp))
-        Text(if (demo) "Пример ленты" else "Лента", modifier = Modifier.weight(1f),
+        Text(title, modifier = Modifier.weight(1f),
             fontSize = 23.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (search != null) IconButton(onClick = search) { Icon(Icons.Default.Search, "Поиск по ленте") }
@@ -266,6 +295,9 @@ private fun FeedHeader(demo: Boolean, session: Session, refresh: () -> Unit, sea
             Box {
                 IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "Меню") }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    DropdownMenuItem(text = { Text("Настройки") },
+                        leadingIcon = { Icon(Icons.Default.Settings, null) },
+                        onClick = { menu = false; settings = true })
                     DropdownMenuItem(text = { Text("Выйти") },
                         leadingIcon = { Icon(Icons.AutoMirrored.Filled.ExitToApp, null) },
                         onClick = { menu = false; session.logout() })
