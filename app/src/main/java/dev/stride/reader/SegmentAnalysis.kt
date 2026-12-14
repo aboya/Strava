@@ -1,23 +1,48 @@
 package dev.stride.reader
 
+import android.os.SystemClock
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import java.util.Collections
 import java.util.Locale
 import kotlin.math.*
 
@@ -26,6 +51,31 @@ private val blue = Color(0xFF509DE7)
 private val violet = Color(0xFFBE91FF)
 private val terrain = Color(0xFF858580)
 private val ahead = Color(0xFF66CF98)
+private val reference = Color(0xFFFF2B2B)
+
+internal enum class Chart { TERRAIN, PACE, HEART, POWER, DIFF, MAP }
+
+internal const val MAX_ATTEMPTS = 5
+
+internal class Attempt(val effort: SegmentEffort, val label: String, val name: String, val avatar: String?,
+                       val mine: Boolean, val record: Boolean)
+
+// Lives in the segment screen, so the picker that replaces this screen keeps the choice.
+internal class AnalysisState {
+    // Null keeps the selected attempt and the previous best. The first attempt is the reference.
+    var order by mutableStateOf<List<SegmentEffort>?>(null)
+    var fraction by mutableFloatStateOf(0f)
+    var hidden by mutableStateOf(emptySet<Chart>())
+    var replacing = 0
+    // Null records an attempt without accessible streams.
+    val traces = mutableStateMapOf<String, SegmentTrace?>()
+    // The workout page that the trace is loaded from names the workout and its athlete.
+    val workouts = mutableStateMapOf<String, Workout>()
+
+    fun toggle(chart: Chart) {
+        hidden = if (chart in hidden) hidden - chart else hidden + chart
+    }
+}
 
 private fun gapColor(seconds: Double) = when {
     abs(seconds) < .05 -> Color.LightGray
@@ -39,10 +89,13 @@ private fun gapSeconds(delta: Double): String {
     else seconds.roundToInt().toString()
 }
 
-internal suspend fun previousTrace(previous: SegmentEffort, page: Details, profile: Profile?): SegmentTrace? {
+internal suspend fun previousTrace(previous: SegmentEffort, page: Details, profile: Profile?, mine: Boolean = true,
+                                   loaded: (Workout) -> Unit = {}): SegmentTrace? {
     val id = Workouts.segmentActivity(previous)
     val same = id == page.workout.id
-    val details = if (same) page else Workouts.details(previous.workout(id, page.workout.sport, true))
+    val details = if (same) page else Workouts.details(previous.workout(id, page.workout.sport, mine))
+    Workouts.keepAvatar(details.workout)
+    loaded(details.workout)
     val range = previous.range ?: details.segments.firstNotNullOfOrNull {
         it.segment?.effort?.takeIf { e -> e.id == previous.id }?.range
     } ?: return null
@@ -51,63 +104,141 @@ internal suspend fun previousTrace(previous: SegmentEffort, page: Details, profi
 }
 
 @Composable
-internal fun SegmentAnalysis(current: SegmentEffort, trace: SegmentTrace?, previous: SegmentEffort?,
-                             history: SegmentBoard, page: Details, profile: Profile?, demo: Boolean, expired: () -> Unit,
-                             confirmed: Boolean) {
-    var fraction by remember { mutableFloatStateOf(0f) }
-    var prior by remember { mutableStateOf<SegmentTrace?>(null) }
-    var comparing by remember { mutableStateOf(false) }
-    val complete = !history.more
-    LaunchedEffect(previous, complete, profile) {
-        prior = null
-        if (!complete || previous == null || profile == null) return@LaunchedEffect
-        if (demo) {
-            prior = trace?.let { sampleComparison(it, previous.seconds) }
-            return@LaunchedEffect
+internal fun SegmentAnalysis(state: AnalysisState, attempts: List<Attempt>, current: SegmentEffort, trace: SegmentTrace?,
+                             complete: Boolean, history: SegmentBoard, page: Details, profile: Profile?,
+                             route: Route?, tiles: TileSource?, demo: Boolean, expired: () -> Unit,
+                             replace: (Int) -> Unit, reorder: (List<SegmentEffort>) -> Unit,
+                             remove: (SegmentEffort) -> Unit, open: (Attempt) -> Unit) {
+    var loading by remember { mutableStateOf(false) }
+    var details by remember { mutableStateOf<Attempt?>(null) }
+    // While a row is dragged the list is only previewed. The new order applies on release.
+    var preview by remember { mutableStateOf<List<Attempt>?>(null) }
+    var dragged by remember { mutableStateOf<String?>(null) }
+    var lift by remember { mutableFloatStateOf(0f) }
+    val heights = remember { HashMap<String, Int>() }
+    fun drag(id: String, dy: Float) {
+        val list = preview?.toMutableList() ?: return
+        lift += dy
+        var i = list.indexOfFirst { it.effort.id == id }
+        while (lift != 0f) {
+            val j = if (lift > 0) i + 1 else i - 1
+            val height = list.getOrNull(j)?.let { heights[it.effort.id] } ?: break
+            if (abs(lift) < height / 2f) break
+            Collections.swap(list, i, j)
+            lift -= sign(lift) * height
+            i = j
         }
-        comparing = true
+        preview = list
+    }
+    fun drop() {
+        val list = preview?.map { it.effort }
+        if (list != null && list.map { it.id } != attempts.map { it.effort.id }) reorder(list)
+        preview = null
+        dragged = null
+        lift = 0f
+    }
+    LaunchedEffect(attempts.map { it.effort.id }, profile) {
+        if (profile == null) return@LaunchedEffect
         try {
-            prior = previousTrace(previous, page, profile)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: LoginRequired) {
-            expired()
-        } catch (_: Exception) {
-            // The final times still compare even when a previous activity has no accessible streams.
+            for (attempt in attempts) {
+                val row = attempt.effort
+                if (row.id == current.id || state.traces.containsKey(row.id)) continue
+                if (demo) {
+                    state.traces[row.id] = trace?.let { sampleComparison(it, row.seconds) }
+                    continue
+                }
+                loading = true
+                state.traces[row.id] = try {
+                    previousTrace(row, page, profile, attempt.mine) { state.workouts[row.id] = it }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: LoginRequired) {
+                    expired()
+                    return@LaunchedEffect
+                } catch (_: Exception) {
+                    null // The final times still compare even when an activity has no accessible streams.
+                }
+            }
         } finally {
-            comparing = false
+            loading = false
         }
     }
-    val old = prior
-    val gap = remember(trace, old) {
-        if (trace != null && old != null) trace.timeGap(old) else emptyList()
+    fun traceOf(row: SegmentEffort) = if (row.id == current.id) trace else state.traces[row.id]
+    val first = attempts.firstOrNull()?.let { traceOf(it.effort) }
+    val second = attempts.getOrNull(1)?.let { traceOf(it.effort) }
+    val base = first ?: second ?: trace
+    val gap = remember(first, second) {
+        if (first != null && second != null) first.timeGap(second) else emptyList()
     }
+    val fraction = state.fraction
+    val pins = if (route == null) emptyList() else {
+        // The reference sits at the slider. The others are where they were at the same second.
+        val clock = first?.elapsed(fraction) ?: attempts.firstOrNull()?.effort?.seconds?.times(fraction)
+        attempts.mapIndexed { i, attempt ->
+            val at = if (i == 0 || clock == null) fraction.toDouble()
+            else traceOf(attempt.effort)?.fractionAt(clock) ?: (clock / attempt.effort.seconds).coerceIn(0.0, 1.0)
+            MapPin(route.at(at), attempt.name, attempt.avatar, if (i == 0) reference else Color.White)
+        }
+    }
+    val map: (@Composable () -> Unit)? = if (route != null && tiles != null || demo) ({
+        RouteMap(route, tiles, null, Modifier.fillMaxWidth().aspectRatio(2f), pins)
+    }) else null
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        if (trace != null) {
-            AnalysisGraph(trace, gap, fraction) { fraction = it }
+        if (base != null) {
+            AnalysisGraph(base, gap, state, map)
         } else {
             Text("Нет доступных измерений на этом отрезке.", Modifier.padding(16.dp), color = Color.LightGray)
         }
         if (!history.incomplete) BoardStatus(history, false)
-        if (comparing) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
-        val nowTime = trace?.elapsed(fraction)
-        val oldTime = old?.elapsed(fraction)
-        val faster = complete && confirmed && previous != null && page.workout.mine && current.seconds < previous.seconds
-        ComparisonLine("Выбранное прохождение", current, if (faster) 1 else null, nowTime, trace, fraction)
-        if (previous != null && complete) {
-            ComparisonLine(if (confirmed) "Прошлый лучший" else "Лучший из доступных ранее",
-                previous, if (confirmed) 1 else null, oldTime, old, fraction)
+        if (loading) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
+        val shown = preview ?: attempts
+        val ids = attempts.map { it.effort.id }
+        shown.forEachIndexed { i, attempt ->
+            val id = attempt.effort.id
+            key(id) {
+                val own = traceOf(attempt.effort)
+                val lifted = dragged == id
+                fun move(by: Int) {
+                    val list = attempts.map { it.effort }.toMutableList()
+                    Collections.swap(list, i, i + by)
+                    reorder(list)
+                }
+                ComparisonLine(attempt, i == 0, own?.elapsed(fraction), own, fraction,
+                    delta = if (shown.size > 2 && i > 0) shown[0].effort.seconds - attempt.effort.seconds else null,
+                    add = if (i == shown.lastIndex && attempts.size < MAX_ATTEMPTS && dragged == null)
+                        ({ replace(attempts.size) }) else null,
+                    removable = attempts.size > 2 && dragged == null, lifted = lifted,
+                    modifier = Modifier.zIndex(if (lifted) 1f else 0f)
+                        .graphicsLayer { translationY = if (lifted) lift else 0f }
+                        .onSizeChanged { heights[id] = it.height },
+                    start = {
+                        preview = attempts
+                        dragged = id
+                        lift = 0f
+                    },
+                    drag = { drag(id, it) }, drop = ::drop,
+                    up = if (i > 0 && dragged == null) ({ move(-1) }) else null,
+                    down = if (i < ids.lastIndex && dragged == null) ({ move(1) }) else null,
+                    replace = { replace(i) }, remove = { remove(attempt.effort) }, details = { details = attempt })
+            }
+        }
+        if (attempts.size < 2 && (complete || state.order != null)) Text(when {
+            state.order != null -> "Добавьте попытку для сравнения."
+            current.start == null -> "Для сравнения не хватает даты прохождения."
+            history.incomplete -> "В доступной истории нет более раннего результата."
+            else -> "Более ранних личных результатов нет."
+        }, Modifier.padding(horizontal = 16.dp, vertical = 6.dp), fontSize = 13.sp, lineHeight = 17.sp, color = Color.LightGray)
+        if (attempts.size > 1) {
             HorizontalDivider()
-            if (trace != null) gap.interpolate(trace.meters * fraction)?.let { Difference("В выбранной точке", it) }
-            Difference("На финише", current.seconds - previous.seconds)
-        } else if (complete) {
-            Text(when {
-                current.start == null -> "Для сравнения не хватает даты прохождения."
-                history.incomplete -> "В доступной истории нет более раннего результата."
-                else -> "Более ранних личных результатов нет."
-            }, Modifier.padding(16.dp), color = Color.LightGray)
+            if (base != null) gap.interpolate(base.meters * fraction)?.let {
+                Difference(if (attempts.size > 2) "В выбранной точке, 1 и 2" else "В выбранной точке", it)
+            }
+            if (attempts.size == 2) Difference("На финише", attempts[0].effort.seconds - attempts[1].effort.seconds)
         }
         Spacer(Modifier.height(20.dp))
+    }
+    details?.let { attempt ->
+        AttemptDialog(attempt, page.workout.sport, demo, expired, { details = null }) { open(attempt) }
     }
 }
 
@@ -115,42 +246,209 @@ internal fun SegmentAnalysis(current: SegmentEffort, trace: SegmentTrace?, previ
 private fun Difference(label: String, delta: Double) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
         Text(label, Modifier.weight(1f), fontSize = 14.sp)
-        val seconds = abs(delta)
-        val amount = if (seconds < 60) "${gapSeconds(delta)} с" else duration(seconds)
         val value = when {
-            seconds < .05 -> "Одинаково"
-            delta < 0 -> "Быстрее на $amount"
-            else -> "Медленнее на $amount"
+            abs(delta) < .05 -> "Одинаково"
+            delta < 0 -> "Быстрее на ${gapAmount(delta)}"
+            else -> "Медленнее на ${gapAmount(delta)}"
         }
         Text(value, fontSize = 14.sp, color = gapColor(delta))
     }
 }
 
 @Composable
-private fun ComparisonLine(label: String, row: SegmentEffort, rank: Int?, time: Double?, trace: SegmentTrace?, fraction: Float) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 12.dp, horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        ResultBadge(ResultRow("", "", rank = rank), personalRecord = rank == 1)
-        Column(Modifier.weight(1f).padding(horizontal = 6.dp)) {
-            Text(label, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-            Text(row.day, fontSize = 12.sp, lineHeight = 16.sp, color = Color.LightGray)
-            if (time != null && trace != null && fraction > 0f && fraction < 1f) {
-                val x = trace.meters * fraction
-                Text(listOfNotNull(duration(time * 1000 / x) + " /km",
-                    trace.heart.interpolate(x)?.let { "${it.roundToInt()} bpm" },
-                    trace.power.interpolate(x)?.let { "${it.roundToInt()} W" }).joinToString("   "),
-                    fontSize = 13.sp, lineHeight = 18.sp)
-            } else Text(row.stats(), fontSize = 13.sp, lineHeight = 18.sp)
+private fun AttemptAvatar(attempt: Attempt, first: Boolean, size: Int, modifier: Modifier = Modifier) {
+    Avatar(attempt.name, attempt.avatar, modifier.size(size.dp)
+        .border(2.5.dp, if (first) reference else Color.Transparent, CircleShape))
+}
+
+@Composable
+private fun ComparisonLine(attempt: Attempt, first: Boolean, time: Double?, trace: SegmentTrace?, fraction: Float,
+                           delta: Double?, add: (() -> Unit)?, removable: Boolean, lifted: Boolean, modifier: Modifier,
+                           start: () -> Unit, drag: (Float) -> Unit, drop: () -> Unit, up: (() -> Unit)?, down: (() -> Unit)?,
+                           replace: () -> Unit, remove: () -> Unit, details: () -> Unit) {
+    val row = attempt.effort
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val swipe = remember { Animatable(0f) }
+    var width by remember { mutableIntStateOf(0) }
+    // A long press ends with a release, which would otherwise count as a tap.
+    var released by remember { mutableLongStateOf(0L) }
+    val onStart by rememberUpdatedState(start)
+    val onDrag by rememberUpdatedState(drag)
+    val onDrop by rememberUpdatedState(drop)
+    val onRemove by rememberUpdatedState(remove)
+    LaunchedEffect(removable) { if (!removable) swipe.snapTo(0f) }
+    val surface = MaterialTheme.colorScheme.surface
+    Box(modifier.fillMaxWidth().shadow(if (lifted) 10.dp else 0.dp).onSizeChanged { width = it.width }
+        .semantics {
+            customActions = listOfNotNull(
+                up?.let { CustomAccessibilityAction("Поднять выше") { it(); true } },
+                down?.let { CustomAccessibilityAction("Опустить ниже") { it(); true } },
+                if (removable) CustomAccessibilityAction("Убрать из сравнения") { onRemove(); true } else null)
         }
-        Column(horizontalAlignment = Alignment.End) {
-            Text(row.time, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-            if (time != null) Text(duration(time), fontSize = 13.sp, color = Orange)
+        .pointerInput(Unit) {
+            fun end() {
+                released = SystemClock.uptimeMillis()
+                onDrop()
+            }
+            detectDragGesturesAfterLongPress(
+                onDragStart = {
+                    released = Long.MAX_VALUE
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onStart()
+                },
+                onDragEnd = ::end, onDragCancel = ::end,
+                onDrag = { change, amount ->
+                    change.consume()
+                    onDrag(amount.y)
+                })
+        }
+        .draggable(rememberDraggableState { dx ->
+            scope.launch { swipe.snapTo((swipe.value + dx).coerceIn(-width.toFloat(), width.toFloat())) }
+        }, Orientation.Horizontal, enabled = removable, onDragStopped = { velocity ->
+            val fling = abs(velocity) > 1800f && sign(velocity) == sign(swipe.value)
+            if (swipe.value != 0f && (abs(swipe.value) > width * .35f || fling)) {
+                swipe.animateTo(sign(swipe.value) * width)
+                onRemove()
+            } else swipe.animateTo(0f)
+        })) {
+        if (swipe.value != 0f) {
+            Row(Modifier.matchParentSize().background(Color(0xFFB3261E)).padding(horizontal = 20.dp),
+                horizontalArrangement = if (swipe.value > 0) Arrangement.Start else Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Delete, null, tint = Color.White)
+                Text("Убрать", Modifier.padding(start = 6.dp), color = Color.White, fontSize = 14.sp)
+            }
+        }
+        Row(Modifier.fillMaxWidth().offset { IntOffset(swipe.value.roundToInt(), 0) }
+            .background(if (lifted) Color(0xFF262624) else surface)
+            .clickable(onClickLabel = "Заменить попытку") {
+                if (SystemClock.uptimeMillis() - released > 300) replace()
+            }
+            .padding(vertical = 2.8.dp, horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            AttemptAvatar(attempt, first, 40, Modifier.clip(CircleShape)
+                .clickable(onClickLabel = "Детали тренировки", onClick = details))
+            Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(attempt.label, Modifier.weight(1f, fill = false), fontWeight = FontWeight.SemiBold, fontSize = 14.sp,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    val badge = when {
+                        attempt.record -> "PR"
+                        !attempt.mine && row.rank != null -> "№ ${row.rank}"
+                        else -> null
+                    }
+                    if (badge != null) Text(badge, Modifier.padding(start = 6.dp), fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold, color = recordGold)
+                }
+                Text(row.day, fontSize = 12.sp, lineHeight = 16.sp, color = Color.LightGray)
+                if (time != null && trace != null && fraction > 0f && fraction < 1f) {
+                    val x = trace.meters * fraction
+                    Text(listOfNotNull(duration(time * 1000 / x) + " /km",
+                        trace.heart.interpolate(x)?.let { "${it.roundToInt()} bpm" },
+                        trace.power.interpolate(x)?.let { "${it.roundToInt()} W" }).joinToString("   "),
+                        fontSize = 13.sp, lineHeight = 18.sp)
+                } else Text(row.stats(), fontSize = 13.sp, lineHeight = 18.sp)
+            }
+            Column(horizontalAlignment = Alignment.End) {
+                Text(row.time, fontSize = 17.sp, lineHeight = 20.sp, fontWeight = FontWeight.Bold)
+                if (time != null || delta != null) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (time != null) Text(duration(time), fontSize = 13.sp, lineHeight = 16.sp, color = Orange)
+                    // Finish difference from the reference, signed like the Diff chart.
+                    if (delta != null) Text(when {
+                        abs(delta) < .05 -> "="
+                        delta < 0 -> "−" + gapAmount(delta)
+                        else -> "+" + gapAmount(delta)
+                    }, fontSize = 13.sp, lineHeight = 16.sp, color = gapColor(delta))
+                }
+                if (add != null) Box(Modifier.padding(top = 2.dp).size(24.dp).clip(CircleShape).background(Orange)
+                    .clickable(onClickLabel = "Добавить попытку", onClick = add), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Default.Add, "Добавить попытку", Modifier.size(18.dp), tint = Color.Black)
+                }
+            }
         }
     }
 }
 
+private fun gapAmount(delta: Double) = if (abs(delta) < 60) gapSeconds(delta) + " с" else duration(abs(delta))
+
 @Composable
-private fun AnalysisGraph(trace: SegmentTrace, gap: List<Point>, fraction: Float, change: (Float) -> Unit) {
+private fun AttemptDialog(attempt: Attempt, sport: String, demo: Boolean, expired: () -> Unit,
+                          dismiss: () -> Unit, open: () -> Unit) {
+    val row = attempt.effort
+    var workout by remember(row.id) { mutableStateOf<Workout?>(null) }
+    var failed by remember(row.id) { mutableStateOf(false) }
+    LaunchedEffect(row.id) {
+        if (demo) return@LaunchedEffect
+        try {
+            val id = Workouts.segmentActivity(row)
+            workout = Workouts.details(row.workout(id, sport, attempt.mine)).workout
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: LoginRequired) {
+            dismiss()
+            expired()
+        } catch (_: Exception) {
+            failed = true
+        }
+    }
+    AlertDialog(onDismissRequest = dismiss,
+        confirmButton = {
+            TextButton({
+                dismiss()
+                open()
+            }) { Text("Открыть тренировку", color = Orange) }
+        },
+        dismissButton = { TextButton(dismiss) { Text("Закрыть") } },
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                AttemptAvatar(attempt, false, 40)
+                Column(Modifier.padding(start = 12.dp)) {
+                    Text(attempt.name, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(attempt.label, fontSize = 13.sp, color = Color.LightGray, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                val item = workout
+                when {
+                    item != null -> {
+                        if (item.title.isNotBlank()) Text(item.title, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                        Text(listOf(item.date, item.sport).filter(String::isNotBlank).joinToString(" · "),
+                            fontSize = 13.sp, color = Color.LightGray)
+                        Spacer(Modifier.height(8.dp))
+                        for (metric in item.metrics) DialogValue(metric.label, metric.value)
+                    }
+                    failed -> Text("Не удалось загрузить тренировку.", color = Color.LightGray)
+                    !demo -> LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
+                }
+                HorizontalDivider(Modifier.padding(vertical = 10.dp))
+                Text("На сегменте", fontSize = 13.sp, color = Color.LightGray)
+                DialogValue("Дата", row.day)
+                DialogValue("Время", row.time)
+                DialogValue("Темп", row.pace)
+                row.pulse?.let { DialogValue("Пульс", "$it bpm") }
+                row.watts?.let { DialogValue("Мощность", "$it W") }
+                row.rank?.let { if (!attempt.mine) DialogValue("Место", it.toString()) }
+            }
+        })
+}
+
+@Composable
+private fun DialogValue(label: String, value: String) {
+    if (value.isBlank()) return
+    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+        Text(label, Modifier.weight(1f), fontSize = 14.sp, color = Color.LightGray)
+        Text(value, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+private fun AnalysisGraph(trace: SegmentTrace, gap: List<Point>, state: AnalysisState, map: (@Composable () -> Unit)?) {
+    val fraction = state.fraction
+    val change: (Float) -> Unit = { state.fraction = it }
     val at = fraction * trace.meters
+    fun shown(chart: Chart) = chart !in state.hidden
     val gesture = Modifier.pointerInput(trace) {
         detectTapGestures { point -> change((point.x / size.width).coerceIn(0f, 1f)) }
     }.pointerInput(trace) {
@@ -160,27 +458,26 @@ private fun AnalysisGraph(trace: SegmentTrace, gap: List<Point>, fraction: Float
         }
     }
     Column(Modifier.fillMaxWidth().background(Color(0xFF10110F))) {
-        Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-            if (trace.height.isNotEmpty()) Legend("Рельеф", terrain)
-            if (trace.pace.isNotEmpty()) Legend("Темп", blue)
-            if (trace.heart.isNotEmpty()) Legend("Пульс", red)
-            if (trace.power.isNotEmpty()) Legend(if (trace.estimated) "≈ Вт" else "Мощность", violet)
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 12.dp, end = 12.dp, bottom = 3.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            @Composable fun toggle(chart: Chart, label: String, color: Color) = Toggle(label, color, shown(chart)) { state.toggle(chart) }
+            if (trace.height.isNotEmpty()) toggle(Chart.TERRAIN, "Рельеф", terrain)
+            if (trace.pace.isNotEmpty()) toggle(Chart.PACE, "Темп", blue)
+            if (trace.heart.isNotEmpty()) toggle(Chart.HEART, "Пульс", red)
+            if (trace.power.isNotEmpty()) toggle(Chart.POWER, if (trace.estimated) "≈ Вт" else "Мощность", violet)
+            if (gap.isNotEmpty()) toggle(Chart.DIFF, "Diff", ahead)
+            if (map != null) toggle(Chart.MAP, "Map", Orange)
         }
+        if (map != null && shown(Chart.MAP)) map()
         Box {
             Column {
-                if (trace.heart.isNotEmpty()) Plot(trace.heart, trace.meters, fraction, red,
+                if (trace.heart.isNotEmpty() && shown(Chart.HEART)) Plot(trace.heart, trace.meters, fraction, red,
                     trace.heart.interpolate(at)?.roundToInt().toString(), "bpm")
-                if (trace.power.isNotEmpty()) Plot(trace.power, trace.meters, fraction, violet,
+                if (trace.power.isNotEmpty() && shown(Chart.POWER)) Plot(trace.power, trace.meters, fraction, violet,
                     trace.power.interpolate(at)?.roundToInt().toString(), "W")
-                if (trace.pace.isNotEmpty()) Plot(trace.pace, trace.meters, fraction, blue,
+                if (trace.pace.isNotEmpty() && shown(Chart.PACE)) Plot(trace.pace, trace.meters, fraction, blue,
                     duration(trace.pace.interpolate(at)!!), "/km")
-                if (trace.height.isNotEmpty()) Plot(trace.height, trace.meters, fraction, terrain,
-                    trace.grade(at)?.let { String.format(Locale.ROOT, "%.1f", it) } ?: "—", "%")
-                gap.interpolate(at)?.let { delta ->
-                    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-                        Legend("Опережение (−)", ahead)
-                        Legend("Отставание (+)", Orange)
-                    }
+                if (shown(Chart.DIFF)) gap.interpolate(at)?.let { delta ->
                     val label = when {
                         abs(delta) < .05 -> "0"
                         delta < 0 -> "−" + gapSeconds(delta)
@@ -188,23 +485,38 @@ private fun AnalysisGraph(trace: SegmentTrace, gap: List<Point>, fraction: Float
                     }
                     Plot(gap, trace.meters, fraction, gapColor(delta), label, "сек", isGap = true)
                 }
+                if (trace.height.isNotEmpty() && shown(Chart.TERRAIN)) Plot(trace.height, trace.meters, fraction, terrain,
+                    trace.grade(at)?.let { String.format(Locale.ROOT, "%.1f", it) } ?: "—", "%")
                 HorizontalDivider()
             }
             Box(Modifier.matchParentSize().padding(start = 54.dp, end = 16.dp).then(gesture))
         }
-        Slider(fraction, onValueChange = change, modifier = Modifier.fillMaxWidth().padding(start = 44.dp, end = 6.dp)
-            .semantics { contentDescription = "Положение на сегменте" },
-            colors = SliderDefaults.colors(thumbColor = Orange, activeTrackColor = Orange, inactiveTrackColor = Color.DarkGray))
-        Text(String.format(Locale.ROOT, "%.2f / %.2f km", at / 1000, trace.meters / 1000),
-            Modifier.align(Alignment.CenterHorizontally).padding(bottom = 10.dp), fontSize = 13.sp)
+        // The distance sits in the free space above the slider thumb. The list overlaps the free space below it.
+        Box(Modifier.fillMaxWidth().layout { measurable, constraints ->
+            val slider = measurable.measure(constraints)
+            layout(slider.width, (slider.height - 8.dp.roundToPx()).coerceAtLeast(0)) { slider.place(0, 0) }
+        }) {
+            Slider(fraction, onValueChange = change, modifier = Modifier.fillMaxWidth().padding(start = 44.dp, end = 6.dp)
+                .semantics { contentDescription = "Положение на сегменте" },
+                colors = SliderDefaults.colors(thumbColor = Orange, activeTrackColor = Orange, inactiveTrackColor = Color.DarkGray))
+            Text(String.format(Locale.ROOT, "%.2f / %.2f km", at / 1000, trace.meters / 1000),
+                Modifier.align(Alignment.TopCenter).padding(start = 38.dp), fontSize = 11.sp, lineHeight = 12.sp,
+                color = Color.LightGray)
+        }
     }
 }
 
+// No minimum touch size here: the chips sit tight under the top bar.
 @Composable
-private fun Legend(label: String, color: Color) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(8.dp).background(color, androidx.compose.foundation.shape.CircleShape))
-        Text(label, Modifier.padding(start = 5.dp), color = Color.LightGray, fontSize = 12.sp)
+private fun Toggle(label: String, color: Color, on: Boolean, toggle: () -> Unit) {
+    Row(Modifier.clip(CircleShape).background(if (on) color.copy(alpha = .16f) else Color.Transparent)
+        .border(1.dp, if (on) color else Color.DarkGray, CircleShape)
+        .toggleable(on, role = Role.Switch, onValueChange = { toggle() })
+        .padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(8.dp).then(if (on) Modifier.background(color, CircleShape)
+            else Modifier.border(1.dp, Color.Gray, CircleShape)))
+        Text(label, Modifier.padding(start = 6.dp), color = if (on) Color.White else Color.Gray, fontSize = 12.sp,
+            lineHeight = 14.sp)
     }
 }
 

@@ -27,7 +27,8 @@ import kotlinx.coroutines.launch
 internal val recordGold = Color(0xFFFFBC19)
 internal val boardFilters = listOf(BoardFilter.ALL, BoardFilter.MEN, BoardFilter.WOMEN)
 private enum class SegmentView(val title: String) {
-    DETAIL("Segment"), ANALYSIS("Analyze Effort"), HISTORY("Your Results"), LEADERS("Leaderboards"), MAP("Segment")
+    DETAIL("Segment"), ANALYSIS("Analyze Effort"), HISTORY("Your Results"), LEADERS("Leaderboards"), MAP("Segment"),
+    PICK("Выбор попытки")
 }
 
 internal class SegmentBoard {
@@ -127,12 +128,49 @@ internal fun SegmentScreens(segment: Segment, page: Details, profile: Profile?, 
     val best = overview?.record ?: rows.minByOrNull { it.seconds }
     val count = overview?.count ?: history.total
     val prior = remember(rows, selected) { previousBest(rows, selected) }
+    val confirmed = prior?.id == overview?.record?.id || !history.incomplete || rows.size >= (count ?: Int.MAX_VALUE)
+    val analysis = remember { AnalysisState() }
+    var pickTab by remember { mutableIntStateOf(0) }
+    var pickFilter by remember { mutableStateOf(BoardFilter.ALL) }
+    val slots = analysis.order ?: listOfNotNull(selected, prior?.takeIf { !history.more })
+    val viewer = overview?.viewer ?: activity.athleteId?.takeIf { activity.mine }
+    fun attempt(row: SegmentEffort): Attempt {
+        val person = row.person
+        val mine = if (row.id == selected.id) activity.mine else person == null || person.id == viewer
+        // Own attempts are named by their workout. Another workout page arrives with its trace.
+        val loaded = analysis.workouts[row.id]
+        val title = if (row.id == selected.id) activity.title else loaded?.title
+        val label = when {
+            (mine || row.id == selected.id) && !title.isNullOrBlank() -> title
+            row.id == selected.id -> "Выбранное прохождение"
+            row.id == prior?.id && mine -> if (confirmed) "Прошлый лучший" else "Лучший из доступных ранее"
+            !mine && person != null -> person.name
+            else -> "Ваша попытка"
+        }
+        val (name, avatar) = when {
+            person != null -> person.name to person.avatar
+            row.id == selected.id || activity.mine -> activity.author to activity.avatar
+            else -> "Вы" to null
+        }
+        val record = mine && row.id == best?.id && (overview?.record != null || !history.more)
+        // Leaderboards usually omit the picture. The athlete or workout page fills it in.
+        val picture = avatar ?: person?.let { Workouts.avatars[it.id]?.ifEmpty { null } } ?: loaded?.avatar
+        return Attempt(row, label, name, picture, mine, record)
+    }
+    fun pick(row: SegmentEffort) {
+        val list = slots.toMutableList()
+        val index = analysis.replacing
+        if (list.none { it.id == row.id }) {
+            if (index < list.size) list[index] = row else if (list.size < MAX_ATTEMPTS) list += row
+        }
+        analysis.order = list
+        screen = SegmentView.ANALYSIS
+    }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     var opening by remember { mutableStateOf(false) }
-    fun open(row: SegmentEffort) {
+    fun open(row: SegmentEffort, personal: Boolean = screen == SegmentView.HISTORY) {
         if (opening) return
-        val personal = screen == SegmentView.HISTORY
         scope.launch {
             opening = true
             try {
@@ -156,7 +194,11 @@ internal fun SegmentScreens(segment: Segment, page: Details, profile: Profile?, 
         }
     }
     fun back() {
-        if (screen == SegmentView.DETAIL) close() else screen = SegmentView.DETAIL
+        when (screen) {
+            SegmentView.DETAIL -> close()
+            SegmentView.PICK -> screen = SegmentView.ANALYSIS
+            else -> screen = SegmentView.DETAIL
+        }
     }
     BackHandler { back() }
     Overlay {
@@ -230,12 +272,32 @@ internal fun SegmentScreens(segment: Segment, page: Details, profile: Profile?, 
                     }
                     Spacer(Modifier.height(20.dp))
                 }
-                SegmentView.MAP -> RouteMap(path, tiles, null, Modifier.fillMaxSize())
-                SegmentView.ANALYSIS -> SegmentAnalysis(selected, trace, prior, history, page, profile, demo, expired,
-                    confirmed = prior?.id == overview?.record?.id || !history.incomplete || rows.size >= (count ?: Int.MAX_VALUE))
-                SegmentView.HISTORY -> SegmentHistory(rows, current.id, best?.id, history, ::open)
+                SegmentView.MAP -> RouteMap(path, tiles, null, Modifier.fillMaxSize(), rotatable = true)
+                SegmentView.ANALYSIS -> SegmentAnalysis(analysis, slots.map(::attempt), selected, trace, !history.more,
+                    history, page, profile, path, tiles, demo, expired,
+                    replace = { index ->
+                        analysis.replacing = index
+                        pickTab = if (slots.getOrNull(index)?.let(::attempt)?.mine == false) 1 else 0
+                        screen = SegmentView.PICK
+                    },
+                    reorder = { analysis.order = it },
+                    remove = { row -> if (slots.size > 2) analysis.order = slots.filter { it.id != row.id } },
+                    open = { open(it.effort, it.mine) })
+                SegmentView.PICK -> Column(Modifier.fillMaxSize()) {
+                    TabRow(pickTab) {
+                        listOf("Мои попытки", "Лидеры").forEachIndexed { index, title ->
+                            Tab(pickTab == index, onClick = { pickTab = index }, text = { Text(title, maxLines = 1) },
+                                selectedContentColor = Orange, unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    if (pickTab == 0) SegmentHistory(rows, slots.getOrNull(analysis.replacing)?.id.orEmpty(), best?.id,
+                        history, ::pick)
+                    else Leaderboards(page, overview?.segment ?: segment, pickFilter, { pickFilter = it },
+                        demo, expired, ::pick, athlete)
+                }
+                SegmentView.HISTORY -> SegmentHistory(rows, current.id, best?.id, history) { open(it) }
                 SegmentView.LEADERS -> Leaderboards(page, overview?.segment ?: segment, filter, { filter = it },
-                    demo, expired, ::open, athlete)
+                    demo, expired, { open(it) }, athlete)
             }
             SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
         }

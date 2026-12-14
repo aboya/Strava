@@ -8,6 +8,17 @@ internal class SegmentTrace(
 ) {
     fun elapsed(fraction: Float) = time.interpolate(meters * fraction)
 
+    // Share of the segment covered after this many seconds. Elapsed time never decreases along the trace.
+    fun fractionAt(seconds: Double): Double? {
+        if (time.size < 2) return null
+        if (seconds >= time.last().value) return 1.0
+        val i = time.indexOfFirst { it.value >= seconds }
+        if (i <= 0) return 0.0
+        val a = time[i - 1]
+        val b = time[i]
+        return ((a.meters + (b.meters - a.meters) * (seconds - a.value) / (b.value - a.value)) / meters).coerceIn(0.0, 1.0)
+    }
+
     // Both traces are piecewise linear. Keep the bends of both, even if GPS distances differ.
     fun timeGap(previous: SegmentTrace): List<Point> {
         fun SegmentTrace.hasTiming() = time.size >= 2 && time.first().meters == 0.0 && time.last().meters == meters
@@ -31,6 +42,8 @@ internal class SegmentStreams(
     private val distance: List<Double?>, private val time: List<Double?>, private val altitude: List<Double?>,
     private val heart: List<Double?>, private val watts: List<Double?>, private val estimated: Boolean
 ) {
+    fun meters(index: Int) = distance.getOrNull(index)
+
     fun section(range: IntRange?): SegmentTrace? {
         if (range == null || range.first < 0 || range.last !in distance.indices || range.first >= range.last) return null
         val origin = distance[range.first] ?: return null

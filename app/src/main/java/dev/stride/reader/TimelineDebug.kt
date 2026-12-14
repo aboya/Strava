@@ -3,6 +3,7 @@ package dev.stride.reader
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 // Every stream name the site is known to request. A probe asks for all of them to see which come back.
 private val probeStreams = listOf("resting", "altitude", "heartrate", "distance", "time", "watts", "watts_calc",
@@ -155,6 +156,7 @@ private suspend fun checkSegment(feed: Feed) {
         Debug.log("SegmentCheck history failed=${history.failed} partial=${history.incomplete} " +
             "profile=${history.rows.all { it.person?.id == overview.viewer }} record=${rows.any { it.id == overview.record?.id }} " +
             "pulse=${rows.any { it.pulse != null }} watts=${rows.any { it.watts != null }} previous=${prior != null}")
+        Debug.log("SegmentCheck history " + avatars(history.rows))
         if (prior != null) {
             val trace = previousTrace(prior, page, profile)
             val gap = if (line != null && trace != null) line.timeGap(trace) else emptyList()
@@ -164,10 +166,47 @@ private suspend fun checkSegment(feed: Feed) {
             val board = Workouts.leaderboard(page, segment, filter, 1)
             Debug.log("SegmentCheck $filter rows=${board.rows.size} profile=${board.rows.all { it.person != null }} " +
                 "avatar=${board.rows.any { it.person?.avatar != null }} activity=${board.rows.all { it.activityId != null }}")
+            Debug.log("SegmentCheck $filter " + avatars(board.rows))
         }
+        Debug.log("SegmentCheck fields " + boardFields(Workouts.leaderboardBody(page, segment, BoardFilter.ALL, 1)))
         return
     }
     Debug.log("SegmentCheck no segments")
+}
+
+// Field names of leaderboard rows. Link values are cut to their host, other values to their type.
+private fun boardFields(body: String): String {
+    val root = com.google.gson.JsonParser.parseString(body).asJsonObject
+    val rows = (root["leaderboard"] ?: root["top_results"])?.takeIf { it.isJsonArray }?.asJsonArray ?: return "top=${root.keySet()}"
+    fun describe(e: com.google.gson.JsonElement): String = when {
+        e.isJsonObject -> e.asJsonObject.entrySet().joinToString(", ", "{", "}") { (k, v) -> "$k=" + describe(v) }
+        e.isJsonArray -> "[${e.asJsonArray.size()}]"
+        e.isJsonNull -> "null"
+        e.asJsonPrimitive.isString -> e.asString.let { s ->
+            s.toHttpUrlOrNull()?.let { "url(${it.host})" } ?: if ('/' in s) "path" else "str"
+        }
+        else -> e.asJsonPrimitive.let { if (it.isBoolean) it.asString else "num" }
+    }
+    return "top=${root.keySet()}\n" + rows.take(3).joinToString("\n") { describe(it) }
+}
+
+// Picture hosts and how many pictures decode. No names, ids or paths.
+private suspend fun avatars(rows: List<SegmentEffort>): String {
+    val urls = rows.map { it.person?.avatar }
+    val hosts = urls.groupingBy { url ->
+        url?.toHttpUrlOrNull()?.let { "${it.scheme}://${it.host}" } ?: if (url == null) "null" else "relative"
+    }.eachCount()
+    val loaded = urls.filterNotNull().distinct().take(10).map { url ->
+        runCatching { Workouts.thumbnail(url) != null }.getOrElse { false }
+    }
+    // Rows without a picture take it from the athlete page, as the leaderboard screen does.
+    val missing = rows.mapNotNull { it.person }.filter { it.avatar == null }.distinctBy { it.id }.take(3)
+    val filled = missing.count { person ->
+        runCatching { Workouts.athleteAvatar(person) }
+        Workouts.avatars[person.id]?.let { url -> url.isNotEmpty() && runCatching { Workouts.thumbnail(url) != null }.getOrElse { false } } == true
+    }
+    return "rows=${rows.size} person=${rows.count { it.person != null }} hosts=$hosts decoded=${loaded.count { it }}/${loaded.size} " +
+        "athletePage=$filled/${missing.size}"
 }
 
 // Follow a profile photo and a best effort without relying on feed data or changing the activity.

@@ -3,6 +3,7 @@ package dev.stride.reader
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -17,6 +18,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
@@ -31,8 +33,12 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 private data class TileImage(val image: ImageBitmap? = null, val failed: Boolean = false)
+
+// An athlete drawn on the map. The first pin is drawn on top.
+internal class MapPin(val point: MapPoint, val name: String, val avatar: String?, val ring: Color)
 
 @Composable
 private fun tileImage(tile: MapTile, source: TileSource, retry: Int): TileImage {
@@ -54,7 +60,9 @@ private fun tileImage(tile: MapTile, source: TileSource, retry: Int): TileImage 
 }
 
 @Composable
-internal fun RouteMap(route: Route?, source: TileSource?, expand: (() -> Unit)?, modifier: Modifier) {
+internal fun RouteMap(route: Route?, source: TileSource?, expand: (() -> Unit)?, modifier: Modifier,
+                      pins: List<MapPin> = emptyList(), cursor: MapPoint? = null, rotatable: Boolean = false,
+                      controls: @Composable ColumnScope.() -> Unit = {}) {
     val density = LocalDensity.current.density
     val uri = LocalUriHandler.current
     BoxWithConstraints(modifier.clipToBounds().background(Color(0xFFE9E9E4))) {
@@ -63,11 +71,14 @@ internal fun RouteMap(route: Route?, source: TileSource?, expand: (() -> Unit)?,
         val initial = remember(route, width, height, density) {
             route?.fit(width.toDouble() / density, height.toDouble() / density) ?: Camera(.5, .5, 10.0)
         }
-        var camera by remember(initial) { mutableStateOf(initial) }
+        // The fit follows the viewport size until the user moves the map, so a resize keeps their view.
+        var moved by remember(route) { mutableStateOf<Camera?>(null) }
+        val camera = moved ?: initial
+        var free by remember { mutableStateOf(false) }
         var retry by remember { mutableIntStateOf(0) }
-        fun transform(focus: Offset, pan: Offset, zoom: Float) {
-            camera = camera.move((focus.x - width / 2.0) / density, (focus.y - height / 2.0) / density,
-                pan.x.toDouble() / density, pan.y.toDouble() / density, zoom.toDouble())
+        fun transform(focus: Offset, pan: Offset, zoom: Float, turn: Float = 0f) {
+            moved = (moved ?: initial).move((focus.x - width / 2.0) / density, (focus.y - height / 2.0) / density,
+                pan.x.toDouble() / density, pan.y.toDouble() / density, zoom.toDouble(), turn.toDouble())
         }
         val gestures = Modifier.matchParentSize().semantics {
             contentDescription = "Карта маршрута"
@@ -75,30 +86,48 @@ internal fun RouteMap(route: Route?, source: TileSource?, expand: (() -> Unit)?,
         }.pointerInput(initial) {
             detectTapGestures(onTap = { expand?.invoke() },
                 onDoubleTap = if (expand == null) ({ point -> transform(point, Offset.Zero, 2f) }) else null)
-        }.pointerInput(initial) {
-            detectTransformGestures { focus, pan, zoom, _ -> transform(focus, pan, zoom) }
+        }.pointerInput(initial, free) {
+            // The lock lets a turn start only on a clear twist, so a pinch does not tilt the map.
+            detectTransformGestures(panZoomLock = free) { focus, pan, zoom, turn ->
+                transform(focus, pan, zoom, if (free) turn else 0f)
+            }
         }
+        val angle = Math.toRadians(camera.bearing)
+        val cos = kotlin.math.cos(angle)
+        val sin = kotlin.math.sin(angle)
 
         if (route == null) {
             // The offline demo uses its local vector drawing and never requests tiles.
             Image(painterResource(R.drawable.sample_route), null, gestures.graphicsLayer {
                 scaleX = (camera.scale / initial.scale).toFloat()
                 scaleY = scaleX
-                translationX = ((initial.x - camera.x) * camera.scale * density).toFloat()
-                translationY = ((initial.y - camera.y) * camera.scale * density).toFloat()
+                val dx = (initial.x - camera.x) * camera.scale * density
+                val dy = (initial.y - camera.y) * camera.scale * density
+                translationX = (dx * cos - dy * sin).toFloat()
+                translationY = (dx * sin + dy * cos).toFloat()
+                rotationZ = camera.bearing.toFloat()
             })
         } else if (source != null) {
-            val boxes = camera.tiles(width, height, density)
+            // A turned viewport needs tiles under its corners too.
+            val side = if (camera.bearing == 0.0) 0 else kotlin.math.hypot(width.toDouble(), height.toDouble()).toInt() + 2
+            val boxes = if (side == 0) camera.tiles(width, height, density) else camera.tiles(side, side, density)
+            val shift = if (side == 0) IntOffset.Zero else IntOffset((width - side) / 2, (height - side) / 2)
             val images = boxes.map { box -> key(box.tile) { tileImage(box.tile, source, retry) } }
+            val scale = camera.scale * density
+            fun project(p: MapPoint): Offset {
+                val dx = (p.x - camera.x) * scale
+                val dy = (p.y - camera.y) * scale
+                return Offset((dx * cos - dy * sin + width / 2.0).toFloat(), (dx * sin + dy * cos + height / 2.0).toFloat())
+            }
             Canvas(gestures) {
-                boxes.forEachIndexed { index, box ->
-                    images[index].image?.let { bitmap ->
-                        drawImage(bitmap, dstOffset = IntOffset(box.x, box.y), dstSize = IntSize(box.width, box.height))
+                rotate(camera.bearing.toFloat()) {
+                    boxes.forEachIndexed { index, box ->
+                        images[index].image?.let { bitmap ->
+                            drawImage(bitmap, dstOffset = IntOffset(box.x, box.y) + shift,
+                                dstSize = IntSize(box.width, box.height))
+                        }
                     }
                 }
-                val scale = camera.scale * density
-                fun project(p: MapPoint) = Offset(((p.x - camera.x) * scale + width / 2.0).toFloat(),
-                    ((p.y - camera.y) * scale + height / 2.0).toFloat())
                 val path = Path()
                 for (line in route.segments) {
                     var previous = project(line.first())
@@ -119,6 +148,18 @@ internal fun RouteMap(route: Route?, source: TileSource?, expand: (() -> Unit)?,
                 }
                 marker(route.segments.first().first(), Color(0xFF16864E))
                 marker(route.segments.last().last(), Color(0xFF262629))
+                cursor?.let {
+                    val at = project(it)
+                    drawCircle(Color.Black.copy(alpha = .25f), 10.dp.toPx(), at)
+                    drawCircle(Color.White, 8.5.dp.toPx(), at)
+                    drawCircle(Color(0xFF15202A), 5.5.dp.toPx(), at)
+                }
+            }
+            val half = (15 * density).roundToInt()
+            for (pin in pins.asReversed()) {
+                val at = project(pin.point)
+                Avatar(pin.name, pin.avatar, Modifier.offset { IntOffset(at.x.roundToInt() - half, at.y.roundToInt() - half) }
+                    .size(30.dp).border(2.5.dp, pin.ring, CircleShape))
             }
             if (images.any { it.failed }) {
                 TextButton(onClick = { retry++ }, modifier = Modifier.align(Alignment.TopStart)
@@ -136,16 +177,47 @@ internal fun RouteMap(route: Route?, source: TileSource?, expand: (() -> Unit)?,
                 }.padding(horizontal = 6.dp, vertical = 2.dp), color = Color.Black, fontSize = 11.sp, lineHeight = 14.sp)
         }
         Column(Modifier.align(Alignment.CenterEnd).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            @Composable fun control(text: String, description: String, action: () -> Unit) {
-                Surface(onClick = action, shape = CircleShape, shadowElevation = 2.dp,
-                    modifier = Modifier.size(42.dp).semantics { contentDescription = description }) {
-                    Box(contentAlignment = Alignment.Center) { Text(text, fontSize = 22.sp) }
-                }
+            controls()
+            if (rotatable) {
+                // Unlocking lets two fingers turn the map. Locking returns north to the top.
+                MapButton(if (free) "Запретить вращение, север вверх" else "Разрешить вращение карты",
+                    if (free) Orange else null, onClick = {
+                        if (free) moved = moved?.let { it.turn(0.0, 0.0, -it.bearing) }
+                        free = !free
+                    }) { Compass(camera.bearing.toFloat(), free) }
+                Spacer(Modifier.height(6.dp))
             }
-            fun zoom(factor: Double) { camera = camera.move(0.0, 0.0, 0.0, 0.0, factor) }
-            control("+", "Приблизить") { zoom(2.0) }
-            control("−", "Отдалить") { zoom(.5) }
-            control("◎", "Показать весь маршрут") { camera = initial }
+            // Zoom is a pinch. Only the return to the whole route needs a button.
+            MapButton("Показать весь маршрут", onClick = { moved = null }) { Text("◎", fontSize = 22.sp) }
         }
+    }
+}
+
+// A needle pointing to the north of the map as it is drawn now.
+@Composable
+private fun Compass(bearing: Float, free: Boolean) {
+    Canvas(Modifier.size(24.dp)) {
+        val north = if (free) Color.White else Orange
+        val south = if (free) Color(0xFF15202A) else Color(0xFFE0E0DC)
+        val w = size.width
+        val h = size.height
+        rotate(bearing) {
+            drawPath(Path().apply {
+                moveTo(w * .5f, h * .04f); lineTo(w * .68f, h * .5f); lineTo(w * .32f, h * .5f); close()
+            }, north)
+            drawPath(Path().apply {
+                moveTo(w * .5f, h * .96f); lineTo(w * .68f, h * .5f); lineTo(w * .32f, h * .5f); close()
+            }, south)
+        }
+    }
+}
+
+// A round button at the side of the map. A selected one is filled with its colour.
+@Composable
+internal fun MapButton(description: String, fill: Color? = null, onClick: () -> Unit, content: @Composable () -> Unit) {
+    Surface(onClick = onClick, shape = CircleShape, shadowElevation = 2.dp,
+        color = fill ?: MaterialTheme.colorScheme.surface,
+        modifier = Modifier.size(42.dp).semantics { contentDescription = description }) {
+        Box(contentAlignment = Alignment.Center) { content() }
     }
 }

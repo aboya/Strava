@@ -56,6 +56,7 @@ internal fun WorkoutMap(item: Workout, demo: Boolean, modifier: Modifier = Modif
 @Composable
 internal fun WorkoutScreen(
     item: Workout,
+    mapFirst: Boolean,
     demo: Boolean,
     demoChanges: Changes?,
     busy: Boolean,
@@ -109,7 +110,8 @@ internal fun WorkoutScreen(
             return@LaunchedEffect
         }
         try {
-            profile = Workouts.profile(activity, page.streams, keepStreams = page.segments.isNotEmpty())
+            // The full-screen map places the route cursor by the original distance stream.
+            profile = Workouts.profile(activity, page.streams, keepStreams = page.segments.isNotEmpty() || page.hasRoute)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
@@ -134,7 +136,9 @@ internal fun WorkoutScreen(
     var route by remember(page?.workout?.id) { mutableStateOf<Route?>(null) }
     var routeFailed by remember { mutableStateOf(false) }
     var routeAttempt by remember { mutableIntStateOf(0) }
-    var fullMap by remember { mutableStateOf(false) }
+    var fullMap by remember { mutableStateOf(mapFirst) }
+    // Opened from the map in the feed: going back from the map returns to the feed.
+    var direct by remember { mutableStateOf(mapFirst) }
     LaunchedEffect(page?.hasRoute, page?.streams, routeAttempt) {
         if (page == null || !page.hasRoute || demo || route != null) return@LaunchedEffect
         routeFailed = false
@@ -168,11 +172,23 @@ internal fun WorkoutScreen(
         }
     }
     val source = if (route != null) rememberTileSource() else null
-    if (fullMap) {
-        BackHandler { fullMap = false }
+    val mapReady = demo && page?.hasRoute == true || source != null
+    val mapMissing = failed || page != null && (!page.hasRoute || routeFailed)
+    // Without a track the activity opened from its map shows the details instead.
+    LaunchedEffect(mapMissing, mapReady) {
+        if (mapMissing && !mapReady) {
+            fullMap = false
+            direct = false
+        }
+    }
+    if (fullMap && !(mapMissing && !mapReady)) {
+        BackHandler { if (direct) back() else fullMap = false }
+        // No header: the map takes the whole screen and the system back gesture closes it.
         Overlay {
-            TopBar(activity.title, { fullMap = false })
-            RouteMap(route, source, null, Modifier.fillMaxSize())
+            if (mapReady) RouteTracks(route, source, profile, activity.usesShoes)
+            else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = Orange, strokeWidth = 3.dp)
+            }
         }
         return
     }

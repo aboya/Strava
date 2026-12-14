@@ -29,6 +29,8 @@ internal class TimelineState(val store: FeedStore, val demo: Boolean, private va
     val snackbar = SnackbarHostState()
     val training = TrainingState()
     var selected by mutableStateOf<Workout?>(null)
+    // The selected workout was opened from its map, straight to the full-screen map.
+    var mapFirst by mutableStateOf<Workout?>(null)
     val discussion get() = layers.filterIsInstance<Layer.Discussion>().lastOrNull()?.workout
     var pending by mutableStateOf<Workout?>(null)
         private set
@@ -67,6 +69,7 @@ internal class TimelineState(val store: FeedStore, val demo: Boolean, private va
             ?: loaded.firstOrNull { demo && it.mine && it.title == entry.name }
         if (known == null && (demo || entry.id.isEmpty())) return
         outside = if (known == null) entry.id else null
+        mapFirst = null
         selected = known ?: Workout(entry.id, "Вы", entry.name, entry.sport, calendarDate(date), emptyList(), 0, 0, mine = true)
     }
 

@@ -2,6 +2,7 @@ package dev.stride.reader
 
 import android.graphics.BitmapFactory
 import android.webkit.CookieManager
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -142,6 +143,25 @@ internal object Workouts {
 
     suspend fun athleteHtml(person: Person) = request(person.url)
 
+    // Segment leaderboards leave most avatars empty. Activity and athlete pages carry them.
+    // Athlete id to picture, or "" when the page has none.
+    val avatars = mutableStateMapOf<String, String>()
+    private val avatarLookups = Semaphore(3)
+
+    fun keepAvatar(workout: Workout) {
+        val id = workout.athleteId ?: return
+        workout.avatar?.takeIf { it.startsWith("https://") }?.let { avatars[id] = it }
+    }
+
+    suspend fun athleteAvatar(person: Person) {
+        if (person.id in avatars) return
+        avatarLookups.withPermit {
+            if (person.id in avatars) return@withPermit
+            val html = athleteHtml(person)
+            avatars[person.id] = withContext(Dispatchers.Default) { parseAthletePage(html, person.id).avatar }.orEmpty()
+        }
+    }
+
     private suspend fun <T> athleteData(person: Person, path: String, ajax: Boolean = false,
                                        client: OkHttpClient = profileHttp, parse: (String) -> T): T {
         val body = request(person.url + path, client = client) {
@@ -238,8 +258,13 @@ internal object Workouts {
     }
 
     suspend fun leaderboard(page: Details, segment: Segment, filter: BoardFilter, index: Int): SegmentPage {
+        val body = leaderboardBody(page, segment, filter, index)
+        return withContext(Dispatchers.Default) { SegmentPage.parse(body, segment.meters, filter, index) }
+    }
+
+    suspend fun leaderboardBody(page: Details, segment: Segment, filter: BoardFilter, index: Int): String {
         val url = filter.url(segment.id, index)
-        val body = request(url) {
+        return request(url) {
             header("User-Agent", RecaptchaMinter.DESKTOP_UA)
             header("Accept-Language", "en-US")
             header("Accept", "application/json")
@@ -247,7 +272,6 @@ internal object Workouts {
             header("Referer", "$ORIGIN/segments/${segment.id}")
             page.streams?.applyTo(this)
         }
-        return withContext(Dispatchers.Default) { SegmentPage.parse(body, segment.meters, filter, index) }
     }
 
     suspend fun segmentOverview(segment: Segment): SegmentOverview {

@@ -48,6 +48,7 @@ internal fun Timeline(session: Session) {
         if (current != null) {
             WorkoutDetail(session, state, current, state.outside == current.id && current.id != null, null) {
                 state.selected = null
+                state.mapFirst = null
             }
         } else {
             FeedPage(session, state)
@@ -60,7 +61,7 @@ internal fun Timeline(session: Session) {
 @Composable
 private fun WorkoutDetail(session: Session, state: TimelineState, current: Workout, outside: Boolean,
                           detail: Layer.Detail?, back: () -> Unit) {
-    WorkoutScreen(current, state.demo, state.demoChanges, state.pending != null,
+    WorkoutScreen(current, detail == null && state.mapFirst?.same(current) == true, state.demo, state.demoChanges, state.pending != null,
         { state.submit(current, SocialAction.Kudos) }, { state.openLikers(current) },
         { state.openComments(current) }, session::expired, back, state::author, state::openAthlete, state::openLinkedWorkout,
         { page ->
@@ -80,10 +81,10 @@ private fun WorkoutDetail(session: Session, state: TimelineState, current: Worko
 }
 
 @Composable
-internal fun TimelineCard(workout: Workout, state: TimelineState, details: () -> Unit) {
+internal fun TimelineCard(workout: Workout, state: TimelineState, map: (() -> Unit)? = null, details: () -> Unit) {
     WorkoutCard(workout, state.demo, state.pending != null, { state.submit(workout, SocialAction.Kudos) },
         { state.openLikers(workout) }, { state.openComments(workout) }, { state.openPhotos(workout, it) },
-        state.author(workout), state::openAthlete, details)
+        state.author(workout), state::openAthlete, map, details)
 }
 
 @Composable
@@ -236,7 +237,15 @@ private fun FeedList(session: Session, state: TimelineState) {
                     modifier = Modifier.padding(24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             itemsIndexed(workouts, key = { index, workout -> workout.id ?: "index-$index" }) { _, workout ->
-                TimelineCard(workout, state) { state.selected = workout }
+                // In my own feed the map opens full screen. The rest of the card opens the details.
+                val map = if (tab.type == FeedType.MINE) ({
+                    state.mapFirst = workout
+                    state.selected = workout
+                }) else null
+                TimelineCard(workout, state, map) {
+                    state.mapFirst = null
+                    state.selected = workout
+                }
             }
             if (!demo && feed != null && query.isBlank()) item(key = "end") {
                 FeedEnd(tab) { store.retry(tab, session::expired) }
