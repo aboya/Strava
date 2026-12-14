@@ -26,7 +26,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.graphics.ImageBitmap
@@ -38,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 private enum class AthleteTab(val title: String) {
     OVERVIEW("Обзор"), FOLLOWING("Following"), TROPHIES("Трофеи"), SEGMENTS("KOMs / CRs / Top 10"),
@@ -88,17 +88,18 @@ internal fun ProfileMenu(value: String, choices: List<String>, choose: (Int) -> 
 
 @Composable
 internal fun ProfileSwitch(options: List<String>, selected: Int, icons: Boolean = false, change: (Int) -> Unit) {
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.outlineVariant)
-        .padding(3.dp)) {
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.outlineVariant)
+        .padding(2.dp)) {
         options.forEachIndexed { index, label ->
             val active = index == selected
             val tint = if (active) Color.Black else MaterialTheme.colorScheme.onSurface
-            Box(Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
+            Box(Modifier.weight(1f).clip(RoundedCornerShape(8.dp))
                 .background(if (active) Orange else Color.Transparent)
-                .clickable(onClickLabel = label) { change(index) }.heightIn(min = 40.dp),
+                .clickable(onClickLabel = label) { change(index) }.heightIn(min = 24.dp),
                 contentAlignment = Alignment.Center) {
-                if (icons && label != "Все") Icon(painterResource(sportIcon(label)), label, Modifier.size(24.dp), tint)
-                else Text(label, color = tint, textAlign = TextAlign.Center, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                if (icons && label != "Все") Icon(painterResource(sportIcon(label)), label, Modifier.size(19.dp), tint)
+                else Text(label, color = tint, textAlign = TextAlign.Center, fontSize = 14.sp,
+                    lineHeight = 18.sp, fontWeight = FontWeight.Medium)
             }
         }
     }
@@ -207,23 +208,40 @@ internal fun AthleteScreen(layer: Layer.Athlete, state: TimelineState, expired: 
                     AthleteTab.FOLLOWING -> ConnectionsTab(profile, people, connections,
                         { connections = it }, state::openAthlete)
                     AthleteTab.SEGMENTS -> {
-                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             ProfileSwitch(listOf("KOMs / CRs", "Top 10"), if (top) 1 else 0) { top = it == 1 }
                             ProfileSwitch(SegmentSport.entries.map { it.label }, sport.ordinal, icons = true) {
                                 sport = SegmentSport.entries[it]
                             }
-                            Text(sport.label, fontSize = 13.sp, modifier = Modifier.align(Alignment.CenterHorizontally))
+                            Text(sport.label, fontSize = 13.sp, lineHeight = 16.sp,
+                                modifier = Modifier.align(Alignment.CenterHorizontally))
                         }
                         key(top, sport) {
                             val selectedTop = top
                             val selectedSport = sport
                             val tabScope = rememberCoroutineScope()
                             val segments = remember {
-                                ProfilePages<SegmentResult>(tabScope, expired, { it.effortPath ?: it }) {
+                                ProfilePages<SegmentResult>(tabScope, expired, { it.effortId ?: it }) {
                                     Workouts.segments(person, selectedTop, selectedSport, it)
                                 }
                             }
-                            ProfileList(segments) { SegmentRow(it) }
+                            fun open(item: SegmentResult, compare: Boolean) {
+                                val effort = item.effort(person.copy(name = profile.info.name ?: person.name,
+                                    avatar = profile.info.avatar ?: person.avatar))
+                                if (item.segmentId == null || effort == null) {
+                                    tabScope.launch { state.snackbar.showSnackbar("Нет данных для открытия прохождения") }
+                                    return
+                                }
+                                state.layers += Layer.ProfileSegment(item.segmentId, item.sport, effort,
+                                    profile.mine || person.id == state.store.ownerId, compare)
+                            }
+                            ProfileList(segments) { item ->
+                                Box(Modifier.padding(horizontal = 16.dp)) {
+                                    ResultLine(item.resultRow(), open = { open(item, false) },
+                                        compare = if (selectedTop) ({ open(item, true) }) else null)
+                                }
+                            }
                         }
                     }
                     AthleteTab.PHOTOS -> PhotoGrid(profile, state::openLinkedWorkout) {
@@ -240,19 +258,6 @@ internal fun AthleteScreen(layer: Layer.Athlete, state: TimelineState, expired: 
             }
         }
     }
-}
-
-@Composable
-private fun SegmentRow(item: SegmentResult) {
-    Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(item.rank?.let { "#$it" } ?: "—", Modifier.width(46.dp), fontWeight = FontWeight.Bold, color = Orange)
-        Column {
-            Text(item.name, fontWeight = FontWeight.Bold)
-            Text("${item.sport} · ${item.distance} · ↑ ${item.elevation} · ${item.time}", fontSize = 14.sp)
-            Text(item.date, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
-    HorizontalDivider()
 }
 
 @Composable
@@ -311,11 +316,7 @@ private fun PhotoGrid(profile: AthleteOverview, detail: (Workout) -> Unit, open:
     LazyVerticalGrid(GridCells.Fixed(3), horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp)) {
         itemsIndexed(photos, key = { _, photo -> photo.url }) { i, photo ->
-            val image = remotePhoto(photo.url, 512)
-            Box(Modifier.aspectRatio(1f).background(MaterialTheme.colorScheme.outlineVariant)
-                .clickable(onClickLabel = "Открыть фото") { open(i) }, contentAlignment = Alignment.Center) {
-                if (image != null) Image(image, "Фото ${i + 1}", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                if (photo.video) VideoBadge()
+            MediaTile(photo, remotePhoto(photo.url, 512), i, Modifier.aspectRatio(1f), open) {
                 profile.photoWorkouts[photo.url]?.let { workout ->
                     PhotoWorkoutButton(workout, Modifier.align(Alignment.TopEnd), detail)
                 }

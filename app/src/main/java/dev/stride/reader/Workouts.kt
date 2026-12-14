@@ -266,9 +266,12 @@ internal object Workouts {
     suspend fun leaderboardBody(page: Details, segment: Segment, filter: BoardFilter, index: Int) =
         leaderboardBody(segment.id, filter, index, page.streams, null)
 
-    suspend fun mapBoard(item: ExploreLine, filter: BoardFilter, index: Int, actions: FeedActions?): SegmentPage {
-        val body = leaderboardBody(item.id, filter, index, null, actions)
-        return withContext(Dispatchers.Default) { SegmentPage.parse(body, item.meters, filter, index) }
+    suspend fun mapBoard(item: ExploreLine, filter: BoardFilter, index: Int, actions: FeedActions?) =
+        segmentBoard(item.id, item.meters, filter, index, actions)
+
+    suspend fun segmentBoard(id: String, meters: Double?, filter: BoardFilter, index: Int, actions: FeedActions?): SegmentPage {
+        val body = leaderboardBody(id, filter, index, null, actions)
+        return withContext(Dispatchers.Default) { SegmentPage.parse(body, meters, filter, index) }
     }
 
     private suspend fun leaderboardBody(id: String, filter: BoardFilter, index: Int,

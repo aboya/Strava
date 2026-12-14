@@ -149,8 +149,8 @@ internal fun SegmentScreens(segment: Segment, page: Details, profile: Profile?, 
             else -> comparison == null || row !in comparison.attempts
         }
         // Own attempts are named by their workout. Another workout page arrives with its trace.
-        val loaded = analysis.workouts[row.id]
-        val title = if (row.id == selected.id) activity.title else loaded?.title
+        val loaded = if (row.id == selected.id) activity else analysis.workouts[row.id]
+        val title = loaded?.title
         val label = when {
             !mine && comparison != null && person != null -> person.name
             (mine || row.id == selected.id) && !title.isNullOrBlank() -> title

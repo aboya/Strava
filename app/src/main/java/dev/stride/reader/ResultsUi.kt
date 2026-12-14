@@ -52,8 +52,9 @@ internal fun ResultBadge(row: ResultRow, personalRecord: Boolean = false) {
 }
 
 @Composable
-private fun ResultLine(row: ResultRow, preview: Boolean = false, segment: (Segment) -> Unit = {}) {
-    val action = row.segment?.let { Modifier.clickable(onClickLabel = "Открыть сегмент") { segment(it) } } ?: Modifier
+internal fun ResultLine(row: ResultRow, preview: Boolean = false, open: (() -> Unit)? = null,
+                        compare: (() -> Unit)? = null) {
+    val action = if (open == null) Modifier else Modifier.clickable(onClickLabel = "Открыть сегмент", onClick = open)
     Row(Modifier.fillMaxWidth().then(action).padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         ResultBadge(row)
         Column(Modifier.weight(1f).padding(start = 12.dp, end = 6.dp)) {
@@ -62,6 +63,9 @@ private fun ResultLine(row: ResultRow, preview: Boolean = false, segment: (Segme
             if (!preview && row.note.isNotBlank()) Text(row.note, fontSize = 14.sp, lineHeight = 19.sp)
         }
         if (row.starred) Icon(Icons.Default.Star, "Избранный сегмент", Modifier.size(20.dp), tint = Color.LightGray)
+        if (compare != null) OutlinedButton(onClick = compare, contentPadding = PaddingValues(horizontal = 10.dp)) {
+            Text("Сравнить", fontSize = 13.sp)
+        }
     }
 }
 
@@ -89,7 +93,9 @@ internal fun ResultsSummary(results: WorkoutResults, retry: () -> Unit, segment:
                 }
             }
             ResultStatus(results, retry)
-            results.highlights.forEach { ResultLine(it, preview = true, segment = segment) }
+            results.highlights.forEach { row ->
+                ResultLine(row, preview = true, open = row.segment?.let { { segment(it) } })
+            }
             Text("View All Results", Modifier.align(Alignment.End).padding(top = 20.dp, bottom = 10.dp),
                 color = Orange, fontSize = 14.sp, fontWeight = FontWeight.Bold)
         }
@@ -132,7 +138,11 @@ internal fun ResultsScreen(results: WorkoutResults, retry: () -> Unit, segment: 
                         if (results.segments.isEmpty()) Text("Нет доступных сегментов")
                     }
                 }
-                items(results.segments) { Box(Modifier.padding(horizontal = 16.dp)) { ResultLine(it, segment = segment) } }
+                items(results.segments) { row ->
+                    Box(Modifier.padding(horizontal = 16.dp)) {
+                        ResultLine(row, open = row.segment?.let { { segment(it) } })
+                    }
+                }
             }
         }
     }

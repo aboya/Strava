@@ -27,7 +27,7 @@ internal fun Section(content: @Composable ColumnScope.() -> Unit) {
 @Composable
 internal fun Summary(item: Workout, profile: Profile?, busy: Boolean, like: () -> Unit, likers: () -> Unit,
                      comments: () -> Unit, author: Person?, athlete: (Person) -> Unit,
-                     companions: List<CompanionAthlete>, showGroup: () -> Unit) {
+                     companions: List<CompanionAthlete>, openPhoto: (Int) -> Unit, showGroup: () -> Unit) {
     val context = LocalContext.current
     val url = item.id?.let { "$ORIGIN/activities/$it" }
     fun open(link: String) {
@@ -52,6 +52,7 @@ internal fun Summary(item: Workout, profile: Profile?, busy: Boolean, like: () -
         }
         Text(item.title, Modifier.padding(top = 24.dp, bottom = 16.dp), fontSize = 22.sp,
             letterSpacing = (-.3).sp, lineHeight = 27.sp, fontWeight = FontWeight.Bold)
+        if (item.photos.isNotEmpty()) WorkoutGallery(item.photos, openPhoto)
         if (item.description.isNotBlank()) Text(item.description, Modifier.padding(bottom = 16.dp))
         item.challenge?.let { challenge ->
             Row(Modifier.fillMaxWidth().background(Color(0xFF222220), ButtonShape).padding(10.dp),

@@ -131,14 +131,14 @@ internal fun OverviewTab(profile: AthleteOverview, layer: Layer.Athlete, state: 
                     IntervalBars(graph, request?.date ?: choice.date) { date ->
                         if (date != choice.date) request = profile.select(choice, date)
                     }
-                    ProfileSwitch(GraphMetric.entries.map { it.label }, choice.metric.ordinal) {
-                        val metric = GraphMetric.entries[it]
-                        if (metric != choice.metric) request = choice.copy(metric = metric)
-                    }
-                    ProfileSwitch(Span.entries.map { it.label }, choice.span.ordinal) {
-                        val span = Span.entries[it]
-                        if (span != choice.span) {
-                            request = profile.switchSpan(choice, span)
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        ProfileSwitch(GraphMetric.entries.map { it.label }, choice.metric.ordinal) {
+                            val metric = GraphMetric.entries[it]
+                            if (metric != choice.metric) request = choice.copy(metric = metric)
+                        }
+                        ProfileSwitch(Span.entries.map { it.label }, choice.span.ordinal) {
+                            val span = Span.entries[it]
+                            if (span != choice.span) request = profile.switchSpan(choice, span)
                         }
                     }
                     if (request != null) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
