@@ -19,6 +19,25 @@ internal class Route(val segments: List<List<MapPoint>>) {
         return Camera((west + east) / 2, (north + south) / 2, log2(scale / 256).coerceIn(1.0, 17.0))
     }
 
+    private val steps by lazy { segments.map { line -> line.zipWithNext { a, b -> hypot(b.x - a.x, b.y - a.y) } } }
+
+    // A point at this share of the drawn length. Mercator scale is uniform across one segment.
+    fun at(fraction: Double): MapPoint {
+        var left = steps.sumOf { it.sum() } * fraction.coerceIn(0.0, 1.0)
+        segments.forEachIndexed { i, line ->
+            steps[i].forEachIndexed { j, step ->
+                if (left <= step && step > 0) {
+                    val a = line[j]
+                    val b = line[j + 1]
+                    val f = left / step
+                    return MapPoint(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f)
+                }
+                left -= step
+            }
+        }
+        return segments.last().last()
+    }
+
     // Keep original stream indices across privacy gaps. Never join separate visible pieces.
     fun section(range: IntRange): Route? {
         val lines = segments.mapNotNull { line ->
@@ -66,14 +85,32 @@ internal class Route(val segments: List<List<MapPoint>>) {
     }
 }
 
-internal data class Camera(val x: Double, val y: Double, val zoom: Double) {
+// The map is drawn turned clockwise by bearing degrees around the center of the viewport.
+internal data class Camera(val x: Double, val y: Double, val zoom: Double, val bearing: Double = 0.0) {
     val scale get() = 256 * 2.0.pow(zoom)
 
-    // Focus and pan are in dp relative to the center of the viewport.
-    fun move(focusX: Double, focusY: Double, panX: Double, panY: Double, factor: Double): Camera {
+    // A screen vector expressed along the map axes.
+    fun unturn(dx: Double, dy: Double): Pair<Double, Double> {
+        val a = Math.toRadians(bearing)
+        return Pair(dx * cos(a) + dy * sin(a), -dx * sin(a) + dy * cos(a))
+    }
+
+    // Focus and pan are in dp relative to the center of the viewport, along the screen axes.
+    fun move(focusX: Double, focusY: Double, panX: Double, panY: Double, factor: Double, turn: Double = 0.0): Camera {
+        val (fx, fy) = unturn(focusX, focusY)
+        val (px, py) = unturn(panX, panY)
         val target = copy(zoom = (zoom + log2(factor)).coerceIn(1.0, 19.0))
-        return target.copy(x = x + focusX / scale - (focusX + panX) / target.scale,
-            y = (y + focusY / scale - (focusY + panY) / target.scale).coerceIn(0.0, 1.0))
+        val moved = target.copy(x = x + fx / scale - (fx + px) / target.scale,
+            y = (y + fy / scale - (fy + py) / target.scale).coerceIn(0.0, 1.0))
+        return if (turn == 0.0) moved else moved.turn(focusX + panX, focusY + panY, turn)
+    }
+
+    // Turn around a screen point, which keeps the same place of the map under it.
+    fun turn(focusX: Double, focusY: Double, degrees: Double): Camera {
+        val (ax, ay) = unturn(focusX, focusY)
+        val next = copy(bearing = (bearing + degrees).mod(360.0))
+        val (bx, by) = next.unturn(focusX, focusY)
+        return next.copy(x = x + (ax - bx) / scale, y = (y + (ay - by) / scale).coerceIn(0.0, 1.0))
     }
 
     fun tiles(width: Int, height: Int, density: Float): List<TileBox> = buildList {

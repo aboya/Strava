@@ -22,6 +22,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
 import kotlin.math.*
 
 @Composable
@@ -124,7 +125,7 @@ internal fun Leaderboards(page: Details, segment: Segment, filter: BoardFilter, 
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 20.dp)) {
                 val rows = board.rows
                 if (rows.isNotEmpty()) {
-                    item { Winner(rows.first(), filter, open, athlete) }
+                    item { Winner(rows.first(), filter, demo, open, athlete) }
                     item {
                         Row(Modifier.fillMaxWidth().background(Color.Black).padding(horizontal = 14.dp, vertical = 12.dp)) {
                             Text("RANK", Modifier.width(54.dp), fontSize = 11.sp)
@@ -140,7 +141,7 @@ internal fun Leaderboards(page: Details, segment: Segment, filter: BoardFilter, 
                         Box(Modifier.width(44.dp), contentAlignment = Alignment.Center) {
                             if (rank == 1) Crown() else Text(rank.toString(), fontSize = 15.sp)
                         }
-                        BoardAvatar(row.person, 36, athlete)
+                        BoardAvatar(row.person, 36, demo, athlete)
                         Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
                             Text(row.person?.name ?: "Спортсмен", maxLines = 2, overflow = TextOverflow.Ellipsis,
                                 fontSize = 15.sp, lineHeight = 19.sp)
@@ -167,9 +168,20 @@ internal fun Leaderboards(page: Details, segment: Segment, filter: BoardFilter, 
 }
 
 @Composable
-private fun BoardAvatar(person: Person?, size: Int, athlete: (Person) -> Unit) {
+private fun BoardAvatar(person: Person?, size: Int, demo: Boolean, athlete: (Person) -> Unit) {
     val shape = Modifier.size(size.dp).clip(CircleShape)
-    Avatar(person?.name ?: "?", person?.avatar, if (person == null) shape else
+    // Most leaderboard rows come without a picture. Look it up only for rows on screen.
+    if (person != null && person.avatar == null && !demo) LaunchedEffect(person.id) {
+        try {
+            Workouts.athleteAvatar(person)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Keep the initials. An expired session is reported by the board itself.
+        }
+    }
+    val url = person?.avatar ?: person?.let { Workouts.avatars[it.id]?.ifEmpty { null } }
+    Avatar(person?.name ?: "?", url, if (person == null) shape else
         shape.clickable(onClickLabel = "Открыть профиль") { athlete(person) })
 }
 
@@ -179,7 +191,8 @@ private fun Crown() {
 }
 
 @Composable
-private fun Winner(row: SegmentEffort, filter: BoardFilter, open: (SegmentEffort) -> Unit, athlete: (Person) -> Unit) {
+private fun Winner(row: SegmentEffort, filter: BoardFilter, demo: Boolean, open: (SegmentEffort) -> Unit,
+                   athlete: (Person) -> Unit) {
     Column(Modifier.fillMaxWidth().clickable { open(row) }.padding(vertical = 22.dp),
         horizontalAlignment = Alignment.CenterHorizontally) {
         Box(contentAlignment = Alignment.TopCenter) {
@@ -194,7 +207,7 @@ private fun Winner(row: SegmentEffort, filter: BoardFilter, open: (SegmentEffort
                 }
             }
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                BoardAvatar(row.person, 50, athlete)
+                BoardAvatar(row.person, 50, demo, athlete)
                 Text(row.time, Modifier.padding(top = 6.dp), fontSize = 32.sp, lineHeight = 38.sp)
             }
         }

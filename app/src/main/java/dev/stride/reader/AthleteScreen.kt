@@ -148,7 +148,6 @@ internal fun AthleteScreen(layer: Layer.Athlete, state: TimelineState, expired: 
                 Text(info?.name ?: person.name, fontSize = 19.sp, fontWeight = FontWeight.Bold,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                 val subtitle = listOfNotNull(
-                    if (overview?.mine == true) "Мой профиль" else null,
                     (info?.location ?: person.location).ifBlank { null },
                     if (person.private) "Закрытый профиль" else if (person.following == true) "Вы подписаны" else null
                 )

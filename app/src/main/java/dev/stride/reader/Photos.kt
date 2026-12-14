@@ -57,14 +57,16 @@ internal fun remotePhoto(url: String, edge: Int): ImageBitmap? {
 
 // The map comes first, photos follow in a horizontally scrolled strip of equal height.
 @Composable
-internal fun FeedMedia(item: Workout, demo: Boolean, open: (Int) -> Unit) {
-    if (item.photos.isEmpty()) return WorkoutMap(item, demo)
+internal fun FeedMedia(item: Workout, demo: Boolean, open: (Int) -> Unit, expand: (() -> Unit)? = null) {
+    // With expand, a tap on the map opens it full screen instead of the activity details.
+    val tap = if (expand == null) Modifier else Modifier.clickable(onClickLabel = "Открыть карту", onClick = expand)
+    if (item.photos.isEmpty()) return WorkoutMap(item, demo, tap)
     val map = if (demo) item.mine else item.mapUrl != null || item.darkMapUrl != null
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val height = maxWidth * (210f / 400f)
         LazyRow(Modifier.fillMaxWidth().height(height), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             if (map) item(key = "map") {
-                Box(Modifier.width(maxWidth * .86f).fillMaxHeight()) {
+                Box(Modifier.width(maxWidth * .86f).fillMaxHeight().then(tap)) {
                     WorkoutMap(item, demo, Modifier.fillMaxSize())
                 }
             }

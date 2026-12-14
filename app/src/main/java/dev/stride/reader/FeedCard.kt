@@ -18,9 +18,10 @@ import androidx.compose.ui.unit.sp
 @Composable
 internal fun WorkoutCard(workout: Workout, demo: Boolean, busy: Boolean, like: () -> Unit,
                         likers: () -> Unit, comments: () -> Unit, photos: (Int) -> Unit, author: Person?,
-                        athlete: (Person) -> Unit, details: () -> Unit) {
+                        athlete: (Person) -> Unit, map: (() -> Unit)? = null, details: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val open = if (!demo && workout.id == null) Modifier else Modifier.clickable(
+    val openable = demo || workout.id != null
+    val open = if (!openable) Modifier else Modifier.clickable(
         onClickLabel = "Открыть тренировку", onClick = details
     )
     Column(Modifier.fillMaxWidth().background(colors.surface).then(open)) {
@@ -41,7 +42,7 @@ internal fun WorkoutCard(workout: Workout, demo: Boolean, busy: Boolean, like: (
         Text(workout.title, fontSize = 21.sp, lineHeight = 26.sp, fontWeight = FontWeight.Bold,
             letterSpacing = (-0.35).sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
         if (workout.metrics.isNotEmpty()) WorkoutStats(workout.metrics)
-        FeedMedia(workout, demo, photos)
+        FeedMedia(workout, demo, photos, map.takeIf { openable })
         if (demo || workout.id != null || workout.kudos > 0 || workout.comments > 0) {
             HorizontalDivider(color = colors.outlineVariant)
             Box(Modifier.padding(horizontal = 6.dp)) {
