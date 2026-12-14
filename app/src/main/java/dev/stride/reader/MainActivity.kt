@@ -16,7 +16,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -62,7 +63,7 @@ class MainActivity : ComponentActivity() {
         debug = Debug.register(this) { session.screen }
         setContent {
             MaterialTheme(colorScheme = if (isSystemInDarkTheme()) DarkColors else LightColors) {
-                Surface(Modifier.fillMaxSize()) { Stride(session) }
+                Surface(Modifier.fillMaxSize()) { Stride(session, window) }
             }
         }
     }
@@ -86,11 +87,23 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun Stride(session: Session) {
+private fun Stride(session: Session, window: android.view.Window) {
+    var settings by remember(session.screen) { mutableStateOf(false) }
+    Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
+        // Keep the feed, its scroll position and any open browser alive under settings.
+        Box(if (settings) Modifier.clearAndSetSemantics {} else Modifier) {
+            StrideContent(session) { settings = true }
+        }
+        if (settings) AccountSettings(session, window) { settings = false }
+    }
+}
+
+@Composable
+private fun StrideContent(session: Session, settings: () -> Unit) {
     val page = session.screen
     val inBrowser = page == Screen.LOGIN || page == Screen.WEB
     BackHandler(enabled = page !in listOf(Screen.FEED, Screen.HOME, Screen.SIGN_OUT, Screen.AUTH)) { session.back() }
-    Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
+    Column(Modifier.fillMaxSize()) {
         if (inBrowser) {
             Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
                 BackButton(session::back)
@@ -99,7 +112,7 @@ private fun Stride(session: Session) {
                         fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text("strava.com", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
                 }
-                if (page == Screen.LOGIN) SettingsButton(session)
+                if (page == Screen.LOGIN) SettingsButton(settings)
             }
             if (page == Screen.LOGIN && session.hasPassword) {
                 TextButton(onClick = session::useSavedPassword, modifier = Modifier.fillMaxWidth()) {
@@ -120,8 +133,8 @@ private fun Stride(session: Session) {
                 )
             }
             when (page) {
-                Screen.HOME, Screen.ERROR -> Welcome(session)
-                Screen.FEED, Screen.SAMPLE -> Timeline(session)
+                Screen.HOME, Screen.ERROR -> Welcome(session, settings)
+                Screen.FEED, Screen.SAMPLE -> Timeline(session, settings)
                 Screen.SIGN_OUT, Screen.CHECK, Screen.AUTH -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     CircularProgressIndicator(color = Orange, strokeWidth = 3.dp)
                     Spacer(Modifier.height(18.dp))
@@ -143,14 +156,14 @@ internal fun BackButton(back: () -> Unit) {
 }
 
 @Composable
-private fun Welcome(session: Session) {
+private fun Welcome(session: Session, settings: () -> Unit) {
     val failed = session.screen == Screen.ERROR
     Column(Modifier.widthIn(max = 680.dp).fillMaxSize()) {
         Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 18.dp, end = 6.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Text("STRIDE", fontSize = 24.sp, fontWeight = FontWeight.Black, fontStyle = FontStyle.Italic,
                 color = Orange, letterSpacing = (-1).sp, modifier = Modifier.weight(1f))
-            SettingsButton(session)
+            SettingsButton(settings)
         }
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val heroHeight = minOf(maxWidth * 1.12f, maxHeight - 282.dp)

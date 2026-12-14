@@ -32,10 +32,19 @@ internal fun segmentDate(value: String): LocalDateTime? {
     return null
 }
 
+internal fun JsonObject.effortPulse() =
+    (number("avg_hr_raw") ?: number("avg_heart_rate") ?: number("avg_hr") ?: number("average_heartrate"))
+        ?.takeIf { it > 0 }?.roundToInt()
+
+internal fun JsonObject.effortWatts() =
+    (number("avg_watts_raw") ?: number("avg_watts") ?: number("average_watts"))
+        ?.takeIf { it >= 0 && value("has_watts") != "false" }?.roundToInt()
+
 internal data class SegmentEffort(
     val id: String, val seconds: Double, val activityId: String? = null,
     val date: String = "", val pace: String = "", val pulse: Int? = null, val watts: Int? = null,
-    val person: Person? = null, val rank: Int? = null, val range: IntRange? = null
+    val person: Person? = null, val rank: Int? = null, val range: IntRange? = null,
+    val startInstant: java.time.Instant? = null
 ) {
     val start = segmentDate(date)
     val day get() = start?.format(shortDate) ?: date
@@ -72,10 +81,7 @@ internal data class SegmentEffort(
             val rawDate = e.value("start_date_local_raw").takeIf { segmentDate(it) != null }
             return SegmentEffort(id, seconds, e.id("activity_id_str") ?: e.id("activity_id"),
                 rawDate ?: e.plain("start_date_local").ifBlank { e.plain("start_date") }.ifBlank { fallbackDate }, pace,
-                (e.number("avg_hr_raw") ?: e.number("avg_heart_rate") ?: e.number("avg_hr") ?: e.number("average_heartrate"))
-                    ?.takeIf { it > 0 }?.roundToInt(),
-                (e.number("avg_watts_raw") ?: e.number("avg_watts") ?: e.number("average_watts"))
-                    ?.takeIf { it >= 0 && e.value("has_watts") != "false" }?.roundToInt(),
+                e.effortPulse(), e.effortWatts(),
                 person, (e.value("rank").toIntOrNull() ?: row.value("rank").toIntOrNull())?.takeIf { it > 0 }, range)
         }
     }
@@ -96,39 +102,55 @@ internal data class Segment(val id: String, val name: String, val distance: Stri
             }
             val result = SegmentEffort.parse(e, meters, award?.value("start_date_local")
                 ?.takeIf { it.isNotBlank() } ?: activityDate) ?: return null
+            val instant = award?.value("start_date")?.let { runCatching { java.time.Instant.parse(it) }.getOrNull() }
             return Segment(id, name, distance, meters, e.plain("elev_gain"), e.plain("avg_grade"),
-                e.value("static_map_url").ifBlank { null }, result)
+                e.value("static_map_url").ifBlank { null }, result.copy(startInstant = instant))
         }
     }
 }
+
+private fun JsonObject.personalAttempt(meters: Double?): SegmentEffort? {
+    val id = id("id") ?: id("segmentEffortId") ?: return null
+    val seconds = obj("timing")?.number("elapsedTime")?.takeIf { it > 0 } ?: return null
+    return SegmentEffort(id, seconds, obj("activity")?.id("id"),
+        obj("temporality")?.value("startDateLocal").orEmpty(),
+        meters?.takeIf { it > 0 }?.let { duration(seconds * 1000 / it) + " /km" }.orEmpty())
+}
+
+internal fun JsonObject.personalRecord(meters: Double?): SegmentEffort? {
+    obj("athletePrEffort")?.personalAttempt(meters)?.let { return it }
+    val count = value("athleteEffortCount").toIntOrNull()?.takeIf { it > 0 } ?: return null
+    val recent = recentAttempts(meters)
+    return recent.takeIf { it.size == count }?.minByOrNull { it.seconds }
+}
+
+private fun JsonObject.recentAttempts(meters: Double?) = get("recentEfforts")?.takeIf { it.isJsonArray }
+    ?.asJsonArray?.mapNotNull { if (it.isJsonObject) it.asJsonObject.personalAttempt(meters) else null }.orEmpty()
 
 internal data class SegmentOverview(
     val segment: Segment, val route: Route?, val record: SegmentEffort?, val recent: List<SegmentEffort>,
     val count: Int?, val stars: Int?, val viewer: String?, val subscriber: Boolean?
 ) {
     companion object {
-        fun parse(html: String, segment: Segment): SegmentOverview {
+        fun pageProps(html: String, id: String): JsonObject {
             val text = requireNotNull(Jsoup.parse(html).selectFirst("script#__NEXT_DATA__")).data()
             val props = requireNotNull(JsonParser.parseString(text).asJsonObject.obj("props")?.obj("pageProps"))
-            require(props.value("segmentId") == segment.id)
+            require(props.value("segmentId") == id)
+            return props
+        }
+
+        fun parse(html: String, segment: Segment): SegmentOverview {
+            val props = pageProps(html, segment.id)
             val metrics = props.obj("measurements")
             val meters = metrics?.number("distance")?.takeIf { it > 0 } ?: segment.meters
             val details = segment.copy(meters = meters,
                 distance = meters?.let { String.format(Locale.ROOT, "%.2f km", it / 1000) } ?: segment.distance,
                 gain = metrics?.number("elevGain")?.let { "${it.roundToInt()} m" } ?: segment.gain,
                 grade = metrics?.number("avgGrade")?.let { String.format(Locale.ROOT, "%.1f%%", it) } ?: segment.grade)
-            fun attempt(e: JsonObject): SegmentEffort? {
-                val id = e.id("id") ?: return null
-                val seconds = e.obj("timing")?.number("elapsedTime")?.takeIf { it > 0 } ?: return null
-                val activity = e.obj("activity")?.id("id") ?: return null
-                return SegmentEffort(id, seconds, activity, e.obj("temporality")?.value("startDateLocal").orEmpty(),
-                    meters?.let { duration(seconds * 1000 / it) + " /km" }.orEmpty())
-            }
-            val recent = props["recentEfforts"]?.takeIf { it.isJsonArray }?.asJsonArray
-                ?.mapNotNull { if (it.isJsonObject) attempt(it.asJsonObject) else null }.orEmpty()
+            val recent = props.recentAttempts(meters)
             val locations = props.obj("streams")?.get("location")?.takeIf { it.isJsonArray }?.asJsonArray
             return SegmentOverview(details, locations?.let { Route.fromCoordinates(it) },
-                props.obj("athletePrEffort")?.let(::attempt), recent, props.value("athleteEffortCount").toIntOrNull(),
+                props.personalRecord(meters), recent, props.value("athleteEffortCount").toIntOrNull(),
                 props.value("starCount").toIntOrNull(), props.obj("viewingAthlete")?.id("id"),
                 props.value("isSubscriber").toBooleanStrictOrNull())
         }
@@ -146,10 +168,11 @@ internal enum class BoardFilter(val label: String, val gender: String) {
     }
 }
 
-internal data class SegmentPage(val rows: List<SegmentEffort>, val more: Boolean, val total: Int? = null) {
+internal data class SegmentPage(val rows: List<SegmentEffort>, val more: Boolean, val total: Int? = null,
+                                val personalRank: Int? = null, val record: SegmentEffort? = null) {
     companion object {
         private fun modern(e: JsonObject, meters: Double?): SegmentEffort? {
-            val id = e.id("effortId") ?: return null
+            val id = e.id("effortIdStr") ?: e.id("effortId") ?: return null
             val seconds = e.number("elapsedTime")?.takeIf { it > 0 } ?: return null
             val athlete = (e.id("athleteIdStr") ?: e.id("athleteId"))?.let {
                 Person(it, e.plain("displayName").ifBlank { "Спортсмен" }, e.value("avatar").ifBlank { null })
@@ -171,7 +194,9 @@ internal data class SegmentPage(val rows: List<SegmentEffort>, val more: Boolean
                 val rows = data.mapNotNull { if (it.isJsonObject) modern(it.asJsonObject, meters) else null }
                 require(data.size() == 0 || rows.isNotEmpty())
                 val total = root.value("totalCount").toIntOrNull()
-                return SegmentPage(rows, rows.isNotEmpty() && (total == null || page * data.size() < total), total)
+                val rank = root.value("athletePrRank").toIntOrNull()?.takeIf { it > 0 }
+                return SegmentPage(rows, rows.isNotEmpty() && (total == null || page * data.size() < total), total,
+                    rank, root.personalRecord(meters))
             }
             // A restricted response may return the overall board even for a personal filter.
             val expected = if (filter == BoardFilter.MINE) "my_results" else "overall"

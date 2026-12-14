@@ -14,6 +14,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.coroutineContext
 
+internal class FeedView {
+    var query by mutableStateOf("")
+    var searching by mutableStateOf(false)
+    val list = LazyListState()
+}
+
 internal class FeedTab(val type: FeedType) {
     var feed by mutableStateOf<Feed?>(null)
     var refreshing by mutableStateOf(false)
@@ -23,9 +29,7 @@ internal class FeedTab(val type: FeedType) {
     // Which request failed. A failed continuation waits for a tap instead of retrying in a loop.
     var failed by mutableStateOf<Request?>(null)
         internal set
-    var query by mutableStateOf("")
-    var searching by mutableStateOf(false)
-    val list = LazyListState()
+    val view = FeedView()
 
     // Wall clock of the newest server page under the loaded entries, also kept in the cache.
     internal var savedAt = 0L
@@ -53,6 +57,11 @@ internal class FeedStore(
     var calendarOpen by mutableStateOf(false)
     // Form metadata comes with the HTML first page of either tab.
     val actions get() = tabs.firstNotNullOfOrNull { it.feed?.actions }
+    val ownerId get() = tabs.firstNotNullOfOrNull { it.feed?.athlete }
+
+    fun statsFor(id: String): AthleteStats? = tabs
+        .filter { it.feed?.athlete == id && it.feed?.athleteStats != null }
+        .maxByOrNull { it.savedAt }?.feed?.athleteStats
 
     operator fun get(type: FeedType) = tabs.first { it.type == type }
 
@@ -62,7 +71,7 @@ internal class FeedStore(
         if (tab.feed == null && cache != null) {
             val snapshot = withContext(Dispatchers.IO) { cache.read(type) }
             if (snapshot != null && tab.feed == null) {
-                tab.feed = Feed(snapshot.workouts, snapshot.next, athlete = snapshot.athlete)
+                tab.feed = Feed(snapshot.workouts, snapshot.next, athlete = snapshot.athlete, athleteStats = snapshot.athleteStats)
                 tab.savedAt = snapshot.savedAt
             }
         }
@@ -161,8 +170,8 @@ internal class FeedStore(
             tab.failed = null
             tab.checkedAt = 0
             tab.savedAt = 0
-            tab.query = ""
-            tab.searching = false
+            tab.view.query = ""
+            tab.view.searching = false
         }
         selected = 0
         calendar.clear()

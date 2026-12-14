@@ -250,11 +250,11 @@ internal object Workouts {
         return withContext(Dispatchers.Default) { ResultParser.best(body) }
     }
 
-    suspend fun laps(details: Details): Profile? {
+    suspend fun laps(details: Details, streams: SegmentStreams?): Profile? {
         require(details.showLaps)
         val id = requireNotNull(details.workout.id)
         val body = activityData("${activity(id)}/lap_efforts", id, details.streams)
-        return withContext(Dispatchers.Default) { parseLaps(body) }
+        return withContext(Dispatchers.Default) { parseLaps(body, streams) }
     }
 
     suspend fun leaderboard(page: Details, segment: Segment, filter: BoardFilter, index: Int): SegmentPage {
@@ -262,25 +262,54 @@ internal object Workouts {
         return withContext(Dispatchers.Default) { SegmentPage.parse(body, segment.meters, filter, index) }
     }
 
-    suspend fun leaderboardBody(page: Details, segment: Segment, filter: BoardFilter, index: Int): String {
-        val url = filter.url(segment.id, index)
+    suspend fun leaderboardBody(page: Details, segment: Segment, filter: BoardFilter, index: Int) =
+        leaderboardBody(segment.id, filter, index, page.streams, null)
+
+    suspend fun mapBoard(item: ExploreLine, filter: BoardFilter, index: Int, actions: FeedActions?): SegmentPage {
+        val body = leaderboardBody(item.id, filter, index, null, actions)
+        return withContext(Dispatchers.Default) { SegmentPage.parse(body, item.meters, filter, index) }
+    }
+
+    private suspend fun leaderboardBody(id: String, filter: BoardFilter, index: Int,
+                                        streams: StreamHeaders?, actions: FeedActions?): String {
+        val url = filter.url(id, index)
         return request(url) {
+            actions?.read(this)
             header("User-Agent", RecaptchaMinter.DESKTOP_UA)
             header("Accept-Language", "en-US")
             header("Accept", "application/json")
             header("X-Requested-With", "XMLHttpRequest")
-            header("Referer", "$ORIGIN/segments/${segment.id}")
-            page.streams?.applyTo(this)
+            header("Referer", "$ORIGIN/segments/$id")
+            streams?.applyTo(this)
         }
     }
 
-    suspend fun segmentOverview(segment: Segment): SegmentOverview {
-        val html = request("$ORIGIN/segments/${segment.id}") {
+    private suspend fun segmentHtml(id: String): String {
+        require(id.matches(Regex("[1-9][0-9]{0,19}")))
+        return request("$ORIGIN/segments/$id") {
             header("User-Agent", RecaptchaMinter.DESKTOP_UA)
             header("Accept-Language", "en-US")
             header("Accept", "text/html")
         }
+    }
+
+    suspend fun segmentOverview(segment: Segment): SegmentOverview {
+        val html = segmentHtml(segment.id)
         return withContext(Dispatchers.Default) { SegmentOverview.parse(html, segment) }
+    }
+
+    suspend fun mapSegment(id: String): MapSegment {
+        val html = segmentHtml(id)
+        return withContext(Dispatchers.Default) { MapSegment.parse(html, id) }
+    }
+
+    suspend fun leaderGpx(item: ExploreLine, leader: SegmentEffort): GpxTrack {
+        val id = segmentActivity(leader)
+        val page = details(leader.workout(id, FeedParser.sports[item.sport] ?: "Тренировка", false))
+        val effort = page.segments.mapNotNull { it.segment }
+            .single { it.id == item.id && it.effort.id == leader.id }.effort
+        val body = streams(page.workout, page.streams, listOf("latlng", "privacy", "time"))
+        return withContext(Dispatchers.Default) { leaderTrack(body, leader, effort) }
     }
 
     suspend fun personalPage(page: Details, segment: Segment, overview: SegmentOverview?, index: Int): SegmentPage {
@@ -347,6 +376,77 @@ internal object Workouts {
                 BitmapFactory.decodeStream(body.byteStream())?.asImageBitmap()
             }
         }
+    }
+
+    private suspend fun galleryRequest(url: String, actions: FeedActions?, post: Boolean = false): String {
+        val form = actions ?: requireNotNull(FeedActions.fromPage(request("$ORIGIN/challenges")))
+        return request(url) {
+            form.read(this)
+            header("Referer", "$ORIGIN/challenges")
+            if (post) {
+                header("Origin", ORIGIN)
+                post(ByteArray(0).toRequestBody())
+            }
+        }
+    }
+
+    suspend fun challenges(sport: ChallengeSport, actions: FeedActions?): List<GalleryChallenge> {
+        val body = galleryRequest(sport.url, actions)
+        return withContext(Dispatchers.Default) { GalleryChallenge.parse(body) }
+    }
+
+    suspend fun toggleChallenge(card: GalleryChallenge, actions: FeedActions?) {
+        check(galleryRequest(card.actionUrl, actions, post = true).isBlank())
+    }
+
+    suspend fun maps(): Pair<Camera, FeedActions?> {
+        val html = request("$ORIGIN/maps") {
+            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
+            header("Accept", "text/html")
+        }
+        return withContext(Dispatchers.Default) { mapHome(html) to FeedActions.fromPage(html) }
+    }
+
+    suspend fun routes(view: Viewport, sport: ExploreSport, actions: FeedActions?): List<ExploreLine> {
+        val body = request("$ORIGIN/api/next/data/maps/suggested-routes-by-source-geo") {
+            actions?.read(this)
+            header("Referer", "$ORIGIN/maps")
+            header("Origin", ORIGIN)
+            post(view.query(sport).toRequestBody("application/json".toMediaType()))
+        }
+        return withContext(Dispatchers.Default) { suggestedRoutes(body) }
+    }
+
+    // Account-specific overlays stay out of the public base map cache.
+    private val overlays = Semaphore(5)
+    private suspend fun <T> overlay(url: String, decode: (okhttp3.ResponseBody) -> T): T = overlays.withPermit {
+        val builder = Request.Builder().url(url).header("Referer", "$ORIGIN/maps").header("Origin", ORIGIN)
+        CookieManager.getInstance().getCookie(url)?.let { builder.header("Cookie", it) }
+        withContext(Dispatchers.IO) {
+            http.newCall(builder.build()).execute().use { response ->
+                if (!response.isSuccessful) throw HttpFailure(response.code)
+                decode(requireNotNull(response.body))
+            }
+        }
+    }
+
+    suspend fun segmentTile(tile: MapTile, owner: String): List<ExploreLine> {
+        require(owner.matches(Regex("[1-9][0-9]{0,19}")))
+        val url = "https://cdn-1.strava.com/tiles/segments/$owner/${tile.z}/${tile.x}/${tile.y}" +
+            "?intent=popular&elevation_filter=all&surface_types=0&distance_min=0" +
+            "&creator=false&starred=false&top_10=false&overall=false&verified=false"
+        return overlay(url) { body ->
+            require(!body.source().request(4L * 1024 * 1024 + 1))
+            SegmentTiles.read(tile, body.bytes())
+        }
+    }
+
+    suspend fun heatTile(tile: MapTile) = overlay(
+        "https://content-a.strava.com/identified/globalheat/all/grayscale/${tile.z}/${tile.x}/${tile.y}@2x.png?v=20&missing=empty"
+    ) { body ->
+        require(body.contentType()?.type == "image")
+        val options = BitmapFactory.Options().apply { inSampleSize = 2 }
+        requireNotNull(BitmapFactory.decodeStream(body.byteStream(), null, options)).asImageBitmap()
     }
 
     suspend fun editor(item: Workout): EditForm {

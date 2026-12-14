@@ -7,7 +7,8 @@ import kotlin.math.*
 internal data class Point(val meters: Double, val value: Double)
 internal data class Split(
     val meters: Double, val pace: Double, val elevation: Int?, val pulse: Int?, val start: Double = 0.0,
-    val power: Double? = null, val climb: Int? = null, val descent: Int? = null
+    val power: Double? = null, val climb: Int? = null, val descent: Int? = null,
+    val seconds: Double = pace * meters / 1000
 )
 internal data class Effort(val seconds: Double, val value: Double)
 internal data class Curves(val pace: List<Effort>, val heartHigh: List<Effort>, val heartLow: List<Effort>,
@@ -21,7 +22,7 @@ internal data class Profile(
     val streams: SegmentStreams? = null
 ) {
     val averagePace get() = moving * 1000 / distance
-    val fastest get() = splits.filter { byLap || it.meters >= 999.99 }.minOfOrNull { it.pace }
+    val fastest get() = splits.filter { it.meters > 0 && (byLap || it.meters >= 999.99) }.minOfOrNull { it.pace }
         ?: splits.singleOrNull()?.pace
 }
 
@@ -59,10 +60,11 @@ internal fun summaryMetrics(item: Workout, profile: Profile?): List<Metric> {
 
 // A lap provides a mean, placed at its midpoint, and sometimes an average grade.
 // Grade determines height relative to the start, not altitude above sea level.
-internal fun parseLaps(body: String): Profile? {
+internal fun parseLaps(body: String, streams: SegmentStreams? = null): Profile? {
     val laps = JsonParser.parseString(body).asJsonArray
     val splits = mutableListOf<Split>()
     val heart = mutableListOf<Point>()
+    val powers = mutableListOf<Point>()
     val pace = mutableListOf<Point>()
     val heights = mutableListOf(Point(0.0, 0.0))
     var distance = 0.0
@@ -71,21 +73,41 @@ internal fun parseLaps(body: String): Profile? {
     var measured = 0.0
     var beats = 0.0
     var peak = 0.0
+    var powered = 0.0
+    var joules = 0.0
+    var previousEnd: Int? = null
     for (record in laps) {
+        if (!record.isJsonObject) continue
         val lap = record.asJsonObject
         fun number(key: String) = lap[key]?.takeIf { it.isJsonPrimitive }?.asString
             ?.toDoubleOrNull()?.takeIf(Double::isFinite)
-        val meters = number("distance")?.takeIf { it > 0 } ?: return null
-        val seconds = number("moving_time")?.takeIf { it > 0 } ?: return null
-        val hr = number("avg_hr")?.takeIf { it > 0 }
-        val value = seconds * 1000 / meters
+        val first = number("start_index")?.toInt()
+        val last = number("end_index")?.toInt()
+        // Consecutive inclusive lap ranges start one sample after the preceding end.
+        // The interval ending at that first sample belongs to the new lap.
+        val start = if (first != null && previousEnd == first - 1) previousEnd else first
+        previousEnd = last
+        val stats = if (start != null && last != null) streams?.interval(start..last) else null
+        val meters = number("distance")?.takeIf { it >= 0 } ?: continue
+        val active = number("moving_time")?.takeIf { it >= 0 }
+        val seconds = active?.takeIf { it > 0 } ?: number("elapsed_time")?.takeIf { it > 0 }
+            ?: stats?.seconds?.takeIf { it > 0 } ?: continue
+        val hr = number("avg_hr")?.takeIf { it > 0 } ?: stats?.pulse?.toDouble()
+        val watts = number("avg_watts")?.takeIf { it >= 0 } ?: stats?.power
+        val value = if (meters > 0) seconds * 1000 / meters else 0.0
         val delta = number("avg_grade")?.let { meters * it / 100 }
         if (delta != null && heights.last().meters == distance) {
             heights += Point(distance + meters, heights.last().value + delta)
         }
-        splits += Split(meters, value, delta?.roundToInt(), hr?.roundToInt(), distance)
+        splits += Split(meters, value, delta?.roundToInt(), hr?.roundToInt(), distance, watts,
+            stats?.climbMeters, stats?.descentMeters, seconds)
         val midpoint = distance + meters / 2
-        pace += Point(midpoint, value)
+        if (meters > 0) pace += Point(midpoint, value)
+        if (watts != null) {
+            powers += Point(midpoint, watts)
+            powered += seconds
+            joules += watts * seconds
+        }
         if (hr != null) {
             heart += Point(midpoint, hr)
             measured += seconds
@@ -93,13 +115,14 @@ internal fun parseLaps(body: String): Profile? {
         }
         peak = max(peak, number("max_hr") ?: 0.0)
         elapsed += number("elapsed_time") ?: seconds
-        moving += seconds
+        moving += active ?: seconds
         distance += meters
     }
-    if (splits.isEmpty()) return null
+    if (distance <= 0) return null
     val average = if (measured > 0) (beats / measured).roundToInt() else null
     return Profile(distance, moving, elapsed, null, null, average, peak.takeIf { it > 0 }?.roundToInt(),
-        splits, heights.takeIf { it.size > 1 }.orEmpty(), heart, pace, byLap = true)
+        splits, heights.takeIf { it.size > 1 }.orEmpty(), heart, pace, byLap = true, power = powers,
+        averagePower = if (powered > 0) (joules / powered).roundToInt() else null)
 }
 
 // Synthetic streams match the fictional 9.93 km run in sample.json.
@@ -119,7 +142,18 @@ internal fun sampleProfile(): Profile? {
     return parseProfile(data.toString(), keepStreams = true)
 }
 
-private class Bucket {
+internal fun sampleLaps(profile: Profile): List<Split> {
+    val streams = profile.streams ?: return emptyList()
+    return listOf(0, 100, 120, 180, 200, 260, 280, 340, 360, 420, 500).zipWithNext { first, last ->
+        val stats = requireNotNull(streams.interval(first..last))
+        val start = requireNotNull(streams.meters(first))
+        val meters = requireNotNull(streams.meters(last)) - start
+        Split(meters, stats.seconds * 1000 / meters, null, stats.pulse, start, stats.power,
+            stats.climbMeters, stats.descentMeters)
+    }
+}
+
+internal class SplitBucket {
     var seconds = 0.0
     var beats = 0.0
     var measured = 0.0
@@ -127,11 +161,44 @@ private class Bucket {
     var powered = 0.0
     var startHeight: Double? = null
     var endHeight: Double? = null
-    var climb = 0.0
-    var descent = 0.0
-    var heights = false
+    private var climb = 0.0
+    private var descent = 0.0
+    private var heights = false
     val pulse get() = if (measured > 0) (beats / measured).roundToInt() else null
     val power get() = if (powered > 0) joules / powered else null
+    val climbMeters get() = climb.takeIf { heights }?.roundToInt()
+    val descentMeters get() = descent.takeIf { heights }?.roundToInt()
+
+    fun add(dt: Double, hr: Double?, watts: Double?, rise: Double?) {
+        seconds += dt
+        if (hr != null && hr > 0) {
+            beats += hr * dt
+            measured += dt
+        }
+        if (watts != null && watts.isFinite() && watts >= 0) {
+            joules += watts * dt
+            powered += dt
+        }
+        if (rise != null) {
+            heights = true
+            if (rise > 0) climb += rise else descent -= rise
+        }
+    }
+}
+
+// Each measurement describes the interval ending at its sample, including zero watts.
+internal fun intervalStats(range: IntRange, time: List<Double?>, watts: List<Double?>,
+                           heart: List<Double?> = emptyList(), level: List<Double?> = emptyList(),
+                           resting: BooleanArray = booleanArrayOf()): SplitBucket? {
+    if (range.first < 0 || range.last !in time.indices || range.first >= range.last) return null
+    val bucket = SplitBucket()
+    for (i in range.first + 1..range.last) {
+        val dt = if (resting.getOrNull(i) == true) 0.0 else
+            ((time[i] ?: continue) - (time[i - 1] ?: continue)).takeIf { it.isFinite() && it >= 0 } ?: continue
+        val rise = level.getOrNull(i)?.let { h -> level.getOrNull(i - 1)?.let { h - it } }
+        bucket.add(dt, heart.getOrNull(i), watts.getOrNull(i), rise)
+    }
+    return bucket
 }
 
 internal fun parseProfile(body: String, movingSeconds: Int? = null, elapsedSeconds: Int? = null,
@@ -153,15 +220,17 @@ internal fun parseProfile(body: String, movingSeconds: Int? = null, elapsedSecon
     // Measured power is preferred. Strava estimates watts_calc for some rides.
     val estimated = stream("watts") == null && stream("watts_calc") != null
     val watts = samples(if (estimated) "watts_calc" else "watts").map { it?.takeIf { v -> v >= 0 } }
-    val resting = stream("resting")
+    val resting = stream("resting")?.let { values ->
+        BooleanArray(values.size()) { i -> values[i].let { it.isJsonPrimitive && it.asBoolean } }
+    } ?: booleanArrayOf()
     val total = meters.lastOrNull() ?: return null
     if (total !in 0.1..10_000_000.0 || distance.size() < 2) return null
     val adjusted = samples("grade_adjusted_distance").lastOrNull()?.takeIf { it > 0 }
     val heights = mutableListOf<Point>()
     val hearts = mutableListOf<Point>()
     val powers = mutableListOf<Point>()
-    val km = List(ceil(total / 1000).toInt()) { Bucket() }
-    val bins = List((total / 20).toInt().coerceIn(2, 100)) { Bucket() }
+    val km = List(ceil(total / 1000).toInt()) { SplitBucket() }
+    val bins = List((total / 20).toInt().coerceIn(2, 100)) { SplitBucket() }
     val binWidth = total / bins.size
     var gain = 0.0
     var lastLevel: Double? = null
@@ -188,14 +257,14 @@ internal fun parseProfile(body: String, movingSeconds: Int? = null, elapsedSecon
         if (j < 0) continue
         val start = meters[j]!!
         val delta = x - start
-        val paused = resting != null && i < resting.size() && resting[i].let { it.isJsonPrimitive && it.asBoolean }
+        val paused = resting.getOrNull(i) == true
         val dt = if (paused) 0.0 else max(0.0, (time.getOrNull(i) ?: continue) - (time.getOrNull(j) ?: continue))
         val h0 = altitude.getOrNull(j)
         fun height(f: Double) = if (h != null && h0 != null) h0 + (h - h0) * f else null
         val l0 = level.getOrNull(j)
         val rise = if (l != null && l0 != null) l - l0 else null
         // Distribute a recording interval over every boundary it crosses.
-        fun distribute(width: Double, buckets: List<Bucket>) {
+        fun distribute(width: Double, buckets: List<SplitBucket>) {
             val first = floor(start / width).toInt().coerceAtMost(buckets.lastIndex)
             val last = max(first, ceil(x / width).toInt() - 1).coerceAtMost(buckets.lastIndex)
             for (index in first..last) {
@@ -203,22 +272,9 @@ internal fun parseProfile(body: String, movingSeconds: Int? = null, elapsedSecon
                 val b = if (delta == 0.0) 1.0 else (((index + 1) * width - start) / delta).coerceIn(0.0, 1.0)
                 val seconds = dt * (b - a)
                 val bucket = buckets[index]
-                bucket.seconds += seconds
-                if (hr != null) {
-                    bucket.beats += hr * seconds
-                    bucket.measured += seconds
-                }
-                if (w != null) {
-                    bucket.joules += w * seconds
-                    bucket.powered += seconds
-                }
+                bucket.add(seconds, hr, w, rise?.times(b - a))
                 if (bucket.startHeight == null) bucket.startHeight = height(a)
                 bucket.endHeight = height(b)
-                // Height is linear inside an interval, so its share counts as a climb or a descent.
-                if (rise != null) {
-                    bucket.heights = true
-                    if (rise > 0) bucket.climb += rise * (b - a) else bucket.descent -= rise * (b - a)
-                }
             }
         }
         distribute(1000.0, km)
@@ -234,21 +290,19 @@ internal fun parseProfile(body: String, movingSeconds: Int? = null, elapsedSecon
         if (bucket.seconds <= 0 || length < 0.1) return@mapIndexedNotNull null
         val elevation = bucket.startHeight?.let { start -> bucket.endHeight?.let { (it - start).roundToInt() } }
         Split(length, bucket.seconds * 1000 / length, elevation, bucket.pulse, i * 1000.0, bucket.power,
-            bucket.climb.takeIf { bucket.heights }?.roundToInt(), bucket.descent.takeIf { bucket.heights }?.roundToInt())
+            bucket.climbMeters, bucket.descentMeters)
     }
     val pace = bins.mapIndexedNotNull { i, bin ->
         if (bin.seconds > 0) Point((i + .5) * binWidth, bin.seconds * 1000 / binWidth) else null
     }
     val powered = km.sumOf { it.powered }
-    fun binned(points: List<Point>, value: (Bucket) -> Double?) = if (points.size <= bins.size) points
+    fun binned(points: List<Point>, value: (SplitBucket) -> Double?) = if (points.size <= bins.size) points
         else bins.mapIndexedNotNull { i, bin -> value(bin)?.let { Point((i + .5) * binWidth, it) } }.ifEmpty { points }
     return Profile(total, moving, elapsed, adjusted, if (heights.size > 1) gain.roundToInt() else null,
         average, hearts.maxOfOrNull { it.value }?.roundToInt(), splits, heights,
         binned(hearts) { it.pulse?.toDouble() }, pace, power = binned(powers) { it.power },
         averagePower = if (powered > 0) (km.sumOf { it.joules } / powered).roundToInt() else null,
         maxPower = powers.maxOfOrNull { it.value }?.roundToInt(), estimatedPower = estimated && powers.isNotEmpty(),
-        streams = if (keepStreams) SegmentStreams(meters, time, altitude, heart, watts, estimated) else null,
-        curves = effortCurves(time, meters, heart, watts) { i ->
-            resting != null && i < resting.size() && resting[i].let { it.isJsonPrimitive && it.asBoolean }
-        })
+        streams = if (keepStreams) SegmentStreams(meters, time, altitude, heart, watts, estimated, level, resting) else null,
+        curves = effortCurves(time, meters, heart, watts) { i -> resting.getOrNull(i) == true })
 }

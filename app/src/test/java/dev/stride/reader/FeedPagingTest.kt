@@ -85,12 +85,14 @@ class FeedPagingTest {
             val workout = Workout("1", "Ада", "Утро", "Бег", "Сегодня", listOf(Metric("Дистанция", "5 км")), 3, 1,
                 photos = listOf(Photo("https://example.org/p.jpg", 4, 3, video = true)), thread = listOf(comment),
                 position = Position(now, 5000))
-            val feed = Feed(listOf(workout), Cursor("17", now, 5000), athlete = "17")
+            val feed = Feed(listOf(workout), Cursor("17", now, 5000), athlete = "17",
+                athleteStats = AthleteStats(9, false, 250))
             cache.write(FeedType.FOLLOWING, feed, 1234L + System.currentTimeMillis())
             val snapshot = requireNotNull(cache.read(FeedType.FOLLOWING))
             assertEquals(listOf(workout), snapshot.workouts)
             assertEquals(feed.next, snapshot.next)
             assertEquals("17", snapshot.athlete)
+            assertEquals(feed.athleteStats, snapshot.athleteStats)
             assertNull(cache.read(FeedType.MINE))
             cache.clear()
             assertNull(cache.read(FeedType.FOLLOWING))

@@ -101,6 +101,40 @@ class ActivityBlocksTest {
             <script>{"showLaps":true}</script>""", item).showLaps)
     }
 
+    @Test fun deviceLapsUseRecordedLengthsTimesAndContiguousSensorIntervals() {
+        val profile = parseProfile("""{"distance":[0,200,400,700,1100,1600],"time":[0,50,110,180,260,400],
+            "altitude":[10,20,10,30,20,30],"heartrate":[0,130,150,120,200,150],
+            "watts":[0,200,300,120,900,300],"resting":[false,false,false,false,true,false]}""",
+            keepStreams = true)!!
+        val laps = parseLaps("""[
+            {"start_index":0,"end_index":2,"distance":401,"moving_time":109,"avg_hr":141,"avg_watts":251},
+            {"start_index":3,"end_index":5,"distance":1199,"moving_time":211,"avg_hr":null,"avg_watts":null}
+        ]""", profile.streams)!!
+        assertEquals(listOf(1000.0, 600.0), profile.splits.map { it.meters })
+        assertEquals(listOf(401.0, 1199.0), laps.splits.map { it.meters })
+        assertEquals(listOf(109.0, 211.0), laps.splits.map { it.seconds })
+        assertEquals(listOf(141, 140), laps.splits.map { it.pulse })
+        assertEquals(listOf(251.0, 240.0), laps.splits.map { it.power })
+        assertEquals(listOf(9, 26), laps.splits.map { it.climb })
+        assertEquals(listOf(8, 8), laps.splits.map { it.descent })
+        assertEquals(profile.gain, laps.splits.sumOf { it.climb!! })
+    }
+
+    @Test fun recoveryLapDoesNotHideTheOtherLapsOrBecomeFastest() {
+        val laps = parseLaps("""[
+            {"distance":1000,"moving_time":250,"avg_watts":300},
+            {"distance":0,"moving_time":0,"elapsed_time":60,"avg_watts":0},
+            {"distance":500,"moving_time":120,"avg_watts":null}
+        ]""")!!
+        assertEquals(3, laps.splits.size)
+        assertEquals(60.0, laps.splits[1].seconds, .01)
+        assertEquals(370.0, laps.moving, .01)
+        assertEquals(240.0, laps.fastest!!, .01)
+        assertEquals(0.0, laps.splits[1].power!!, .01)
+        assertNull(laps.splits.last().power)
+        assertNull(laps.splits.last().climb)
+    }
+
     @Test fun demoShowsBothChartsAndPartialSplit() {
         val demo = sampleProfile()!!
         assertFalse(demo.byLap)

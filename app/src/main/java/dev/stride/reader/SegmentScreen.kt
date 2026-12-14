@@ -37,6 +37,8 @@ internal class SegmentBoard {
     var loading by mutableStateOf(false)
     var failed by mutableStateOf(false)
     var total by mutableStateOf<Int?>(null)
+    var personalRank by mutableStateOf<Int?>(null)
+    var record by mutableStateOf<SegmentEffort?>(null)
     val incomplete get() = !more && (total ?: rows.size) > rows.size
     var request by mutableIntStateOf(1)
     var page = 1
@@ -49,6 +51,8 @@ internal class SegmentBoard {
                 val next = fetch(page)
                 val combined = (rows + next.rows).distinctBy { it.id }
                 total = next.total ?: total
+                personalRank = next.personalRank ?: personalRank
+                record = next.record ?: record
                 val added = combined.size > rows.size
                 rows = combined
                 more = next.more && added && combined.size < (total ?: Int.MAX_VALUE)
@@ -82,9 +86,10 @@ internal fun BoardStatus(board: SegmentBoard, empty: Boolean, shown: Int = board
 }
 
 @Composable
-internal fun SegmentScreens(segment: Segment, page: Details, profile: Profile?, route: Route?, demo: Boolean,
-                            expired: () -> Unit, workout: (Workout) -> Unit, athlete: (Person) -> Unit, close: () -> Unit) {
-    var screen by remember { mutableStateOf(SegmentView.DETAIL) }
+internal fun SegmentScreens(segment: Segment, page: Details, profile: Profile?, route: Route?, timeline: TimelineState,
+                            expired: () -> Unit, comparison: Layer.Comparison? = null, close: () -> Unit) {
+    val demo = timeline.demo
+    var screen by remember { mutableStateOf(if (comparison == null) SegmentView.DETAIL else SegmentView.ANALYSIS) }
     var filter by remember { mutableStateOf(BoardFilter.ALL) }
     val scroll = rememberScrollState()
     var overview by remember { mutableStateOf<SegmentOverview?>(null) }
@@ -98,23 +103,24 @@ internal fun SegmentScreens(segment: Segment, page: Details, profile: Profile?, 
             pulse = current.pulse ?: trace?.pulse, watts = current.watts ?: trace?.watts?.takeUnless { trace.estimated })
     }
     val history = remember { SegmentBoard() }
-    LaunchedEffect(history.request) {
+    var needHistory by remember { mutableStateOf(comparison == null) }
+    LaunchedEffect(history.request, needHistory) {
+        if (!demo && overview == null) {
+            try {
+                overview = Workouts.segmentOverview(segment)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: LoginRequired) {
+                expired()
+                return@LaunchedEffect
+            } catch (_: Exception) {
+                // The workout still has a segment map, metrics and a personal results table.
+            }
+        }
+        if (!needHistory) return@LaunchedEffect
         history.load(true, expired) { index ->
             if (demo) sampleBoard(BoardFilter.MINE, attempt)
-            else {
-                if (overview == null) {
-                    try {
-                        overview = Workouts.segmentOverview(segment)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: LoginRequired) {
-                        throw e
-                    } catch (_: Exception) {
-                        // The workout still has a segment map, metrics and a personal results table.
-                    }
-                }
-                Workouts.personalPage(page, segment, overview, index)
-            }
+            else Workouts.personalPage(page, segment, overview, index)
         }
     }
     val rows = remember(history.rows, attempt, overview) {
@@ -129,18 +135,24 @@ internal fun SegmentScreens(segment: Segment, page: Details, profile: Profile?, 
     val count = overview?.count ?: history.total
     val prior = remember(rows, selected) { previousBest(rows, selected) }
     val confirmed = prior?.id == overview?.record?.id || !history.incomplete || rows.size >= (count ?: Int.MAX_VALUE)
-    val analysis = remember { AnalysisState() }
+    val analysis = remember { AnalysisState().apply { order = comparison?.attempts } }
     var pickTab by remember { mutableIntStateOf(0) }
     var pickFilter by remember { mutableStateOf(BoardFilter.ALL) }
     val slots = analysis.order ?: listOfNotNull(selected, prior?.takeIf { !history.more })
-    val viewer = overview?.viewer ?: activity.athleteId?.takeIf { activity.mine }
+    val viewer = overview?.viewer ?: timeline.store.ownerId ?: activity.athleteId?.takeIf { activity.mine }
     fun attempt(row: SegmentEffort): Attempt {
         val person = row.person
-        val mine = if (row.id == selected.id) activity.mine else person == null || person.id == viewer
+        val mine = when {
+            row.id == selected.id -> activity.mine
+            row.id == comparison?.personalId -> true
+            person != null -> person.id == viewer
+            else -> comparison == null || row !in comparison.attempts
+        }
         // Own attempts are named by their workout. Another workout page arrives with its trace.
         val loaded = analysis.workouts[row.id]
         val title = if (row.id == selected.id) activity.title else loaded?.title
         val label = when {
+            !mine && comparison != null && person != null -> person.name
             (mine || row.id == selected.id) && !title.isNullOrBlank() -> title
             row.id == selected.id -> "Выбранное прохождение"
             row.id == prior?.id && mine -> if (confirmed) "Прошлый лучший" else "Лучший из доступных ранее"
@@ -152,7 +164,8 @@ internal fun SegmentScreens(segment: Segment, page: Details, profile: Profile?, 
             row.id == selected.id || activity.mine -> activity.author to activity.avatar
             else -> "Вы" to null
         }
-        val record = mine && row.id == best?.id && (overview?.record != null || !history.more)
+        val record = mine && (row.id == comparison?.personalId ||
+            row.id == best?.id && (overview?.record != null || !history.more))
         // Leaderboards usually omit the picture. The athlete or workout page fills it in.
         val picture = avatar ?: person?.let { Workouts.avatars[it.id]?.ifEmpty { null } } ?: loaded?.avatar
         return Attempt(row, label, name, picture, mine, record)
@@ -176,7 +189,7 @@ internal fun SegmentScreens(segment: Segment, page: Details, profile: Profile?, 
             try {
                 val id = Workouts.segmentActivity(row)
                 val target = row.workout(id, activity.sport, personal)
-                workout(when {
+                timeline.openLinkedWorkout(when {
                     id == activity.id || demo && id == selected.activityId -> activity
                     demo -> target.copy(title = "Круг по парку", metrics = listOf(Metric("Время", row.time),
                         Metric("Темп", row.pace), Metric("Дистанция", segment.distance)))
@@ -196,6 +209,7 @@ internal fun SegmentScreens(segment: Segment, page: Details, profile: Profile?, 
     fun back() {
         when (screen) {
             SegmentView.DETAIL -> close()
+            SegmentView.ANALYSIS -> if (comparison != null) close() else screen = SegmentView.DETAIL
             SegmentView.PICK -> screen = SegmentView.ANALYSIS
             else -> screen = SegmentView.DETAIL
         }
@@ -274,8 +288,9 @@ internal fun SegmentScreens(segment: Segment, page: Details, profile: Profile?, 
                 }
                 SegmentView.MAP -> RouteMap(path, tiles, null, Modifier.fillMaxSize(), rotatable = true)
                 SegmentView.ANALYSIS -> SegmentAnalysis(analysis, slots.map(::attempt), selected, trace, !history.more,
-                    history, page, profile, path, tiles, demo, expired,
+                    history, page, profile, path, tiles, demo, expired, segment.id,
                     replace = { index ->
+                        needHistory = true
                         analysis.replacing = index
                         pickTab = if (slots.getOrNull(index)?.let(::attempt)?.mine == false) 1 else 0
                         screen = SegmentView.PICK
@@ -293,11 +308,12 @@ internal fun SegmentScreens(segment: Segment, page: Details, profile: Profile?, 
                     if (pickTab == 0) SegmentHistory(rows, slots.getOrNull(analysis.replacing)?.id.orEmpty(), best?.id,
                         history, ::pick)
                     else Leaderboards(page, overview?.segment ?: segment, pickFilter, { pickFilter = it },
-                        demo, expired, ::pick, athlete)
+                        timeline, expired, ::pick, viewer, overview?.record ?: best?.takeIf { !history.more })
                 }
                 SegmentView.HISTORY -> SegmentHistory(rows, current.id, best?.id, history) { open(it) }
                 SegmentView.LEADERS -> Leaderboards(page, overview?.segment ?: segment, filter, { filter = it },
-                    demo, expired, { open(it) }, athlete)
+                    timeline, expired, { open(it, viewer != null && it.person?.id == viewer) }, viewer,
+                    overview?.record ?: best?.takeIf { !history.more })
             }
             SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
         }

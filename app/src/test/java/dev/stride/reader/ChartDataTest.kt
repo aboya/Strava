@@ -4,6 +4,21 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ChartDataTest {
+    @Test fun splitBarsCycleThroughAvailableMeasurementsForKilometersAndLaps() {
+        val profile = sampleProfile()!!
+        for (rows in listOf(profile.splits, sampleLaps(profile))) {
+            assertEquals(listOf(Channel.PACE, Channel.POWER, Channel.HEART), splitChannels(rows))
+            assertEquals(rows.map { it.pulse!!.toDouble() }, rows.map { it.barValue(Channel.HEART) })
+        }
+        val pulseOnly = Split(400.0, 240.0, null, 155)
+        val powerOnly = pulseOnly.copy(pulse = null, power = 0.0)
+        val neither = pulseOnly.copy(pulse = null)
+        assertEquals(listOf(Channel.PACE, Channel.HEART), splitChannels(listOf(neither, pulseOnly)))
+        assertEquals(listOf(Channel.PACE, Channel.POWER), splitChannels(listOf(powerOnly)))
+        assertEquals(listOf(Channel.PACE), splitChannels(listOf(neither)))
+        assertNull(neither.barValue(Channel.HEART))
+    }
+
     @Test fun pulseAxisKeepsNarrowRangeReadableAndHandlesConstantData() {
         val scale = chartAxis(listOf(125.0, 130.0, 140.0), 133.0, Scale.PULSE)
         assertTrue(scale.from < 125 && scale.to > 140)

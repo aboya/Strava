@@ -40,9 +40,12 @@ internal class SegmentTrace(
 // The chart in the workout is already downsampled. Slice the original streams before smoothing.
 internal class SegmentStreams(
     private val distance: List<Double?>, private val time: List<Double?>, private val altitude: List<Double?>,
-    private val heart: List<Double?>, private val watts: List<Double?>, private val estimated: Boolean
+    private val heart: List<Double?>, private val watts: List<Double?>, val estimated: Boolean,
+    private val level: List<Double?> = emptyList(), private val resting: BooleanArray = booleanArrayOf()
 ) {
     fun meters(index: Int) = distance.getOrNull(index)
+
+    fun interval(range: IntRange) = intervalStats(range, time, watts, heart, level, resting)
 
     fun section(range: IntRange?): SegmentTrace? {
         if (range == null || range.first < 0 || range.last !in distance.indices || range.first >= range.last) return null
@@ -55,33 +58,19 @@ internal class SegmentStreams(
         val pulse = mutableListOf<Point>()
         val power = mutableListOf<Point>()
         var last = 0.0
-        var previousTime = start
-        var beats = 0.0
-        var measured = 0.0
-        var joules = 0.0
-        var powered = 0.0
+        val stats = interval(range)
         for (i in range) {
             val x = (distance[i] ?: continue) - origin
             if (x !in last..length) continue
             last = x
             val t = time.getOrNull(i)
-            val dt = if (t != null && previousTime != null) (t - previousTime).coerceAtLeast(0.0) else 0.0
-            previousTime = t
             if (start != null && t != null && t >= start) {
                 if (elapsed.lastOrNull()?.meters == x) elapsed.removeAt(elapsed.lastIndex)
                 elapsed += Point(x, t - start)
             }
             altitude.getOrNull(i)?.let { heights += Point(x, it) }
-            heart.getOrNull(i)?.let {
-                pulse += Point(x, it)
-                beats += it * dt
-                measured += dt
-            }
-            watts.getOrNull(i)?.let {
-                power += Point(x, it)
-                joules += it * dt
-                powered += dt
-            }
+            heart.getOrNull(i)?.let { pulse += Point(x, it) }
+            watts.getOrNull(i)?.let { power += Point(x, it) }
         }
         // Elapsed pace, including stops, over equal distance intervals.
         val count = (length / 30).roundToInt().coerceIn(2, 100)
@@ -92,7 +81,6 @@ internal class SegmentStreams(
             if (t1 > t0) Point((i + .5) * width, (t1 - t0) * 1000 / width) else null
         }
         return SegmentTrace(length, elapsed, pace, heights, pulse, power, estimated,
-            if (measured > 0) (beats / measured).roundToInt() else null,
-            if (powered > 0) (joules / powered).roundToInt() else null)
+            stats?.pulse, stats?.power?.roundToInt())
     }
 }

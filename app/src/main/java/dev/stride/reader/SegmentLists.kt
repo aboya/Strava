@@ -1,5 +1,6 @@
 package dev.stride.reader
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
@@ -7,6 +8,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -18,8 +21,9 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
@@ -100,16 +104,48 @@ private fun HistoryPlot(rows: List<SegmentEffort>, selected: String, best: Strin
 
 @Composable
 internal fun Leaderboards(page: Details, segment: Segment, filter: BoardFilter, change: (BoardFilter) -> Unit,
-                          demo: Boolean, expired: () -> Unit, open: (SegmentEffort) -> Unit, athlete: (Person) -> Unit) {
-    val board = remember(filter) { SegmentBoard() }
+                          timeline: TimelineState, expired: () -> Unit, open: (SegmentEffort) -> Unit,
+                          viewer: String?, record: SegmentEffort?) {
+    Leaderboards(filter, change, timeline, expired, open, segment.id, page.workout.sport, viewer, record) { index ->
+        if (timeline.demo) sampleBoard(filter, segment.effort)
+        else Workouts.leaderboard(page, segment, filter, index)
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun Leaderboards(filter: BoardFilter, change: (BoardFilter) -> Unit,
+                          timeline: TimelineState, expired: () -> Unit, open: (SegmentEffort) -> Unit,
+                          segmentId: String, sport: String, viewer: String?, record: SegmentEffort?,
+                          fetch: suspend (Int) -> SegmentPage) {
+    val demo = timeline.demo
+    val board = remember(segmentId, filter) { SegmentBoard() }
+    val selection = remember(board) { BoardSelection() }
+    val selecting = selection.ids.isNotEmpty()
+    BackHandler(enabled = selecting) { selection.clear() }
+    val mine = board.personalResult(filter, viewer, record)
+    val chosen = selection.ordered(board.rows)
+    val together = withPersonalResult(mine, chosen)
+    fun compare(rows: List<SegmentEffort>) {
+        timeline.layers += Layer.Comparison(segmentId, sport, rows, mine?.id)
+    }
+    fun tap(row: SegmentEffort) {
+        if (selecting) selection.toggle(row) else open(row)
+    }
+    fun avatar(row: SegmentEffort, person: Person) {
+        if (selecting) selection.toggle(row) else timeline.openAthlete(person)
+    }
     LaunchedEffect(board, board.request) {
-        board.load(false, expired) { index ->
-            if (demo) sampleBoard(filter, segment.effort)
-            else Workouts.leaderboard(page, segment, filter, index)
-        }
+        board.load(false, expired, fetch)
     }
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp),
+        if (selecting) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text("Выбрано ${chosen.size} из $MAX_BOARD_ROWS", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                TextButton(selection::clear) { Text("Отмена") }
+            }
+        } else Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for (choice in boardFilters) {
                 val selected = choice == filter
@@ -122,10 +158,13 @@ internal fun Leaderboards(page: Details, segment: Segment, filter: BoardFilter, 
             }
         }
         key(filter) {
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 20.dp)) {
+            LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = 20.dp)) {
                 val rows = board.rows
                 if (rows.isNotEmpty()) {
-                    item { Winner(rows.first(), filter, demo, open, athlete) }
+                    item {
+                        val first = rows.first()
+                        Winner(first, filter, demo, { tap(first) }, { avatar(first, it) }, { selection.toggle(first) })
+                    }
                     item {
                         Row(Modifier.fillMaxWidth().background(Color.Black).padding(horizontal = 14.dp, vertical = 12.dp)) {
                             Text("RANK", Modifier.width(54.dp), fontSize = 11.sp)
@@ -136,15 +175,18 @@ internal fun Leaderboards(page: Details, segment: Segment, filter: BoardFilter, 
                 }
                 itemsIndexed(rows, key = { _, row -> row.id }) { index, row ->
                     val rank = row.rank ?: index + 1
-                    Row(Modifier.fillMaxWidth().clickable { open(row) }.heightIn(min = 64.dp)
+                    val marked = row.id in selection.ids
+                    Row(Modifier.fillMaxWidth().background(if (marked) Orange.copy(alpha = .17f) else Color.Transparent)
+                        .semantics { if (selecting) selected = marked }
+                        .combinedClickable(onClick = { tap(row) }, onLongClickLabel = "Выделить",
+                            onLongClick = { selection.toggle(row) }).heightIn(min = 64.dp)
                         .padding(vertical = 8.dp, horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.width(44.dp), contentAlignment = Alignment.Center) {
                             if (rank == 1) Crown() else Text(rank.toString(), fontSize = 15.sp)
                         }
-                        BoardAvatar(row.person, 36, demo, athlete)
+                        BoardAvatar(row.person, 36, demo, { avatar(row, it) }, { selection.toggle(row) })
                         Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
-                            Text(row.person?.name ?: "Спортсмен", maxLines = 2, overflow = TextOverflow.Ellipsis,
-                                fontSize = 15.sp, lineHeight = 19.sp)
+                            AthleteName(row.person?.name ?: "Спортсмен", 15.sp, maxLines = 2)
                             if (row.day.isNotBlank()) Text(row.day, fontSize = 12.sp, lineHeight = 16.sp, color = Color.LightGray)
                         }
                         Column(horizontalAlignment = Alignment.End) {
@@ -152,7 +194,11 @@ internal fun Leaderboards(page: Details, segment: Segment, filter: BoardFilter, 
                             Text(row.pace, fontSize = 12.sp, lineHeight = 16.sp, color = Color.LightGray)
                         }
                         Spacer(Modifier.width(8.dp))
-                        Chevron()
+                        if (!selecting) Chevron()
+                        else Box(Modifier.size(20.dp).background(if (marked) Orange else Color.Transparent, CircleShape)
+                            .border(1.dp, if (marked) Orange else Color.Gray, CircleShape), contentAlignment = Alignment.Center) {
+                            if (marked) Icon(Icons.Default.Check, "Выбрано", Modifier.size(16.dp), tint = Color.White)
+                        }
                     }
                     HorizontalDivider()
                 }
@@ -164,11 +210,25 @@ internal fun Leaderboards(page: Details, segment: Segment, filter: BoardFilter, 
                 }
             }
         }
+        if (together.isNotEmpty() || chosen.size >= 2) {
+            Surface(shadowElevation = 6.dp, tonalElevation = 4.dp) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
+                    if (together.isNotEmpty()) OutlinedButton({ compare(together) }, contentPadding = PaddingValues(12.dp)) {
+                        Text("Сравнить со мной")
+                    }
+                    if (chosen.size >= 2) Button({ compare(chosen) }, contentPadding = PaddingValues(12.dp)) {
+                        Text("Сравнить")
+                    }
+                }
+            }
+        }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun BoardAvatar(person: Person?, size: Int, demo: Boolean, athlete: (Person) -> Unit) {
+private fun BoardAvatar(person: Person?, size: Int, demo: Boolean, athlete: (Person) -> Unit, select: () -> Unit) {
     val shape = Modifier.size(size.dp).clip(CircleShape)
     // Most leaderboard rows come without a picture. Look it up only for rows on screen.
     if (person != null && person.avatar == null && !demo) LaunchedEffect(person.id) {
@@ -182,18 +242,19 @@ private fun BoardAvatar(person: Person?, size: Int, demo: Boolean, athlete: (Per
     }
     val url = person?.avatar ?: person?.let { Workouts.avatars[it.id]?.ifEmpty { null } }
     Avatar(person?.name ?: "?", url, if (person == null) shape else
-        shape.clickable(onClickLabel = "Открыть профиль") { athlete(person) })
+        shape.combinedClickable(onClick = { athlete(person) }, onLongClick = select))
 }
 
 @Composable
-private fun Crown() {
+internal fun Crown() {
     Icon(painterResource(R.drawable.ic_crown), "Рекорд", Modifier.size(24.dp), tint = recordGold)
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun Winner(row: SegmentEffort, filter: BoardFilter, demo: Boolean, open: (SegmentEffort) -> Unit,
-                   athlete: (Person) -> Unit) {
-    Column(Modifier.fillMaxWidth().clickable { open(row) }.padding(vertical = 22.dp),
+private fun Winner(row: SegmentEffort, filter: BoardFilter, demo: Boolean, open: () -> Unit,
+                   athlete: (Person) -> Unit, select: () -> Unit) {
+    Column(Modifier.fillMaxWidth().combinedClickable(onClick = open, onLongClick = select).padding(vertical = 22.dp),
         horizontalAlignment = Alignment.CenterHorizontally) {
         Box(contentAlignment = Alignment.TopCenter) {
             Canvas(Modifier.size(176.dp, 94.dp)) {
@@ -207,7 +268,7 @@ private fun Winner(row: SegmentEffort, filter: BoardFilter, demo: Boolean, open:
                 }
             }
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                BoardAvatar(row.person, 50, demo, athlete)
+                BoardAvatar(row.person, 50, demo, athlete, select)
                 Text(row.time, Modifier.padding(top = 6.dp), fontSize = 32.sp, lineHeight = 38.sp)
             }
         }
@@ -215,8 +276,8 @@ private fun Winner(row: SegmentEffort, filter: BoardFilter, demo: Boolean, open:
             fontSize = 12.sp, color = Color.LightGray)
         Row(verticalAlignment = Alignment.CenterVertically) {
             Crown()
-            Text(row.person?.name ?: "Спортсмен", Modifier.padding(start = 8.dp),
-                fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            AthleteName(row.person?.name ?: "Спортсмен", 17.sp,
+                Modifier.padding(start = 8.dp), weight = FontWeight.Bold)
         }
     }
 }

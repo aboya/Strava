@@ -145,8 +145,16 @@ internal fun AthleteScreen(layer: Layer.Athlete, state: TimelineState, expired: 
             BackButton(state::pop)
             Avatar(person.name, info?.avatar ?: person.avatar, Modifier.size(44.dp))
             Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
-                Text(info?.name ?: person.name, fontSize = 19.sp, fontWeight = FontWeight.Bold,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                AthleteName(info?.name ?: person.name, 19.sp, weight = FontWeight.Bold, profileId = person.id)
+                state.store.statsFor(person.id)?.let { stats ->
+                    val streak = stats.streakWeeks?.let {
+                        val weeks = quantity(it.toLong(), "неделя", "недели", "недель")
+                        if (stats.expired) "$weeks подряд (серия завершена)" else "$weeks подряд"
+                    }
+                    val total = stats.activityCount?.let { quantity(it.toLong(), "тренировка", "тренировки", "тренировок") }
+                    Text(listOfNotNull(streak, total).joinToString(" · "), fontWeight = FontWeight.Medium,
+                        fontSize = 13.sp, lineHeight = 17.sp)
+                }
                 val subtitle = listOfNotNull(
                     (info?.location ?: person.location).ifBlank { null },
                     if (person.private) "Закрытый профиль" else if (person.following == true) "Вы подписаны" else null
