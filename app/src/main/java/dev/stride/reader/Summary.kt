@@ -26,7 +26,8 @@ internal fun Section(content: @Composable ColumnScope.() -> Unit) {
 
 @Composable
 internal fun Summary(item: Workout, profile: Profile?, busy: Boolean, like: () -> Unit, likers: () -> Unit,
-                     comments: () -> Unit, author: Person?, athlete: (Person) -> Unit) {
+                     comments: () -> Unit, author: Person?, athlete: (Person) -> Unit,
+                     companions: List<CompanionAthlete>, showGroup: () -> Unit) {
     val context = LocalContext.current
     val url = item.id?.let { "$ORIGIN/activities/$it" }
     fun open(link: String) {
@@ -77,10 +78,12 @@ internal fun Summary(item: Workout, profile: Profile?, busy: Boolean, like: () -
                 if (pair.size == 1) Spacer(Modifier.weight(1f))
             }
         }
-        if (url != null && item.mine) {
+        if (companions.isNotEmpty() || url != null && item.mine) {
             Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Кто-то был с вами?", Modifier.weight(1f), fontSize = 15.sp)
-                OutlinedButton(onClick = { open(url) }, shape = CircleShape, border = BorderStroke(1.dp, Orange),
+                Box(Modifier.weight(1f)) {
+                    if (companions.isNotEmpty()) CompanionFaces(companions, showGroup)
+                }
+                if (url != null && item.mine) OutlinedButton(onClick = { open(url) }, shape = CircleShape, border = BorderStroke(1.dp, Orange),
                     contentPadding = PaddingValues(horizontal = 12.dp)) { Text("Добавить в Strava", fontSize = 12.sp) }
             }
         }

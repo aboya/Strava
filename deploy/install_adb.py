@@ -1,6 +1,9 @@
-"""Fallback for Windows profiles where adb.exe cannot initialize."""
+"""Find a paired Wi-Fi device, or install via the running ADB server when adb.exe cannot start."""
+import ipaddress
 import socket
+import subprocess
 import sys
+import time
 from pathlib import Path
 
 
@@ -25,10 +28,57 @@ def request(sock, service):
         raise RuntimeError(read_message(sock))
 
 
-def select_device(serial):
+def host(service):
     with socket.create_connection(("127.0.0.1", 5037), timeout=5) as sock:
-        request(sock, "host:devices")
-        devices = read_message(sock)
+        request(sock, "host:" + service)
+        return read_message(sock)
+
+
+def endpoints(services):
+    found = set()
+    for line in services.splitlines():
+        parts = line.split()
+        if len(parts) != 3 or parts[1].rstrip(".") != "_adb-tls-connect._tcp":
+            continue
+        address, _, port = parts[2].rpartition(":")
+        try:
+            ipaddress.ip_address(address.strip("[]"))
+            if 0 < int(port) <= 65535:
+                found.add(parts[2])
+        except ValueError:
+            continue
+    return found
+
+
+def discover(adb=None):
+    def command(*args):
+        if adb:
+            return subprocess.check_output([adb, *args], timeout=15, text=True)
+        return host(":".join(args))
+
+    for attempt in range(6):
+        if attempt:
+            time.sleep(1)
+        devices = command("devices")
+        if any(line.endswith("\tdevice") for line in devices.splitlines()):
+            return  # Do not connect additional devices or choose among multiple targets.
+        targets = endpoints(command("mdns", "services"))
+        if len(targets) > 1:
+            raise RuntimeError("Several Wi-Fi devices discovered. Select one explicitly.")
+        if targets:
+            result = command("connect", targets.pop())
+            for _ in range(10):
+                time.sleep(0.5)
+                if any(line.endswith("\tdevice") for line in command("devices").splitlines()):
+                    return
+            raise RuntimeError("Wi-Fi ADB connection failed: " + result.strip())
+    raise RuntimeError("No paired Wi-Fi device found. Check wireless debugging or attach USB.")
+
+
+def select_device(serial):
+    if not serial:
+        discover()
+    devices = host("devices")
     targets = [line.split()[0] for line in devices.splitlines() if line.strip().endswith("\tdevice")]
     if serial:
         targets = [name for name in targets if name == serial]
@@ -51,6 +101,9 @@ def run(serial, command, payload=None):
 
 if __name__ == "__main__":
     try:
+        if sys.argv[1] == "--discover":
+            discover(sys.argv[2])
+            sys.exit(0)
         device = select_device(sys.argv[2])
         apk = Path(sys.argv[1]).read_bytes()
         print("Target:", device)
@@ -58,5 +111,5 @@ if __name__ == "__main__":
             raise RuntimeError("Installation failed")
         if "Status: ok" not in run(device, "shell:am start -W -n dev.stride.reader/.MainActivity"):
             raise RuntimeError("Launch failed")
-    except (OSError, RuntimeError, ValueError) as error:
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         sys.exit(f"ADB error: {error}")

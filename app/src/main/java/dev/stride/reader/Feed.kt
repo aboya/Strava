@@ -56,7 +56,7 @@ data class Workout(
 )
 
 enum class FeedType(val wire: String, val label: String) {
-    MINE("my_activity", "Мои тренировки"), FOLLOWING("following", "Подписки")
+    MINE("my_activity", "Я"), FOLLOWING("following", "Подписки")
 }
 
 // cursorData of an entry. A larger rank is higher in the feed. updated_at is in seconds.

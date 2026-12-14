@@ -66,6 +66,7 @@ internal fun WorkoutScreen(
     back: () -> Unit,
     author: (Workout) -> Person?,
     athlete: (Person) -> Unit,
+    linkedWorkout: (Workout) -> Unit,
     fresh: (Workout) -> Unit,
     saved: (Workout, Changes) -> Unit
 ) {
@@ -74,6 +75,9 @@ internal fun WorkoutScreen(
     var failed by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf(false) }
     var showingResults by remember { mutableStateOf(false) }
+    val resultsScroll = rememberLazyListState()
+    var segment by remember { mutableStateOf<Segment?>(null) }
+    var showingGroup by remember { mutableStateOf(false) }
     var resultAttempt by remember { mutableIntStateOf(0) }
     val scroll = rememberLazyListState()
     var profile by remember { mutableStateOf<Profile?>(null) }
@@ -82,7 +86,10 @@ internal fun WorkoutScreen(
     LaunchedEffect(attempt) {
         failed = false
         try {
-            details = if (demo) Details(item, item.mine) else Workouts.details(item).also { fresh(it.workout) }
+            details = if (demo) Details(item, item.mine, segments = if (item.mine) sampleSegments() else emptyList(),
+                companions = if (item.mine)
+                demoPeople.map { CompanionAthlete(it.name, it.avatar, it.id) } else emptyList(), hasRoute = item.mine)
+            else Workouts.details(item).also { fresh(it.workout) }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: LoginRequired) {
@@ -102,7 +109,7 @@ internal fun WorkoutScreen(
             return@LaunchedEffect
         }
         try {
-            profile = Workouts.profile(activity, page.streams)
+            profile = Workouts.profile(activity, page.streams, keepStreams = page.segments.isNotEmpty())
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
@@ -124,6 +131,24 @@ internal fun WorkoutScreen(
         }
     }
     val page = details
+    var route by remember(page?.workout?.id) { mutableStateOf<Route?>(null) }
+    var routeFailed by remember { mutableStateOf(false) }
+    var routeAttempt by remember { mutableIntStateOf(0) }
+    var fullMap by remember { mutableStateOf(false) }
+    LaunchedEffect(page?.hasRoute, page?.streams, routeAttempt) {
+        if (page == null || !page.hasRoute || demo || route != null) return@LaunchedEffect
+        routeFailed = false
+        try {
+            route = Workouts.route(page)
+            routeFailed = route == null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: LoginRequired) {
+            expired()
+        } catch (_: Exception) {
+            routeFailed = true
+        }
+    }
     val hasEfforts = activity.sport in setOf("Бег", "Трейл", "VirtualRun", "Велосипед", "Велотренажёр")
     var results by remember(page?.streams, page != null, resultAttempt) {
         mutableStateOf(WorkoutResults(emptyList(), page?.segments.orEmpty(), if (activity.challenge != null) 1 else 0,
@@ -142,9 +167,27 @@ internal fun WorkoutScreen(
             results.copy(loading = false, failed = true)
         }
     }
+    val source = if (route != null) rememberTileSource() else null
+    if (fullMap) {
+        BackHandler { fullMap = false }
+        Overlay {
+            TopBar(activity.title, { fullMap = false })
+            RouteMap(route, source, null, Modifier.fillMaxSize())
+        }
+        return
+    }
+    if (showingGroup) {
+        CompanionList(page?.companions.orEmpty(), athlete) { showingGroup = false }
+        return
+    }
+    val selected = segment
+    if (selected != null && page != null) {
+        SegmentScreens(selected, page, profile, route, demo, expired, linkedWorkout, athlete) { segment = null }
+        return
+    }
     if (showingResults) {
         MaterialTheme(colorScheme = WorkoutColors) {
-            ResultsScreen(results, { resultAttempt++ }) { showingResults = false }
+            ResultsScreen(results, { resultAttempt++ }, { segment = it }, resultsScroll) { showingResults = false }
         }
         return
     }
@@ -184,7 +227,10 @@ internal fun WorkoutScreen(
                             Text("Не удалось обновить детали. Повторить")
                         }
                     }
-                    item { Summary(activity, profile, busy, like, likers, comments, author(activity), athlete) }
+                    item {
+                        Summary(activity, profile, busy, like, likers, comments, author(activity), athlete,
+                            page?.companions.orEmpty()) { showingGroup = true }
+                    }
                     // Lap means replace the streams without a notice.
                     val failure = streamError.takeIf { profile?.byLap != true }
                     if (failure == "HTTP 403") item {
@@ -206,11 +252,23 @@ internal fun WorkoutScreen(
                     }
                     if (page != null && (hasEfforts || results.segments.isNotEmpty() || results.challenges > 0)) {
                         item(key = "results") {
-                            ResultsSummary(results, { resultAttempt++ }) { showingResults = true }
+                            ResultsSummary(results, { resultAttempt++ }, { segment = it }) { showingResults = true }
                         }
                     }
                     if (data != null && data.power.isNotEmpty()) item(key = "power") { Section { Graph(data, Channel.POWER) } }
-                    item { WorkoutMap(activity, demo) }
+                    if (page?.hasRoute == true) item(key = "route") {
+                        when {
+                            demo || source != null -> RouteMap(route, source, { fullMap = true },
+                                Modifier.fillMaxWidth().height(260.dp))
+                            routeFailed -> Column {
+                                WorkoutMap(activity, demo)
+                                TextButton(onClick = { routeAttempt++ }, modifier = Modifier.fillMaxWidth()) {
+                                    Text("Трек недоступен · Повторить")
+                                }
+                            }
+                            else -> LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
+                        }
+                    }
                 }
             }
         }
@@ -223,7 +281,7 @@ private val visibilityNames = mapOf(
 private val tagNames = mapOf(
     "Race" to "Соревнование", "Workout" to "Тренировка", "LongRun" to "Длинный бег",
     "Commute" to "Поездка на работу", "Recovery" to "Восстановление", "WithPet" to "С питомцем",
-    "WithKid" to "С ребёнком", "ForACause" to "Благотворительность", "Competition" to "Состязание"
+    "WithKid" to "С ребёнком", "ForACause" to "Благотворительность", "Competition" to "Гонка"
 )
 
 private fun demoForm(item: Workout, previous: Changes?): EditForm {
@@ -367,7 +425,7 @@ private fun WorkoutEditor(
 }
 
 @Composable
-private fun Choice(label: String, selected: String, options: List<String>, names: Map<String, String>,
+internal fun Choice(label: String, selected: String, options: List<String>, names: Map<String, String>,
                    enabled: Boolean, choose: (String) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
     Box {

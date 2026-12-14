@@ -2,11 +2,16 @@ package dev.stride.reader
 
 import com.google.gson.JsonParser
 import okhttp3.FormBody
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
 
+internal data class CompanionAthlete(val name: String, val avatar: String?, val id: String? = null)
+
 internal data class Details(val workout: Workout, val editable: Boolean, val streams: StreamHeaders? = null,
-                            val showLaps: Boolean = false, val segments: List<ResultRow> = emptyList())
+                            val showLaps: Boolean = false, val segments: List<ResultRow> = emptyList(),
+                            val companions: List<CompanionAthlete> = emptyList(),
+                            val hasRoute: Boolean = false)
 
 internal class StreamHeaders(private val csrf: String) {
     fun applyTo(builder: okhttp3.Request.Builder) {
@@ -62,6 +67,25 @@ internal class EditForm(
 }
 
 internal object WorkoutHtml {
+    private val athleteId = Regex("[1-9][0-9]{0,19}")
+
+    private fun companionId(avatar: Element, image: String?): String? {
+        val link = avatar.closest("a[href]") ?: avatar.selectFirst("a[href]")
+        val url = link?.attr("href")?.let { ORIGIN.toHttpUrlOrNull()?.resolve(it) }
+        if (url != null && Navigation.allowed(url.toString())) {
+            val parts = url.pathSegments
+            if (parts.first() == "athletes") parts.getOrNull(1)?.takeIf(athleteId::matches)?.let { return it }
+        }
+        val row = avatar.closest("li") ?: avatar
+        row.selectFirst("[data-athlete-id]")?.attr("data-athlete-id")?.takeIf(athleteId::matches)?.let { return it }
+        // The group in the activity HTML only has a title and a Strava CDN avatar.
+        val photo = image?.toHttpUrlOrNull() ?: return null
+        if (!photo.isHttps || photo.host != "dgalywyr863hv.cloudfront.net") return null
+        val parts = photo.pathSegments
+        if (parts.take(2) != listOf("pictures", "athletes")) return null
+        return parts.getOrNull(2)?.takeIf(athleteId::matches)
+    }
+
     private val staticMap = Regex("""\.staticMapUrl\(\s*['"](https://d3o5xota0a1fcr\.cloudfront\.net/[^'"\s]+)['"]\s*\)""")
 
     fun details(source: String, item: Workout): Details {
@@ -112,9 +136,18 @@ internal object WorkoutHtml {
             athleteId = text("ownerAthleteId")?.takeIf { it.matches(Regex("[0-9]{1,20}")) } ?: item.athleteId,
             author = text("ownerName")?.takeIf { it.isNotEmpty() } ?: item.author,
             avatar = text("ownerAvatarUrl")?.takeIf { it.startsWith("https://") } ?: item.avatar)
+        val companions = page.select(".other-athletes .avatar").mapNotNull { avatar ->
+            val image = avatar.selectFirst("img")
+            val name = avatar.attr("title").trim().ifEmpty { image?.attr("alt")?.trim().orEmpty() }
+            if (name.isEmpty()) return@mapNotNull null
+            val url = image?.attr("src")?.takeIf { it.startsWith("https://") }
+            CompanionAthlete(name, url, companionId(avatar, url))
+        }
         return Details(workout, canEdit,
             page.selectFirst("meta[name=csrf-token]")?.attr("content")?.takeIf { it.isNotBlank() }?.let(::StreamHeaders),
-            Regex(""""showLaps"\s*:\s*true""").containsMatchIn(source), ResultParser.segments(scripts))
+            Regex(""""showLaps"\s*:\s*true""").containsMatchIn(source),
+            ResultParser.segments(scripts, page.selectFirst(".details time")?.text().orEmpty()),
+            companions, map != null || item.darkMapUrl != null || scripts.any { ".mbr([[" in it || """"has_latlng":true""" in it })
     }
 
     // Only carry controls belonging to this activity's live edit form.

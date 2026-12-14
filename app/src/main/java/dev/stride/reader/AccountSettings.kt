@@ -3,14 +3,17 @@ package dev.stride.reader
 import android.util.Patterns
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.text.input.ImeAction
@@ -27,14 +30,21 @@ import kotlinx.coroutines.withContext
 fun SettingsButton(session: Session) {
     var show by remember { mutableStateOf(false) }
     IconButton(onClick = { show = true }) {
-        Icon(Icons.Default.Settings, "Настройки входа")
+        Icon(Icons.Default.Settings, "Настройки")
     }
     if (show) AccountSettings(session) { show = false }
 }
 
 @Composable
-private fun AccountSettings(session: Session, close: () -> Unit) {
+internal fun AccountSettings(session: Session, close: () -> Unit) {
     val scope = rememberCoroutineScope()
+    val mapStore = rememberMapStore()
+    var maps by remember { mutableStateOf(MapSettings()) }
+    var useMapy by remember { mutableStateOf(false) }
+    var mapKey by remember { mutableStateOf("") }
+    var removeKey by remember { mutableStateOf(false) }
+    var mapReadFailed by remember { mutableStateOf(false) }
+    var accountReadFailed by remember { mutableStateOf(false) }
     var email by remember { mutableStateOf("") }
     var savedEmail by remember { mutableStateOf("") }
     var savedPassword by remember { mutableStateOf(false) }
@@ -51,17 +61,33 @@ private fun AccountSettings(session: Session, close: () -> Unit) {
                 email = savedEmail
                 savedPassword = !it?.password.isNullOrEmpty()
             }
-            .onFailure { error = "Не удалось открыть хранилище. Удалите старые данные и сохраните заново." }
+            .onFailure { accountReadFailed = true }
+        runCatching { withContext(Dispatchers.IO) { MapSettings(mapStore.read()) } }
+            .onSuccess {
+                maps = it
+                useMapy = it.enabled
+            }
+            .onFailure { mapReadFailed = true }
         busy = false
     }
 
     fun applyChanges() {
-        if (!reset && !Patterns.EMAIL_ADDRESS.matcher(email.trim()).matches()) {
+        val changeAccount = !reset && (email.trim() != savedEmail || password.isNotEmpty())
+        val changeMap = !reset && (removeKey || mapKey.isNotEmpty() || useMapy != maps.enabled)
+        if (changeAccount && !Patterns.EMAIL_ADDRESS.matcher(email.trim()).matches()) {
             error = "Проверьте адрес электронной почты."
             return
         }
-        if (!reset && password.isEmpty() && !keepPassword && savedPassword) {
+        if (changeAccount && password.isEmpty() && !keepPassword && savedPassword) {
             error = "Введите пароль для нового адреса."
+            return
+        }
+        if (changeMap && useMapy && !maps.hasKey && mapKey.isEmpty()) {
+            error = "Введите API-ключ, чтобы включить Mapy.com."
+            return
+        }
+        if (changeMap && mapKey.any { it !in '!'..'~' }) {
+            error = "Проверьте API-ключ Mapy.com. В нём не должно быть пробелов и кириллицы."
             return
         }
         busy = true
@@ -69,15 +95,20 @@ private fun AccountSettings(session: Session, close: () -> Unit) {
             runCatching {
                 withContext(Dispatchers.IO) {
                     if (reset) session.accounts.delete()
-                    else {
+                    else if (changeAccount) {
                         val old = session.accounts.read() ?: Account("", "")
                         session.accounts.save(old.updated(email.trim(), password))
+                    }
+                    if (changeMap) {
+                        val record = maps.updated(useMapy, mapKey, removeKey).record
+                        if (record == null) mapStore.delete() else mapStore.save(record)
                     }
                 }
             }.onSuccess {
                 password = ""
+                mapKey = ""
                 close()
-                session.accountChanged(reset)
+                if (reset || changeAccount) session.accountChanged(reset)
             }.onFailure {
                 error = "Не удалось изменить данные на телефоне."
                 busy = false
@@ -90,18 +121,25 @@ private fun AccountSettings(session: Session, close: () -> Unit) {
         containerColor = MaterialTheme.colorScheme.surface,
         properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
         onDismissRequest = { if (!busy) close() },
-        title = { Text(if (reset) "Удалить данные входа?" else "Настройки входа", fontWeight = FontWeight.Bold) },
+        title = { Text(if (reset) "Удалить данные входа?" else "Настройки", fontWeight = FontWeight.Bold) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (reset) {
                     Text("Email и пароль будут удалены с этого телефона. Приложение завершит сеанс.")
                 } else {
+                    Text("Вход в Strava", style = MaterialTheme.typography.titleMedium)
+                    if (accountReadFailed) {
+                        Text("Не удалось прочитать данные входа. Удалите их и сохраните заново.",
+                            color = MaterialTheme.colorScheme.error)
+                    }
                     OutlinedTextField(
+                        modifier = Modifier.fillMaxWidth(),
                         value = email, onValueChange = { email = it; error = "" },
                         label = { Text("Email Strava") }, singleLine = true, enabled = !busy,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Next)
                     )
                     OutlinedTextField(
+                        modifier = Modifier.fillMaxWidth(),
                         value = password, onValueChange = { password = it; error = "" },
                         label = { Text(if (keepPassword) "Новый пароль" else "Пароль") },
                         placeholder = { if (keepPassword) Text("Оставить сохранённый") },
@@ -109,12 +147,50 @@ private fun AccountSettings(session: Session, close: () -> Unit) {
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done)
                     )
-                    Text(if (keepPassword) "Пароль сохранён. Оставьте поле пустым, чтобы его не менять."
+                    Text(if (keepPassword) "Оставьте поле пустым, чтобы сохранить текущий пароль."
                         else "Данные хранятся на этом телефоне в зашифрованном виде.",
-                        style = MaterialTheme.typography.bodyMedium)
-                    if (savedEmail.isNotEmpty() || error.isNotEmpty()) {
+                        style = MaterialTheme.typography.bodySmall)
+                    if (savedEmail.isNotEmpty() || accountReadFailed) {
                         TextButton(onClick = { reset = true; error = "" }, enabled = !busy) {
                             Text("Удалить данные входа", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                    HorizontalDivider()
+                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        .toggleable(useMapy, enabled = !busy && !removeKey, role = Role.Checkbox) {
+                            useMapy = it
+                            error = ""
+                        }, verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(useMapy, onCheckedChange = null, enabled = !busy && !removeKey)
+                        Spacer(Modifier.width(12.dp))
+                        Text("Использовать Mapy.com", style = MaterialTheme.typography.titleMedium)
+                    }
+                    if (!removeKey) {
+                        OutlinedTextField(
+                            modifier = Modifier.fillMaxWidth(),
+                            value = mapKey, onValueChange = { mapKey = it.trim(); error = "" },
+                            label = { Text("API-ключ Mapy.com") },
+                            placeholder = { if (maps.hasKey) Text("Оставить сохранённый") },
+                            singleLine = true, enabled = !busy,
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done)
+                        )
+                    }
+                    Text(when {
+                        removeKey -> "При сохранении ключ будет удалён."
+                        mapReadFailed -> "Не удалось прочитать ключ. Введите его заново."
+                        maps.hasKey && mapKey.isEmpty() -> "Ключ сохранён. Для замены введите новый."
+                        else -> "Для Mapy.com нужен ключ проекта."
+                    } + if (useMapy) "" else " Сейчас выбрана OpenStreetMap.",
+                        style = MaterialTheme.typography.bodySmall)
+                    if (maps.hasKey || mapReadFailed) {
+                        TextButton(onClick = {
+                            removeKey = !removeKey
+                            useMapy = !removeKey && maps.enabled
+                            mapKey = ""
+                            error = ""
+                        }, enabled = !busy) {
+                            Text(if (removeKey) "Вернуть ключ" else "Удалить ключ Mapy.com")
                         }
                     }
                 }

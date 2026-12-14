@@ -27,6 +27,7 @@ internal sealed interface Layer {
 // What is open above the feed and the social actions on it. The feed itself lives in FeedStore.
 internal class TimelineState(val store: FeedStore, val demo: Boolean, private val scope: CoroutineScope) {
     val snackbar = SnackbarHostState()
+    val training = TrainingState()
     var selected by mutableStateOf<Workout?>(null)
     val discussion get() = layers.filterIsInstance<Layer.Discussion>().lastOrNull()?.workout
     var pending by mutableStateOf<Workout?>(null)
@@ -94,6 +95,7 @@ internal class TimelineState(val store: FeedStore, val demo: Boolean, private va
     // The newest copy of a workout replaces the loaded ones everywhere it is shown.
     fun replace(item: Workout, change: (Workout) -> Workout) {
         store.update(item, change)
+        training.results.replace(item, change)
         selected?.takeIf { it.same(item) }?.let { selected = change(it) }
         for (layer in layers) when (layer) {
             is Layer.Discussion -> if (layer.workout.same(item)) layer.workout = change(layer.workout)

@@ -1,0 +1,339 @@
+package dev.stride.reader
+
+import android.content.Intent
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+
+internal val recordGold = Color(0xFFFFBC19)
+internal val boardFilters = listOf(BoardFilter.ALL, BoardFilter.MEN, BoardFilter.WOMEN)
+private enum class SegmentView(val title: String) {
+    DETAIL("Segment"), ANALYSIS("Analyze Effort"), HISTORY("Your Results"), LEADERS("Leaderboards"), MAP("Segment")
+}
+
+internal class SegmentBoard {
+    var rows by mutableStateOf(emptyList<SegmentEffort>())
+    var more by mutableStateOf(true)
+    var loading by mutableStateOf(false)
+    var failed by mutableStateOf(false)
+    var total by mutableStateOf<Int?>(null)
+    val incomplete get() = !more && (total ?: rows.size) > rows.size
+    var request by mutableIntStateOf(1)
+    var page = 1
+
+    suspend fun load(all: Boolean, expired: () -> Unit, fetch: suspend (Int) -> SegmentPage) {
+        loading = true
+        failed = false
+        try {
+            while (more) {
+                val next = fetch(page)
+                val combined = (rows + next.rows).distinctBy { it.id }
+                total = next.total ?: total
+                val added = combined.size > rows.size
+                rows = combined
+                more = next.more && added && combined.size < (total ?: Int.MAX_VALUE)
+                page++
+                if (!all) break
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: LoginRequired) {
+            expired()
+        } catch (_: Exception) {
+            failed = true
+        } finally {
+            loading = false
+        }
+    }
+}
+
+@Composable
+internal fun BoardStatus(board: SegmentBoard, empty: Boolean, shown: Int = board.rows.size) {
+    when {
+        board.loading -> LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
+        board.failed -> TextButton({ board.request++ }, Modifier.fillMaxWidth()) {
+            Text("Не удалось загрузить все результаты. Повторить")
+        }
+        board.incomplete && shown < (board.total ?: 0) ->
+            Text("Strava предоставила $shown из ${board.total} результатов.", Modifier.padding(16.dp),
+                fontSize = 13.sp, color = Color.LightGray)
+        empty && !board.more -> Text("Нет доступных результатов", Modifier.padding(16.dp))
+    }
+}
+
+@Composable
+internal fun SegmentScreens(segment: Segment, page: Details, profile: Profile?, route: Route?, demo: Boolean,
+                            expired: () -> Unit, workout: (Workout) -> Unit, athlete: (Person) -> Unit, close: () -> Unit) {
+    var screen by remember { mutableStateOf(SegmentView.DETAIL) }
+    var filter by remember { mutableStateOf(BoardFilter.ALL) }
+    val scroll = rememberScrollState()
+    var overview by remember { mutableStateOf<SegmentOverview?>(null) }
+    val activity = page.workout
+    val current = segment.effort
+    val path = overview?.route ?: remember(route, current.range) { current.range?.let { route?.section(it) } }
+    val tiles = if (path != null) rememberTileSource() else null
+    val trace = remember(profile, current.range) { profile?.streams?.section(current.range) }
+    val attempt = remember(trace, current, activity.id, activity.date) {
+        current.copy(activityId = activity.id ?: current.activityId, date = current.date.ifBlank { activity.date },
+            pulse = current.pulse ?: trace?.pulse, watts = current.watts ?: trace?.watts?.takeUnless { trace.estimated })
+    }
+    val history = remember { SegmentBoard() }
+    LaunchedEffect(history.request) {
+        history.load(true, expired) { index ->
+            if (demo) sampleBoard(BoardFilter.MINE, attempt)
+            else {
+                if (overview == null) {
+                    try {
+                        overview = Workouts.segmentOverview(segment)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: LoginRequired) {
+                        throw e
+                    } catch (_: Exception) {
+                        // The workout still has a segment map, metrics and a personal results table.
+                    }
+                }
+                Workouts.personalPage(page, segment, overview, index)
+            }
+        }
+    }
+    val rows = remember(history.rows, attempt, overview) {
+        val own = if (activity.mine) page.segments.mapNotNull { row ->
+            row.segment?.takeIf { it.id == segment.id }?.effort?.copy(activityId = activity.id)
+        } else emptyList()
+        val available = history.rows + own + overview?.recent.orEmpty() + listOfNotNull(overview?.record)
+        personalResults(available, attempt, activity.mine)
+    }
+    val selected = rows.find { it.id == attempt.id } ?: attempt
+    val best = overview?.record ?: rows.minByOrNull { it.seconds }
+    val count = overview?.count ?: history.total
+    val prior = remember(rows, selected) { previousBest(rows, selected) }
+    val snackbar = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    var opening by remember { mutableStateOf(false) }
+    fun open(row: SegmentEffort) {
+        if (opening) return
+        val personal = screen == SegmentView.HISTORY
+        scope.launch {
+            opening = true
+            try {
+                val id = Workouts.segmentActivity(row)
+                val target = row.workout(id, activity.sport, personal)
+                workout(when {
+                    id == activity.id || demo && id == selected.activityId -> activity
+                    demo -> target.copy(title = "Круг по парку", metrics = listOf(Metric("Время", row.time),
+                        Metric("Темп", row.pace), Metric("Дистанция", segment.distance)))
+                    else -> target
+                })
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: LoginRequired) {
+                expired()
+            } catch (_: Exception) {
+                snackbar.showSnackbar("Не удалось открыть тренировку")
+            } finally {
+                opening = false
+            }
+        }
+    }
+    fun back() {
+        if (screen == SegmentView.DETAIL) close() else screen = SegmentView.DETAIL
+    }
+    BackHandler { back() }
+    Overlay {
+        val context = LocalContext.current
+        TopBar(screen.title, ::back) {
+            if (screen == SegmentView.DETAIL && !demo) IconButton(onClick = {
+                val intent = Intent(Intent.ACTION_SEND).setType("text/plain")
+                    .putExtra(Intent.EXTRA_TEXT, "$ORIGIN/segments/${segment.id}")
+                context.startActivity(Intent.createChooser(intent, null))
+            }) { Icon(Icons.Default.Share, "Поделиться сегментом") }
+        }
+        if (opening) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
+        Box(Modifier.widthIn(max = 680.dp).fillMaxSize()) {
+            when (screen) {
+                SegmentView.DETAIL -> Column(Modifier.fillMaxWidth().verticalScroll(scroll)) {
+                    val mapSize = Modifier.fillMaxWidth().aspectRatio(1.5f)
+                    Box {
+                        if (demo || path != null && tiles != null) {
+                            RouteMap(path, tiles, { screen = SegmentView.MAP }, mapSize)
+                        } else SegmentMap(segment.map, mapSize)
+                        overview?.stars?.let { count ->
+                            Row(Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = 40.dp)
+                                .background(Color.Black.copy(alpha = .8f), androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
+                                .padding(horizontal = 6.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.Star, "В избранном", Modifier.size(22.dp), tint = Orange)
+                                Text(count.toString(), Modifier.padding(start = 4.dp), fontSize = 12.sp)
+                            }
+                        }
+                    }
+                    SegmentInfo(overview?.segment ?: segment, activity, trace)
+                    HorizontalDivider(thickness = 4.dp, color = Color.Black)
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        SegmentSymbol(false)
+                        Column(Modifier.weight(1f).padding(start = 8.dp)) {
+                            Text(selected.time, fontSize = 16.sp)
+                            Text(selected.day, fontSize = 12.sp, lineHeight = 16.sp)
+                        }
+                        ResultBadge(ResultRow("", "", rank = 1), personalRecord = true)
+                        Column(Modifier.weight(1.3f)) {
+                            Text(if (history.more && overview?.record == null) "Лучшее из загруженных" else "Personal Record", fontSize = 15.sp)
+                            Text(best?.let { listOf(it.time, it.day).filter(String::isNotBlank).joinToString(" · ") } ?: "—",
+                                fontSize = 12.sp, lineHeight = 16.sp)
+                        }
+                    }
+                    val estimate = trace?.watts?.takeIf { trace.estimated && selected.watts == null }
+                    val stats = listOfNotNull(selected.stats().ifBlank { null }, estimate?.let { "≈ $it W" }).joinToString(", ")
+                    SegmentLink("Analyze Effort", stats, true) { screen = SegmentView.ANALYSIS }
+                    val efforts = count?.coerceAtLeast(rows.size)?.toString() ?: "${rows.size}${if (history.more) "+" else ""}"
+                    SegmentLink("Your Results", "$efforts Efforts", false) {
+                        screen = SegmentView.HISTORY
+                    }
+                    if (!history.incomplete) BoardStatus(history, false)
+                    HorizontalDivider(thickness = 4.dp, color = Color.Black)
+                    Text("All Leaderboards", Modifier.fillMaxWidth().clickable {
+                        filter = BoardFilter.ALL
+                        screen = SegmentView.LEADERS
+                    }.padding(16.dp), fontWeight = FontWeight.Bold, fontSize = 21.sp)
+                    boardFilters.forEach { choice ->
+                        Row(Modifier.fillMaxWidth().clickable {
+                            filter = choice
+                            screen = SegmentView.LEADERS
+                        }.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(when (choice) {
+                                BoardFilter.MEN -> "All-Time (Men)"
+                                BoardFilter.WOMEN -> "All-Time (Women)"
+                                else -> "All-Time"
+                            }, Modifier.weight(1f))
+                            Chevron()
+                        }
+                    }
+                    Spacer(Modifier.height(20.dp))
+                }
+                SegmentView.MAP -> RouteMap(path, tiles, null, Modifier.fillMaxSize())
+                SegmentView.ANALYSIS -> SegmentAnalysis(selected, trace, prior, history, page, profile, demo, expired,
+                    confirmed = prior?.id == overview?.record?.id || !history.incomplete || rows.size >= (count ?: Int.MAX_VALUE))
+                SegmentView.HISTORY -> SegmentHistory(rows, current.id, best?.id, history, ::open)
+                SegmentView.LEADERS -> Leaderboards(page, overview?.segment ?: segment, filter, { filter = it },
+                    demo, expired, ::open, athlete)
+            }
+            SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
+        }
+    }
+}
+
+@Composable
+private fun SegmentMap(url: String?, modifier: Modifier) {
+    var attempt by remember { mutableIntStateOf(0) }
+    var failed by remember(url) { mutableStateOf(false) }
+    var image by remember(url) { mutableStateOf(url?.let(Workouts::cachedMap)) }
+    LaunchedEffect(url, attempt) {
+        if (url == null || image != null) return@LaunchedEffect
+        failed = false
+        try {
+            image = Workouts.map(url)
+            failed = image == null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            failed = true
+        }
+    }
+    Box(modifier.background(Color(0xFF232322)), contentAlignment = Alignment.Center) {
+        val bitmap = image
+        when {
+            bitmap != null -> Image(bitmap, "Карта сегмента", Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+            url == null -> Text("Карта сегмента недоступна", color = Color.LightGray)
+            failed -> TextButton({ attempt++ }) { Text("Повторить загрузку карты") }
+            else -> CircularProgressIndicator()
+        }
+    }
+}
+
+@Composable
+private fun SegmentInfo(segment: Segment, activity: Workout, trace: SegmentTrace?) {
+    Column(Modifier.padding(16.dp)) {
+        Text("Segment", fontSize = 14.sp, color = Color.LightGray)
+        Text(segment.name, fontSize = 22.sp, fontWeight = FontWeight.Bold, lineHeight = 27.sp)
+        Spacer(Modifier.height(12.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column {
+                Text("Sport", fontSize = 11.sp, color = Color.LightGray)
+                Icon(painterResource(if (activity.usesShoes) R.drawable.ic_shoe else sportIcon(activity.sport)),
+                    activity.sport, Modifier.size(24.dp))
+            }
+            val distance = segment.distance.ifBlank { trace?.meters?.toInt()?.let { "$it m" }.orEmpty() }
+            for ((label, value) in listOf("Distance" to distance, "Elevation Gain" to segment.gain, "Grade" to segment.grade)) {
+                Column(Modifier.weight(if (label == "Elevation Gain") 1.25f else 1f)) {
+                    Text(label, fontSize = 11.sp, color = Color.LightGray, lineHeight = 16.sp)
+                    Text(value.ifBlank { "—" }, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun Chevron() {
+    Canvas(Modifier.size(16.dp)) {
+        val u = size.width / 16
+        drawPath(Path().apply { moveTo(5*u, 2*u); lineTo(11*u, 8*u); lineTo(5*u, 14*u) },
+            Color.LightGray, style = Stroke(1.2.dp.toPx()))
+    }
+}
+
+@Composable
+private fun SegmentSymbol(wave: Boolean) {
+    Canvas(Modifier.size(26.dp)) {
+        val u = size.width / 24
+        val stroke = Stroke(1.7.dp.toPx())
+        if (wave) {
+            drawPath(Path().apply {
+                moveTo(u, 9*u); lineTo(6*u, 9*u); lineTo(10*u, 3*u); lineTo(14*u, 14*u)
+                lineTo(17*u, 9*u); lineTo(23*u, 9*u)
+                moveTo(u, 15*u); lineTo(7*u, 15*u); lineTo(11*u, 21*u); lineTo(15*u, 16*u); lineTo(23*u, 16*u)
+            }, Color.White, style = stroke)
+        } else {
+            drawCircle(Color.White, 10*u, style = stroke)
+            drawLine(Color.White, center, Offset(12*u, 5*u), stroke.width)
+            drawLine(Color.White, center, Offset(17*u, 16*u), stroke.width)
+        }
+    }
+}
+
+@Composable
+private fun SegmentLink(title: String, subtitle: String, analysis: Boolean, open: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(onClick = open).padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        if (analysis) SegmentSymbol(true) else Canvas(Modifier.size(26.dp)) {
+            drawRect(Color.White, style = Stroke(1.5.dp.toPx()))
+            for (i in 1..3) drawLine(Color.White, Offset(size.width * .15f, size.height * i / 4),
+                Offset(size.width * .85f, size.height * i / 4), 1.5.dp.toPx())
+        }
+        Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+            Text(title, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            if (subtitle.isNotBlank()) Text(subtitle, fontSize = 13.sp, lineHeight = 18.sp)
+        }
+        Chevron()
+    }
+}

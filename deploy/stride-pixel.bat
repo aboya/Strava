@@ -33,21 +33,12 @@ if /i "%VARIANT%"=="debug" (
 
 if exist "D:\Program Files\Android Studio\jbr\bin\java.exe" set "JAVA_HOME=D:\Program Files\Android Studio\jbr"
 rem Use the signing key of the first Pixel installation for both variants.
-set "ANDROID_USER_HOME=%CD%\.build\android"
-if not exist "%ANDROID_USER_HOME%" mkdir "%ANDROID_USER_HOME%" || exit /b 1
-set "GRADLE=%CD%\gradlew.bat"
-if not defined GRADLE_USER_HOME set "GRADLE_USER_HOME=%USERPROFILE%\.gradle"
-for /d %%G in ("%GRADLE_USER_HOME%\wrapper\dists\gradle-9.2.1-bin\*") do (
-    if exist "%%G\gradle-9.2.1\bin\gradle.bat" set "GRADLE=%%G\gradle-9.2.1\bin\gradle.bat"
-)
-if exist "%GRADLE_USER_HOME%\caches\modules-2" set "GRADLE_RO_DEP_CACHE=%GRADLE_USER_HOME%\caches"
-set "GRADLE_USER_HOME=%CD%\.build\gradle"
-set "GRADLE_OPTS=%GRADLE_OPTS% "-Duser.home=%CD%\.build""
+if not exist ".build\android" mkdir ".build\android" || exit /b 1
 echo Building Stride %VARIANT% ...
-call "%GRADLE%" %TASK% -PstrideLocalInstall --console=plain
+call "%CD%\gradlew.bat" %TASK% -PstrideLocalInstall --console=plain
 if errorlevel 1 exit /b 1
 set "APK=%CD%\Stride-%VARIANT%.apk"
-copy /y "app\build\outputs\apk\%VARIANT%\app-%VARIANT%.apk" "%APK%" >nul || exit /b 1
+copy /y "C:\temp\Stride\app\build\outputs\apk\%VARIANT%\app-%VARIANT%.apk" "%APK%" >nul || exit /b 1
 
 :install
 if not exist "%APK%" (
@@ -58,6 +49,11 @@ echo Installing "%APK%" ...
 "%ADB%" version >nul 2>&1
 if not "%ERRORLEVEL%"=="0" goto server
 if defined SERIAL set "ANDROID_SERIAL=%SERIAL%"
+"%ADB%" get-state >nul 2>&1
+if errorlevel 1 if not defined SERIAL (
+    echo Looking for a paired Wi-Fi device via mDNS ...
+    python "%~dp0install_adb.py" --discover "%ADB%" || goto failed
+)
 "%ADB%" get-state >nul
 if not "%ERRORLEVEL%"=="0" (
     echo [ERROR] Connect one authorized Android device or specify its serial.

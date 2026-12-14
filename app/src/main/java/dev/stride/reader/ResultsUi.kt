@@ -25,7 +25,7 @@ private val gold = Color(0xFFFFBC19)
 private val silver = Color(0xFF98A3A6)
 
 @Composable
-private fun ResultBadge(row: ResultRow) {
+internal fun ResultBadge(row: ResultRow, personalRecord: Boolean = false) {
     Box(Modifier.size(42.dp), contentAlignment = Alignment.Center) {
         when {
             row.crown -> Icon(painterResource(R.drawable.ic_crown), "Рекорд сегмента", Modifier.size(28.dp), tint = gold)
@@ -43,7 +43,7 @@ private fun ResultBadge(row: ResultRow) {
                     drawLine(color, Offset(21*u, 7*u), Offset(15*u, 13*u), line, StrokeCap.Round)
                     drawCircle(color, 7.4f*u, Offset(12*u, 15.5f*u))
                 }
-                Text(row.rank.toString(), Modifier.padding(top = 8.dp), color = WorkoutColors.surface,
+                Text(if (personalRecord) "PR" else row.rank.toString(), Modifier.padding(top = 8.dp), color = WorkoutColors.surface,
                     fontWeight = FontWeight.Bold, fontSize = 11.sp, lineHeight = 12.sp)
             }
             else -> Icon(painterResource(R.drawable.ic_shoe), null, Modifier.size(24.dp), tint = Color(0xFF858581))
@@ -52,8 +52,9 @@ private fun ResultBadge(row: ResultRow) {
 }
 
 @Composable
-private fun ResultLine(row: ResultRow, preview: Boolean = false) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+private fun ResultLine(row: ResultRow, preview: Boolean = false, segment: (Segment) -> Unit = {}) {
+    val action = row.segment?.let { Modifier.clickable(onClickLabel = "Открыть сегмент") { segment(it) } } ?: Modifier
+    Row(Modifier.fillMaxWidth().then(action).padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         ResultBadge(row)
         Column(Modifier.weight(1f).padding(start = 12.dp, end = 6.dp)) {
             Text(row.title, fontSize = 16.sp, lineHeight = 21.sp)
@@ -71,7 +72,7 @@ private fun ResultStatus(results: WorkoutResults, retry: () -> Unit) {
 }
 
 @Composable
-internal fun ResultsSummary(results: WorkoutResults, retry: () -> Unit, open: () -> Unit) {
+internal fun ResultsSummary(results: WorkoutResults, retry: () -> Unit, segment: (Segment) -> Unit, open: () -> Unit) {
     Column(Modifier.clickable(onClickLabel = "Все результаты", onClick = open)) {
         Section {
             Text("Results", Modifier.padding(vertical = 8.dp), fontSize = 22.sp, fontWeight = FontWeight.Bold)
@@ -88,7 +89,7 @@ internal fun ResultsSummary(results: WorkoutResults, retry: () -> Unit, open: ()
                 }
             }
             ResultStatus(results, retry)
-            results.highlights.forEach { ResultLine(it, preview = true) }
+            results.highlights.forEach { ResultLine(it, preview = true, segment = segment) }
             Text("View All Results", Modifier.align(Alignment.End).padding(top = 20.dp, bottom = 10.dp),
                 color = Orange, fontSize = 14.sp, fontWeight = FontWeight.Bold)
         }
@@ -104,7 +105,8 @@ private fun ResultHeader(title: String, count: Int?) {
 }
 
 @Composable
-internal fun ResultsScreen(results: WorkoutResults, retry: () -> Unit, back: () -> Unit) {
+internal fun ResultsScreen(results: WorkoutResults, retry: () -> Unit, segment: (Segment) -> Unit,
+                           scroll: androidx.compose.foundation.lazy.LazyListState, back: () -> Unit) {
     BackHandler(onBack = back)
     Surface(Modifier.fillMaxSize()) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -113,7 +115,7 @@ internal fun ResultsScreen(results: WorkoutResults, retry: () -> Unit, back: () 
                 BackButton(back)
                 Text("Results", fontWeight = FontWeight.Bold, fontSize = 20.sp)
             }
-            LazyColumn(Modifier.widthIn(max = 680.dp).fillMaxWidth(), contentPadding = PaddingValues(bottom = 24.dp)) {
+            LazyColumn(Modifier.widthIn(max = 680.dp).fillMaxWidth(), state = scroll, contentPadding = PaddingValues(bottom = 24.dp)) {
                 item {
                     Column(Modifier.padding(horizontal = 16.dp)) {
                         val known = !results.failed && !results.loading
@@ -130,7 +132,7 @@ internal fun ResultsScreen(results: WorkoutResults, retry: () -> Unit, back: () 
                         if (results.segments.isEmpty()) Text("Нет доступных сегментов")
                     }
                 }
-                items(results.segments) { Box(Modifier.padding(horizontal = 16.dp)) { ResultLine(it) } }
+                items(results.segments) { Box(Modifier.padding(horizontal = 16.dp)) { ResultLine(it, segment = segment) } }
             }
         }
     }

@@ -35,6 +35,27 @@ set APP_HOME=%DIRNAME%
 @rem Resolve any "." and ".." in APP_HOME to make it shorter.
 for %%i in ("%APP_HOME%") do set APP_HOME=%%~fi
 
+@rem Stride stores Windows build artifacts outside the source tree. Reuse an installed
+@rem distribution and dependency cache for offline builds without writing to that cache.
+set "STRIDE_TEMP=C:\temp\Stride"
+if not exist "%STRIDE_TEMP%\tmp" mkdir "%STRIDE_TEMP%\tmp" || goto fail
+set "TEMP=%STRIDE_TEMP%\tmp"
+set "TMP=%TEMP%"
+set "ANDROID_USER_HOME=%STRIDE_TEMP%\android"
+set "STRIDE_GRADLE="
+if not defined GRADLE_USER_HOME set "GRADLE_USER_HOME=%USERPROFILE%\.gradle"
+for /d %%G in ("%GRADLE_USER_HOME%\wrapper\dists\gradle-9.2.1-bin\*") do (
+    if exist "%%G\gradle-9.2.1\bin\gradle.bat" set "STRIDE_GRADLE=%%G\gradle-9.2.1\bin\gradle.bat"
+)
+if exist "%GRADLE_USER_HOME%\caches\modules-2" set "GRADLE_RO_DEP_CACHE=%GRADLE_USER_HOME%\caches"
+set "GRADLE_USER_HOME=%STRIDE_TEMP%\gradle"
+set "GRADLE_OPTS=%GRADLE_OPTS% -Duser.home=%STRIDE_TEMP% -Djava.io.tmpdir=%TEMP%"
+set "STRIDE_ARGS=--project-cache-dir %STRIDE_TEMP%\project-cache -Pkotlin.project.persistent.dir=%STRIDE_TEMP%\kotlin"
+if defined STRIDE_GRADLE (
+    call "%STRIDE_GRADLE%" %STRIDE_ARGS% %*
+    goto end
+)
+
 @rem Add default JVM options here. You can also use JAVA_OPTS and GRADLE_OPTS to pass JVM options to this script.
 set DEFAULT_JVM_OPTS="-Xmx64m" "-Xms64m"
 
@@ -73,7 +94,7 @@ goto fail
 
 
 @rem Execute Gradle
-"%JAVA_EXE%" %DEFAULT_JVM_OPTS% %JAVA_OPTS% %GRADLE_OPTS% "-Dorg.gradle.appname=%APP_BASE_NAME%" -jar "%APP_HOME%\gradle\wrapper\gradle-wrapper.jar" %*
+"%JAVA_EXE%" %DEFAULT_JVM_OPTS% %JAVA_OPTS% %GRADLE_OPTS% "-Dorg.gradle.appname=%APP_BASE_NAME%" -jar "%APP_HOME%\gradle\wrapper\gradle-wrapper.jar" %STRIDE_ARGS% %*
 
 :end
 @rem End local scope for the variables with windows NT shell

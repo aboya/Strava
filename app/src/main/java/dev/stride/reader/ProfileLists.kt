@@ -116,40 +116,10 @@ internal fun ConnectionsTab(
         val list = lists.getValue(selected)
         val pages = list.pages
         val scope = rememberCoroutineScope()
-        val colors = MaterialTheme.colorScheme
-        val style = MaterialTheme.typography.bodyMedium
-        BasicTextField(
-            value = list.query,
-            onValueChange = {
-                list.query = it
-                pages.next(all = true)
-                scope.launch { list.scroll.scrollToItem(0) }
-            },
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)
-                .semantics { contentDescription = "Поиск по имени" }
-                .onFocusChanged { if (it.isFocused) pages.next(all = true) },
-            singleLine = true,
-            textStyle = style.copy(color = colors.onSurface),
-            cursorBrush = SolidColor(Orange),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() })
-        ) { input ->
-            Box {
-                Box(Modifier.matchParentSize().padding(vertical = 6.dp)
-                    .background(colors.onSurface.copy(alpha = 0.07f), CircleShape))
-                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Search, null, Modifier.size(18.dp), tint = colors.onSurfaceVariant)
-                    Box(Modifier.weight(1f).padding(horizontal = 8.dp, vertical = 12.dp)) {
-                        if (list.query.isEmpty()) Text("Поиск", style = style, color = colors.onSurfaceVariant)
-                        input()
-                    }
-                    if (list.query.isNotEmpty()) IconButton(onClick = {
-                        list.query = ""
-                        scope.launch { list.scroll.scrollToItem(0) }
-                    }) { Icon(Icons.Default.Close, "Очистить", Modifier.size(18.dp), tint = colors.onSurfaceVariant) }
-                }
-            }
+        RoundedSearch(list.query, "Поиск по имени", "Поиск", { pages.next(all = true) }) {
+            list.query = it
+            if (it.isNotEmpty()) pages.next(all = true)
+            scope.launch { list.scroll.scrollToItem(0) }
         }
         val names = pages.items
         val filtered = remember(names, list.query) { names.matchingName(list.query) }
@@ -178,6 +148,41 @@ internal fun <T> ProfileList(
             item {
                 LaunchedEffect(pages, pages.items.size) { pages.next() }
                 Spacer(Modifier.height(1.dp))
+            }
+        }
+    }
+}
+
+@Composable
+internal fun RoundedSearch(query: String, label: String, placeholder: String, focused: () -> Unit = {}, edit: (String) -> Unit) {
+    val focus = LocalFocusManager.current
+    val colors = MaterialTheme.colorScheme
+    val style = MaterialTheme.typography.bodyMedium
+    BasicTextField(
+        value = query,
+        onValueChange = edit,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)
+            .semantics { contentDescription = label }
+            .onFocusChanged { if (it.isFocused) focused() },
+        singleLine = true,
+        textStyle = style.copy(color = colors.onSurface),
+        cursorBrush = SolidColor(Orange),
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() })
+    ) { input ->
+        Box {
+            Box(Modifier.matchParentSize().padding(vertical = 6.dp)
+                .background(colors.onSurface.copy(alpha = 0.07f), CircleShape))
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 12.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Search, null, Modifier.size(18.dp), tint = colors.onSurfaceVariant)
+                Box(Modifier.weight(1f).padding(horizontal = 8.dp, vertical = 12.dp)) {
+                    if (query.isEmpty()) Text(placeholder, style = style, color = colors.onSurfaceVariant)
+                    input()
+                }
+                if (query.isNotEmpty()) IconButton(onClick = {
+                    edit("")
+                }) { Icon(Icons.Default.Close, "Очистить", Modifier.size(18.dp), tint = colors.onSurfaceVariant) }
             }
         }
     }
