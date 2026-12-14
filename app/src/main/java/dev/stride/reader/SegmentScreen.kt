@@ -278,19 +278,24 @@ private fun SegmentInfo(segment: Segment, activity: Workout, trace: SegmentTrace
         Spacer(Modifier.height(12.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Column {
-                Text("Sport", fontSize = 11.sp, color = Color.LightGray)
+                SegmentMetricLabel("Sport")
                 Icon(painterResource(if (activity.usesShoes) R.drawable.ic_shoe else sportIcon(activity.sport)),
                     activity.sport, Modifier.size(24.dp))
             }
             val distance = segment.distance.ifBlank { trace?.meters?.toInt()?.let { "$it m" }.orEmpty() }
             for ((label, value) in listOf("Distance" to distance, "Elevation Gain" to segment.gain, "Grade" to segment.grade)) {
                 Column(Modifier.weight(if (label == "Elevation Gain") 1.25f else 1f)) {
-                    Text(label, fontSize = 11.sp, color = Color.LightGray, lineHeight = 16.sp)
+                    SegmentMetricLabel(label)
                     Text(value.ifBlank { "—" }, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
     }
+}
+
+@Composable
+private fun SegmentMetricLabel(label: String) {
+    Text(label, fontSize = 11.sp, color = Color.LightGray, lineHeight = 16.sp)
 }
 
 @Composable
