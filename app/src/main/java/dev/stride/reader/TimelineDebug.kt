@@ -25,6 +25,9 @@ internal suspend fun TimelineState.handle(command: DebugCommand, screen: Screen)
                 layers.map {
                     when (it) {
                         is Layer.Detail -> "detail"
+                        is Layer.Comparison -> "comparison"
+                        Layer.Maps -> "maps"
+                        Layer.Challenges -> "challenges"
                         is Layer.Discussion -> "discussion"
                         is Layer.Likers -> "likers(${it.source?.path})"
                         is Layer.Athlete -> "athlete(${it.person.id})"

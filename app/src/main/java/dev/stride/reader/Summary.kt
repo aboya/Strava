@@ -41,7 +41,7 @@ internal fun Summary(item: Workout, profile: Profile?, busy: Boolean, like: () -
         Row(verticalAlignment = Alignment.CenterVertically) {
             AuthorAvatar(item, author, athlete, Modifier.size(48.dp))
             Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                Text(item.author, fontWeight = FontWeight.Bold, fontSize = 14.sp, lineHeight = 18.sp)
+                AthleteName(item.author, 14.sp, weight = FontWeight.Bold, maxLines = 2)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(painterResource(sportIcon(item.sport)), null, Modifier.size(17.dp))
                     Spacer(Modifier.width(5.dp))

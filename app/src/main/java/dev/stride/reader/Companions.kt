@@ -63,7 +63,7 @@ internal fun CompanionList(people: List<CompanionAthlete>, athlete: (Person) -> 
                 Row(Modifier.fillMaxWidth().then(link).padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     Avatar(person.name, person.avatar, Modifier.size(48.dp))
-                    Text(person.name, Modifier.weight(1f).padding(start = 16.dp), fontSize = 17.sp)
+                    AthleteName(person.name, 17.sp, Modifier.weight(1f).padding(start = 16.dp), maxLines = 2)
                     if (person.id != null) Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }

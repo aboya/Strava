@@ -1,27 +1,13 @@
 package dev.stride.reader
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -148,41 +134,6 @@ internal fun <T> ProfileList(
             item {
                 LaunchedEffect(pages, pages.items.size) { pages.next() }
                 Spacer(Modifier.height(1.dp))
-            }
-        }
-    }
-}
-
-@Composable
-internal fun RoundedSearch(query: String, label: String, placeholder: String, focused: () -> Unit = {}, edit: (String) -> Unit) {
-    val focus = LocalFocusManager.current
-    val colors = MaterialTheme.colorScheme
-    val style = MaterialTheme.typography.bodyMedium
-    BasicTextField(
-        value = query,
-        onValueChange = edit,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)
-            .semantics { contentDescription = label }
-            .onFocusChanged { if (it.isFocused) focused() },
-        singleLine = true,
-        textStyle = style.copy(color = colors.onSurface),
-        cursorBrush = SolidColor(Orange),
-        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-        keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() })
-    ) { input ->
-        Box {
-            Box(Modifier.matchParentSize().padding(vertical = 6.dp)
-                .background(colors.onSurface.copy(alpha = 0.07f), CircleShape))
-            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 12.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.Search, null, Modifier.size(18.dp), tint = colors.onSurfaceVariant)
-                Box(Modifier.weight(1f).padding(horizontal = 8.dp, vertical = 12.dp)) {
-                    if (query.isEmpty()) Text(placeholder, style = style, color = colors.onSurfaceVariant)
-                    input()
-                }
-                if (query.isNotEmpty()) IconButton(onClick = {
-                    edit("")
-                }) { Icon(Icons.Default.Close, "Очистить", Modifier.size(18.dp), tint = colors.onSurfaceVariant) }
             }
         }
     }

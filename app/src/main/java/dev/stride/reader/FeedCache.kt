@@ -14,7 +14,7 @@ import java.time.Instant
 // Form tokens never get here: FeedActions stays in memory.
 internal class FeedCache(private val dir: File) {
     data class Snapshot(val schema: Int, val savedAt: Long, val athlete: String?, val workouts: List<Workout>,
-                        val next: Cursor?)
+                        val next: Cursor?, val athleteStats: AthleteStats?)
 
     private fun file(type: FeedType) = File(dir, "feed-${type.wire}.json")
 
@@ -31,7 +31,9 @@ internal class FeedCache(private val dir: File) {
         val kept = feed.trim(LIMIT, (System.currentTimeMillis() - KEEP) / 1000)
         dir.mkdirs()
         val temporary = File(dir, "feed-${type.wire}.tmp")
-        temporary.writer().use { gson.toJson(Snapshot(schema, savedAt, kept.athlete, kept.workouts, kept.next), it) }
+        temporary.writer().use {
+            gson.toJson(Snapshot(schema, savedAt, kept.athlete, kept.workouts, kept.next, kept.athleteStats), it)
+        }
         if (!temporary.renameTo(file(type))) temporary.delete()
     }
 
@@ -72,7 +74,7 @@ internal class FeedCache(private val dir: File) {
 
         // Gson fills fields without constructors, so a field added to the model would come back null.
         // The layout of the stored classes is part of the key, and any change drops the old file.
-        val schema = listOf(Snapshot::class.java, Workout::class.java, Metric::class.java, Photo::class.java,
+        val schema = listOf(Snapshot::class.java, AthleteStats::class.java, Workout::class.java, Metric::class.java, Photo::class.java,
             Comment::class.java, Person::class.java, Challenge::class.java, Position::class.java, Cursor::class.java)
             .joinToString(";") { type ->
                 type.name + type.declaredFields.filterNot { Modifier.isStatic(it.modifiers) }

@@ -160,13 +160,8 @@ internal fun Discussion(
             color = MaterialTheme.colorScheme.error)
         if (item.commentsEnabled) Surface(color = Color(0xFF1E1E1C)) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                val transparent = Color.Transparent
-                TextField(draft, { draft = it }, Modifier.weight(1f), enabled = !busy, maxLines = 5,
-                    placeholder = { Text("Добавить комментарий") },
-                    colors = TextFieldDefaults.colors(focusedContainerColor = transparent,
-                        unfocusedContainerColor = transparent, disabledContainerColor = transparent,
-                        focusedIndicatorColor = transparent, unfocusedIndicatorColor = transparent,
-                        disabledIndicatorColor = transparent, cursorColor = Orange))
+                CompactTextField(draft, { draft = it }, "Добавить комментарий",
+                    Modifier.weight(1f), enabled = !busy, maxLines = 5)
                 val ready = !busy && draft.isNotBlank()
                 IconButton(enabled = ready, onClick = { submit(SocialAction.Write(draft)) }) {
                     Icon(Icons.Default.Check, "Отправить", tint = if (ready) Orange else colors.outline)
@@ -184,14 +179,13 @@ private fun CommentRow(message: Comment, busy: Boolean, likers: () -> Unit, athl
     Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 16.dp)) {
         Avatar(message.author, message.avatar, Modifier.size(40.dp).clip(CircleShape).then(profile))
         Column(Modifier.weight(1f).padding(start = 14.dp)) {
-            Text(buildAnnotatedString {
-                append(message.author)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                AthleteName(message.author, 15.sp, Modifier.weight(1f, fill = false).then(profile))
                 message.posted?.let {
-                    pushStyle(SpanStyle(color = colors.onSurfaceVariant))
-                    append(" • ${ago(it)}")
-                    pop()
+                    Text(" · ${ago(it)}", Modifier.widthIn(max = 110.dp), color = colors.onSurfaceVariant,
+                        fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-            }, profile, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
             Text(buildAnnotatedString {
                 append(message.text)
                 for (range in message.mentions) addStyle(SpanStyle(fontWeight = FontWeight.Bold), range.first, range.last + 1)
@@ -273,7 +267,7 @@ internal fun PersonRow(person: Person, open: () -> Unit) {
         .padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         Avatar(person.name, person.avatar, Modifier.size(48.dp))
         Column(Modifier.weight(1f).padding(start = 16.dp)) {
-            Text(person.name, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            AthleteName(person.name, 17.sp)
             if (person.location.isNotBlank()) Text(person.location, fontSize = 14.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }

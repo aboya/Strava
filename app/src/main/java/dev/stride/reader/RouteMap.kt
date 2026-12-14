@@ -62,19 +62,21 @@ private fun tileImage(tile: MapTile, source: TileSource, retry: Int): TileImage 
 @Composable
 internal fun RouteMap(route: Route?, source: TileSource?, expand: (() -> Unit)?, modifier: Modifier,
                       pins: List<MapPin> = emptyList(), cursor: MapPoint? = null, rotatable: Boolean = false,
+                      browser: MapBrowser? = null,
                       controls: @Composable ColumnScope.() -> Unit = {}) {
     val density = LocalDensity.current.density
     val uri = LocalUriHandler.current
     BoxWithConstraints(modifier.clipToBounds().background(Color(0xFFE9E9E4))) {
         val width = constraints.maxWidth
         val height = constraints.maxHeight
-        val initial = remember(route, width, height, density) {
+        val initial = browser?.home ?: remember(route, width, height, density) {
             route?.fit(width.toDouble() / density, height.toDouble() / density) ?: Camera(.5, .5, 10.0)
         }
         // The fit follows the viewport size until the user moves the map, so a resize keeps their view.
-        var moved by remember(route) { mutableStateOf<Camera?>(null) }
+        var moved by (browser?.position ?: remember(route) { mutableStateOf<Camera?>(null) })
         val camera = moved ?: initial
-        var free by remember { mutableStateOf(false) }
+        val rotation: MutableState<Boolean> = browser?.freeRotation ?: remember { mutableStateOf(false) }
+        var free by rotation
         var retry by remember { mutableIntStateOf(0) }
         fun transform(focus: Offset, pan: Offset, zoom: Float, turn: Float = 0f) {
             moved = (moved ?: initial).move((focus.x - width / 2.0) / density, (focus.y - height / 2.0) / density,
@@ -84,7 +86,7 @@ internal fun RouteMap(route: Route?, source: TileSource?, expand: (() -> Unit)?,
             contentDescription = "Карта маршрута"
             if (expand != null) onClick("Открыть на весь экран") { expand(); true }
         }.pointerInput(initial) {
-            detectTapGestures(onTap = { expand?.invoke() },
+            detectTapGestures(onTap = { point -> browser?.tap = point; expand?.invoke() },
                 onDoubleTap = if (expand == null) ({ point -> transform(point, Offset.Zero, 2f) }) else null)
         }.pointerInput(initial, free) {
             // The lock lets a turn start only on a clear twist, so a pinch does not tilt the map.
@@ -96,7 +98,7 @@ internal fun RouteMap(route: Route?, source: TileSource?, expand: (() -> Unit)?,
         val cos = kotlin.math.cos(angle)
         val sin = kotlin.math.sin(angle)
 
-        if (route == null) {
+        if (route == null && browser == null) {
             // The offline demo uses its local vector drawing and never requests tiles.
             Image(painterResource(R.drawable.sample_route), null, gestures.graphicsLayer {
                 scaleX = (camera.scale / initial.scale).toFloat()
@@ -128,6 +130,7 @@ internal fun RouteMap(route: Route?, source: TileSource?, expand: (() -> Unit)?,
                         }
                     }
                 }
+                if (route == null) return@Canvas
                 val path = Path()
                 for (line in route.segments) {
                     var previous = project(line.first())
@@ -155,6 +158,7 @@ internal fun RouteMap(route: Route?, source: TileSource?, expand: (() -> Unit)?,
                     drawCircle(Color(0xFF15202A), 5.5.dp.toPx(), at)
                 }
             }
+            if (browser != null) ExploreLayers(browser, camera, width, height, ::project)
             val half = (15 * density).roundToInt()
             for (pin in pins.asReversed()) {
                 val at = project(pin.point)
@@ -162,7 +166,7 @@ internal fun RouteMap(route: Route?, source: TileSource?, expand: (() -> Unit)?,
                     .size(30.dp).border(2.5.dp, pin.ring, CircleShape))
             }
             if (images.any { it.failed }) {
-                TextButton(onClick = { retry++ }, modifier = Modifier.align(Alignment.TopStart)
+                TextButton(onClick = { retry++ }, modifier = Modifier.align(if (browser == null) Alignment.TopStart else Alignment.CenterStart)
                     .padding(8.dp).background(Color.White, RoundedCornerShape(12.dp))) { Text("Повторить загрузку карты") }
             }
             if (source.mapy) {
@@ -188,7 +192,8 @@ internal fun RouteMap(route: Route?, source: TileSource?, expand: (() -> Unit)?,
                 Spacer(Modifier.height(6.dp))
             }
             // Zoom is a pinch. Only the return to the whole route needs a button.
-            MapButton("Показать весь маршрут", onClick = { moved = null }) { Text("◎", fontSize = 22.sp) }
+            MapButton(if (browser == null) "Показать весь маршрут" else "Центрировать карту",
+                onClick = { moved = null }) { Text("◎", fontSize = 22.sp) }
         }
     }
 }

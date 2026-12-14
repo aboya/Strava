@@ -10,6 +10,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
 internal sealed interface Layer {
+    data object Maps : Layer
+    data object Challenges : Layer
+    class Comparison(val segmentId: String, val sport: String, val attempts: List<SegmentEffort>,
+                     val personalId: String?) : Layer
     class Discussion(item: Workout) : Layer {
         var workout by mutableStateOf(item)
         var error by mutableStateOf<String?>(null)
@@ -28,6 +32,9 @@ internal sealed interface Layer {
 internal class TimelineState(val store: FeedStore, val demo: Boolean, private val scope: CoroutineScope) {
     val snackbar = SnackbarHostState()
     val training = TrainingState()
+    val favorites = FeedView()
+    var favoritesOpen by mutableStateOf(false)
+    val view get() = if (favoritesOpen) favorites else store.tab.view
     var selected by mutableStateOf<Workout?>(null)
     // The selected workout was opened from its map, straight to the full-screen map.
     var mapFirst by mutableStateOf<Workout?>(null)
@@ -48,7 +55,7 @@ internal class TimelineState(val store: FeedStore, val demo: Boolean, private va
     }
 
     fun author(item: Workout): Person? {
-        val id = item.athleteId ?: if (item.mine) store.tabs.firstNotNullOfOrNull { it.feed?.athlete } else null
+        val id = item.athleteId ?: store.ownerId?.takeIf { item.mine }
         return id?.let { Person(it, item.author, item.avatar) }
     }
 

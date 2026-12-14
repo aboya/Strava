@@ -8,6 +8,8 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -18,6 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -32,83 +35,121 @@ private val paceBlue = Color(0xFF679FE0)
 private val heartRed = Color(0xFFEF7474)
 private val powerViolet = Color(0xFFB792EE)
 
+internal fun splitChannels(rows: List<Split>) = buildList {
+    add(Channel.PACE)
+    if (rows.any { it.power != null }) add(Channel.POWER)
+    if (rows.any { it.pulse != null }) add(Channel.HEART)
+}
+
+internal fun Split.barValue(channel: Channel): Double? = when (channel) {
+    Channel.PACE -> if (pace > 0) 1 / pace else null
+    Channel.POWER -> power
+    Channel.HEART -> pulse?.toDouble()
+}
+
+private val Channel.barColor get() = if (this == Channel.PACE) splitBlue else color
+
 @Composable
-internal fun Splits(rows: List<Split>, byLap: Boolean) {
+internal fun Splits(rows: List<Split>, byLap: Boolean, canSwitch: Boolean, selection: SplitSelection, toggle: () -> Unit) {
     if (rows.isEmpty()) return
-    // Streams give climb and descent inside each kilometre. Laps only allow a net estimate from the grade.
+    // Without altitude samples, lap grade only gives the approximate net change.
     val climbs = rows.any { it.climb != null }
     val elevation = !climbs && rows.any { it.elevation != null }
-    val pulse = rows.any { it.pulse != null }
-    val watts = rows.any { it.power != null }
-    var byPower by rememberSaveable { mutableStateOf(false) }
-    val power = watts && byPower
-    // A longer bar is better: a faster pace or more power.
-    val values = rows.map { if (power) it.power else 1 / it.pace }
+    val channels = splitChannels(rows)
+    val pulse = Channel.HEART in channels
+    val watts = Channel.POWER in channels
+    var selected by rememberSaveable { mutableStateOf(Channel.PACE) }
+    val current = selected.takeIf { it in channels } ?: Channel.PACE
+    val next = channels[(channels.indexOf(current) + 1) % channels.size]
+    val values = rows.map { it.barValue(current) }
     val low = values.filterNotNull().minOrNull() ?: 0.0
     val high = values.filterNotNull().maxOrNull() ?: 0.0
-    val color = if (power) powerViolet else splitBlue
-    Text(if (byLap) "Круги" else "Отрезки", fontWeight = FontWeight.Bold, fontSize = 23.sp, lineHeight = 29.sp)
-    Spacer(Modifier.height(16.dp))
+    val color = current.barColor
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text("Отрезки", Modifier.weight(1f), fontWeight = FontWeight.Bold, fontSize = 23.sp, lineHeight = 29.sp)
+        if (canSwitch) {
+            TextButton(onClick = toggle) {
+                Text(if (byLap) "Круги устройства" else "По километрам")
+                Spacer(Modifier.width(6.dp))
+                Icon(painterResource(R.drawable.ic_swap),
+                    if (byLap) "Показать километры" else "Показать круги устройства")
+            }
+        } else if (byLap) Text("Круги устройства", fontSize = 14.sp)
+    }
+    Spacer(Modifier.height(8.dp))
+    val timeWidth = if (rows.any { it.seconds >= 3599.5 }) 56 else 44
     @Composable fun cell(text: String, width: Int, start: Boolean = false) =
         Text(text, Modifier.width(width.dp), textAlign = if (start) TextAlign.Start else TextAlign.End,
             fontSize = 12.sp, lineHeight = 16.sp, maxLines = 1, softWrap = false)
-    @Composable fun line(km: String, pace: String, height: String, hr: String, w: String, bar: @Composable BoxScope.() -> Unit) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-            cell(km, 32, start = true)
+    @Composable fun line(km: String, time: String, pace: String, height: String, hr: String, w: String,
+                         modifier: Modifier = Modifier, bar: @Composable BoxScope.() -> Unit) {
+        Row(modifier.fillMaxWidth().heightIn(min = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+            cell(km, 40, start = true)
+            cell(time, timeWidth, start = true)
             cell(pace, 40, start = true)
-            Box(Modifier.weight(1f).padding(end = 10.dp), content = bar)
+            Box(Modifier.weight(1f).padding(end = 4.dp), content = bar)
             if (climbs) cell(height, 50)
             if (elevation) cell(height, 42)
             if (pulse) cell(hr, 34)
             if (watts) cell(w, 36)
         }
     }
-    line("Км", "Темп", when {
+    line("Км", "Время", "Темп", when {
         climbs -> "↑/↓ м"
         byLap -> "≈ Выс."
         else -> "Выс."
     }, "ЧСС", "Вт") {
-        if (watts) BarsButton(power) { byPower = !byPower }
+        if (channels.size > 1) BoxWithConstraints {
+            val labelWidth = if (current == Channel.POWER) 88.dp else 62.dp
+            BarsButton(current, next, maxWidth >= labelWidth) { selected = next }
+        }
     }
     HorizontalDivider(Modifier.padding(vertical = 8.dp))
-    rows.forEachIndexed { i, split ->
-        val km = when {
-            byLap -> String.format(Locale.ROOT, "%.2f", split.meters / 1000)
-            split.meters >= 999.99 -> ((split.start / 1000).toInt() + 1).toString()
-            split.meters < 100 -> "${split.meters.roundToInt()} м"
-            else -> String.format(Locale.ROOT, "%.1f", floor(split.meters / 100) / 10)
-        }
-        val height = when {
-            climbs -> "${split.climb ?: "—"}/${split.descent ?: "—"}"
-            else -> split.elevation?.toString() ?: "—"
-        }
-        line(km, duration(split.pace), height, split.pulse?.toString() ?: "—",
-            split.power?.roundToInt()?.toString() ?: "—") {
-            val value = values[i] ?: return@line
-            val ratio = if (high == low) 1.0 else (value - low) / (high - low)
-            Spacer(Modifier.fillMaxWidth((.18 + .82 * ratio).toFloat().coerceIn(.18f, 1f)).height(12.dp)
-                .background(color, RoundedCornerShape(3.dp)))
+    Column(Modifier.fillMaxWidth().splitGestures(selection, rows.size)) {
+        rows.forEachIndexed { i, split ->
+            val km = when {
+                byLap && split.meters < 999.5 -> "${split.meters.roundToInt()} м"
+                byLap -> String.format(Locale.ROOT, "%.3f", split.meters / 1000).trimEnd('0').trimEnd('.')
+                split.meters >= 999.99 -> ((split.start / 1000).toInt() + 1).toString()
+                split.meters < 100 -> "${split.meters.roundToInt()} м"
+                else -> String.format(Locale.ROOT, "%.1f", floor(split.meters / 100) / 10)
+            }
+            val height = when {
+                climbs -> "${split.climb ?: "—"}/${split.descent ?: "—"}"
+                else -> split.elevation?.toString() ?: "—"
+            }
+            line(km, duration(split.seconds), if (split.pace > 0) duration(split.pace) else "—", height,
+                split.pulse?.toString() ?: "—", split.power?.roundToInt()?.toString() ?: "—",
+                Modifier.splitHighlight(selection, i, color)) {
+                val value = values[i] ?: return@line
+                val ratio = if (high == low) 1.0 else (value - low) / (high - low)
+                Spacer(Modifier.fillMaxWidth((.18 + .82 * ratio).toFloat().coerceIn(.18f, 1f)).height(12.dp)
+                    .background(color, RoundedCornerShape(3.dp)))
+            }
         }
     }
 }
 
-// Switches the split bars between pace and power. The label names what the bars show now.
 @Composable
-private fun BarsButton(power: Boolean, toggle: () -> Unit) {
-    val ink = if (power) powerViolet else splitBlue
-    Row(Modifier.heightIn(min = 32.dp).clickable(onClickLabel = if (power) "Полоски по темпу" else "Полоски по мощности",
-        onClick = toggle).padding(end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Canvas(Modifier.size(18.dp)) {
+private fun BarsButton(current: Channel, next: Channel, showLabel: Boolean, toggle: () -> Unit) {
+    val ink = current.barColor
+    Row(Modifier.fillMaxWidth().heightIn(min = 32.dp)
+        .semantics { contentDescription = "Полоски · ${current.title}" }
+        .clickable(onClickLabel = "Показать ${next.title.lowercase()}", onClick = toggle),
+        verticalAlignment = Alignment.CenterVertically) {
+        if (current == Channel.HEART) {
+            Icon(Icons.Default.Favorite, null, Modifier.size(18.dp), tint = ink)
+        } else Canvas(Modifier.size(18.dp)) {
             val bolt = Path()
             listOf(.62f to .04f, .18f to .58f, .48f to .58f, .38f to .96f, .82f to .4f, .52f to .4f)
                 .forEachIndexed { i, (x, y) ->
                     if (i == 0) bolt.moveTo(size.width * x, size.height * y) else bolt.lineTo(size.width * x, size.height * y)
                 }
             bolt.close()
-            if (power) drawPath(bolt, ink)
+            if (current == Channel.POWER) drawPath(bolt, ink)
             else drawPath(bolt, ink, style = Stroke(1.6.dp.toPx(), join = StrokeJoin.Round))
         }
-        Text(if (power) "мощность" else "темп", Modifier.padding(start = 3.dp), color = ink,
+        if (showLabel) Text(current.title.lowercase(), Modifier.padding(start = 3.dp), color = ink,
             fontSize = 11.sp, lineHeight = 14.sp, maxLines = 1, softWrap = false)
     }
 }

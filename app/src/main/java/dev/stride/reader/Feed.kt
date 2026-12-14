@@ -82,9 +82,11 @@ data class Cursor(val athlete: String, val before: Long, val rank: Long?) {
     }
 }
 
+data class AthleteStats(val streakWeeks: Int?, val expired: Boolean, val activityCount: Int?)
+
 // next is null at the end of the feed. The site stops only when a page comes back empty.
 data class Feed(val workouts: List<Workout>, val next: Cursor? = null, val actions: FeedActions? = null,
-                val athlete: String? = null) {
+                val athlete: String? = null, val athleteStats: AthleteStats? = null) {
     val hasMore get() = next != null
 
     fun append(page: Feed): Feed {
@@ -162,7 +164,14 @@ object FeedParser {
         val data = if (html) dashboard(body) ?: return null else null
         if (html && data.string("feedType") != type.wire) return null
         val root = if (html) data?.getAsJsonObject("feed") ?: return null else JsonParser.parseString(body).asJsonObject
-        val athlete = athleteId ?: if (html) data?.getAsJsonObject("currentAthlete").string("id") else root.string("athleteId")
+        val current = data?.get("currentAthlete")?.takeIf { it.isJsonObject }?.asJsonObject
+        val athlete = athleteId ?: if (html) current.string("id") else root.string("athleteId")
+        val streak = current?.get("activeStreak")?.takeIf { it.isJsonObject }?.asJsonObject
+        val stats = if (athlete.isNotBlank() && current.string("id") == athlete) AthleteStats(
+            streak.string("length").toIntOrNull()?.takeIf { it >= 0 },
+            streak.string("streakStatus") == "Expired",
+            data.string("activityCount").toIntOrNull()?.takeIf { it >= 0 }
+        ).takeIf { it.streakWeeks != null || it.activityCount != null } else null
         val entries = root.getAsJsonArray("entries") ?: return null
         val positions = mutableListOf<Position>()
         val workouts = entries.mapNotNull { item ->
@@ -178,7 +187,8 @@ object FeedParser {
         }
         val actions = if (html) FeedActions.fromPage(body) else null
         val seen = mutableSetOf<String>()
-        Feed(workouts.filter { it.id == null || seen.add(it.id) }, Cursor.below(athlete, positions), actions, athlete.ifBlank { null })
+        Feed(workouts.filter { it.id == null || seen.add(it.id) }, Cursor.below(athlete, positions), actions,
+            athlete.ifBlank { null }, stats)
     }.getOrNull()
 
     // JSON pages send the rank as a double, "1797141186325.0". A long parse drops it.

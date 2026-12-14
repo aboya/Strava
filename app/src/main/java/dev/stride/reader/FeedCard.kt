@@ -11,7 +11,6 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -29,8 +28,7 @@ internal fun WorkoutCard(workout: Workout, demo: Boolean, busy: Boolean, like: (
             verticalAlignment = Alignment.CenterVertically) {
             AuthorAvatar(workout, author, athlete, Modifier.size(42.dp))
             Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                Text(workout.author, fontWeight = FontWeight.Bold, fontSize = 15.sp,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                AthleteName(workout.author, 15.sp, weight = FontWeight.Bold)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(painterResource(sportIcon(workout.sport)), null, Modifier.size(16.dp))
                     Spacer(Modifier.width(5.dp))

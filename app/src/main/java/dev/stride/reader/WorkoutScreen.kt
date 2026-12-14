@@ -14,6 +14,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
@@ -25,7 +26,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 internal val WorkoutColors = darkColorScheme(surface = Color(0xFF141412), onSurface = Color.White,
     onSurfaceVariant = Color(0xFFE0E0DF), outlineVariant = Color(0xFF333332),
@@ -65,9 +68,7 @@ internal fun WorkoutScreen(
     comments: () -> Unit,
     expired: () -> Unit,
     back: () -> Unit,
-    author: (Workout) -> Person?,
-    athlete: (Person) -> Unit,
-    linkedWorkout: (Workout) -> Unit,
+    timeline: TimelineState,
     fresh: (Workout) -> Unit,
     saved: (Workout, Changes) -> Unit
 ) {
@@ -82,8 +83,12 @@ internal fun WorkoutScreen(
     var resultAttempt by remember { mutableIntStateOf(0) }
     val scroll = rememberLazyListState()
     var profile by remember { mutableStateOf<Profile?>(null) }
+    var deviceSplits by remember { mutableStateOf(emptyList<Split>()) }
+    var showDeviceSplits by rememberSaveable(item.id) { mutableStateOf(true) }
     var streamError by remember { mutableStateOf<String?>(null) }
     var retry by remember { mutableIntStateOf(0) }
+    val lapSelection = remember(item.id, attempt, retry) { SplitSelection() }
+    val kmSelection = remember(item.id, attempt, retry) { SplitSelection() }
     LaunchedEffect(attempt) {
         failed = false
         try {
@@ -102,16 +107,19 @@ internal fun WorkoutScreen(
 
     val activity = details?.workout?.copy(kudos = item.kudos, comments = item.comments, liked = item.liked,
         canLike = item.canLike, thread = item.thread) ?: item
+    val hasEfforts = activity.sport in setOf("Бег", "Трейл", "VirtualRun", "Велосипед", "Велотренажёр")
     LaunchedEffect(details?.streams, details != null, retry) {
         streamError = null
+        deviceSplits = emptyList()
         val page = details ?: return@LaunchedEffect
         if (demo) {
             profile = if (item.mine) sampleProfile() else null
+            deviceSplits = profile?.let { sampleLaps(it) }.orEmpty()
             return@LaunchedEffect
         }
         try {
-            // The full-screen map places the route cursor by the original distance stream.
-            profile = Workouts.profile(activity, page.streams, keepStreams = page.segments.isNotEmpty() || page.hasRoute)
+            profile = Workouts.profile(activity, page.streams, keepStreams = page.segments.isNotEmpty() ||
+                page.hasRoute || hasEfforts || page.showLaps)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
@@ -122,13 +130,15 @@ internal fun WorkoutScreen(
                 else -> "Неизвестный формат данных"
             }
         }
-        if (profile == null && page.showLaps) {
+        if (page.showLaps && (activity.usesShoes || profile == null)) {
             try {
-                profile = Workouts.laps(page)
+                val laps = Workouts.laps(page, profile?.streams)
+                if (profile == null) profile = laps
+                else deviceSplits = laps?.splits.orEmpty()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                // Keep the summary when neither data set is available.
+                // The kilometre table and graphs remain usable without laps.
             }
         }
     }
@@ -153,22 +163,30 @@ internal fun WorkoutScreen(
             routeFailed = true
         }
     }
-    val hasEfforts = activity.sport in setOf("Бег", "Трейл", "VirtualRun", "Велосипед", "Велотренажёр")
-    var results by remember(page?.streams, page != null, resultAttempt) {
-        mutableStateOf(WorkoutResults(emptyList(), page?.segments.orEmpty(), if (activity.challenge != null) 1 else 0,
+    var rawResults by remember(page?.streams, page != null, resultAttempt) {
+        val best = if (demo && item.mine) listOf(ResultRow("1K", "2:44    2:45 /km", range = 442..492)) else emptyList()
+        mutableStateOf(WorkoutResults(best, page?.segments.orEmpty(), if (activity.challenge != null) 1 else 0,
             loading = hasEfforts && !demo && page != null))
     }
     LaunchedEffect(page?.streams, page != null, resultAttempt) {
-        if (page == null || !results.loading) return@LaunchedEffect
-        results = try {
-            results.copy(best = Workouts.bestEfforts(page), loading = false)
+        if (page == null || !rawResults.loading) return@LaunchedEffect
+        rawResults = try {
+            rawResults.copy(best = Workouts.bestEfforts(page), loading = false)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: LoginRequired) {
             expired()
             return@LaunchedEffect
         } catch (_: Exception) {
-            results.copy(loading = false, failed = true)
+            rawResults.copy(loading = false, failed = true)
+        }
+    }
+    val streams = profile?.streams
+    val loaded = rawResults
+    val results by produceState(loaded, loaded, streams) {
+        value = if (streams == null) loaded else withContext(Dispatchers.Default) {
+            loaded.copy(segments = loaded.segments.map { it.withMeasurements(streams) },
+                best = loaded.best.map { it.withMeasurements(streams) })
         }
     }
     val source = if (route != null) rememberTileSource() else null
@@ -193,12 +211,12 @@ internal fun WorkoutScreen(
         return
     }
     if (showingGroup) {
-        CompanionList(page?.companions.orEmpty(), athlete) { showingGroup = false }
+        CompanionList(page?.companions.orEmpty(), timeline::openAthlete) { showingGroup = false }
         return
     }
     val selected = segment
     if (selected != null && page != null) {
-        SegmentScreens(selected, page, profile, route, demo, expired, linkedWorkout, athlete) { segment = null }
+        SegmentScreens(selected, page, profile, route, timeline, expired) { segment = null }
         return
     }
     if (showingResults) {
@@ -244,7 +262,7 @@ internal fun WorkoutScreen(
                         }
                     }
                     item {
-                        Summary(activity, profile, busy, like, likers, comments, author(activity), athlete,
+                        Summary(activity, profile, busy, like, likers, comments, timeline.author(activity), timeline::openAthlete,
                             page?.companions.orEmpty()) { showingGroup = true }
                     }
                     // Lap means replace the streams without a notice.
@@ -260,8 +278,14 @@ internal fun WorkoutScreen(
                     val data = profile
                     if (data != null) {
                         val onFoot = activity.usesShoes
-                        if (onFoot && data.splits.isNotEmpty()) item {
-                            Section { Splits(data.splits, data.byLap) }
+                        if (onFoot && (data.splits.isNotEmpty() || deviceSplits.isNotEmpty())) item(key = "splits") {
+                            val canSwitch = data.splits.isNotEmpty() && deviceSplits.isNotEmpty()
+                            val useDevice = deviceSplits.isNotEmpty() && (showDeviceSplits || data.splits.isEmpty())
+                            val byLap = data.byLap || useDevice
+                            Section {
+                                Splits(if (useDevice) deviceSplits else data.splits, byLap, canSwitch,
+                                    if (byLap) lapSelection else kmSelection) { showDeviceSplits = !showDeviceSplits }
+                            }
                         }
                         if (data.heart.isNotEmpty()) item(key = "heart") { Section { Graph(data, Channel.HEART) } }
                         if (onFoot && data.pace.isNotEmpty()) item(key = "pace") { Section { Graph(data, Channel.PACE) } }
@@ -384,10 +408,10 @@ private fun WorkoutEditor(
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)) {
             if (demo) Text("Пример. Изменения видны только в демоленте.", fontSize = 14.sp)
-            OutlinedTextField(value.name, { draft = value.copy(name = it) }, Modifier.fillMaxWidth(),
-                enabled = !saving, label = { Text("Название") }, singleLine = true, isError = value.name.isBlank())
-            OutlinedTextField(value.description, { draft = value.copy(description = it) }, Modifier.fillMaxWidth(),
-                enabled = !saving, label = { Text("Описание") }, minLines = 3)
+            CompactTextField(value.name, { draft = value.copy(name = it) }, "Название",
+                enabled = !saving, isError = value.name.isBlank())
+            CompactTextField(value.description, { draft = value.copy(description = it) }, "Описание",
+                enabled = !saving, minLines = 3, maxLines = Int.MAX_VALUE)
             Choice("Вид спорта", value.sport, data.sports, FeedParser.sports, !saving) { sport ->
                 draft = value.copy(sport = sport, tags = value.tags.filterTo(mutableSetOf()) { tag ->
                     data.tags.any { it.value == tag && sport in it.sports }
@@ -433,9 +457,11 @@ private fun WorkoutEditor(
                 listOf("") + (1..10).map { it.toString() }, mapOf("" to "Не указана"), !saving) {
                 draft = value.copy(effort = it.toIntOrNull())
             }
-            OutlinedTextField(value.note, { draft = value.copy(note = it) }, Modifier.fillMaxWidth(),
-                enabled = !saving, label = { Text("Личная заметка") },
-                supportingText = { Text("Видна только вам") }, minLines = 2)
+            Column {
+                CompactTextField(value.note, { draft = value.copy(note = it) }, "Личная заметка",
+                    enabled = !saving, minLines = 2, maxLines = Int.MAX_VALUE)
+                Text("Видна только вам", style = MaterialTheme.typography.bodySmall)
+            }
         }
     }
 }

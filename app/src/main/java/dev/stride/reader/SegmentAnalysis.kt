@@ -90,15 +90,16 @@ private fun gapSeconds(delta: Double): String {
 }
 
 internal suspend fun previousTrace(previous: SegmentEffort, page: Details, profile: Profile?, mine: Boolean = true,
+                                   segmentId: String? = null,
                                    loaded: (Workout) -> Unit = {}): SegmentTrace? {
     val id = Workouts.segmentActivity(previous)
     val same = id == page.workout.id
     val details = if (same) page else Workouts.details(previous.workout(id, page.workout.sport, mine))
     Workouts.keepAvatar(details.workout)
     loaded(details.workout)
-    val range = previous.range ?: details.segments.firstNotNullOfOrNull {
-        it.segment?.effort?.takeIf { e -> e.id == previous.id }?.range
-    } ?: return null
+    val match = if (segmentId != null) details.matchSegment(segmentId, previous)
+        else details.segments.firstOrNull { it.segment?.effort?.id == previous.id }?.segment
+    val range = previous.range ?: match?.effort?.range ?: return null
     val source = if (same) profile else Workouts.profile(details.workout, details.streams, keepStreams = true)
     return source?.streams?.section(range)
 }
@@ -106,7 +107,7 @@ internal suspend fun previousTrace(previous: SegmentEffort, page: Details, profi
 @Composable
 internal fun SegmentAnalysis(state: AnalysisState, attempts: List<Attempt>, current: SegmentEffort, trace: SegmentTrace?,
                              complete: Boolean, history: SegmentBoard, page: Details, profile: Profile?,
-                             route: Route?, tiles: TileSource?, demo: Boolean, expired: () -> Unit,
+                             route: Route?, tiles: TileSource?, demo: Boolean, expired: () -> Unit, segmentId: String,
                              replace: (Int) -> Unit, reorder: (List<SegmentEffort>) -> Unit,
                              remove: (SegmentEffort) -> Unit, open: (Attempt) -> Unit) {
     var loading by remember { mutableStateOf(false) }
@@ -149,7 +150,7 @@ internal fun SegmentAnalysis(state: AnalysisState, attempts: List<Attempt>, curr
                 }
                 loading = true
                 state.traces[row.id] = try {
-                    previousTrace(row, page, profile, attempt.mine) { state.workouts[row.id] = it }
+                    previousTrace(row, page, profile, attempt.mine, segmentId) { state.workouts[row.id] = it }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: LoginRequired) {
@@ -330,8 +331,7 @@ private fun ComparisonLine(attempt: Attempt, first: Boolean, time: Double?, trac
                 .clickable(onClickLabel = "Детали тренировки", onClick = details))
             Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(attempt.label, Modifier.weight(1f, fill = false), fontWeight = FontWeight.SemiBold, fontSize = 14.sp,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    AthleteName(attempt.label, 14.sp, Modifier.weight(1f, fill = false), weight = FontWeight.SemiBold)
                     val badge = when {
                         attempt.record -> "PR"
                         !attempt.mine && row.rank != null -> "№ ${row.rank}"
@@ -403,7 +403,7 @@ private fun AttemptDialog(attempt: Attempt, sport: String, demo: Boolean, expire
             Row(verticalAlignment = Alignment.CenterVertically) {
                 AttemptAvatar(attempt, false, 40)
                 Column(Modifier.padding(start = 12.dp)) {
-                    Text(attempt.name, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    AthleteName(attempt.name, 17.sp, weight = FontWeight.Bold)
                     Text(attempt.label, fontSize = 13.sp, color = Color.LightGray, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }

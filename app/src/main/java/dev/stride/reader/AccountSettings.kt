@@ -1,6 +1,9 @@
 package dev.stride.reader
 
 import android.util.Patterns
+import android.view.Window
+import android.view.WindowManager.LayoutParams.FLAG_SECURE
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
@@ -12,31 +15,28 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.SecureFlagPolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-fun SettingsButton(session: Session) {
-    var show by remember { mutableStateOf(false) }
-    IconButton(onClick = { show = true }) {
-        Icon(Icons.Default.Settings, "Настройки")
-    }
-    if (show) AccountSettings(session) { show = false }
+internal fun SettingsButton(open: () -> Unit) {
+    IconButton(onClick = open) { Icon(Icons.Default.Settings, "Настройки") }
 }
 
 @Composable
-internal fun AccountSettings(session: Session, close: () -> Unit) {
+internal fun AccountSettings(session: Session, window: Window, close: () -> Unit) {
+    DisposableEffect(window) {
+        val secure = window.attributes.flags and FLAG_SECURE != 0
+        window.addFlags(FLAG_SECURE)
+        onDispose { if (!secure) window.clearFlags(FLAG_SECURE) }
+    }
     val scope = rememberCoroutineScope()
     val mapStore = rememberMapStore()
     var maps by remember { mutableStateOf(MapSettings()) }
@@ -116,99 +116,85 @@ internal fun AccountSettings(session: Session, close: () -> Unit) {
         }
     }
 
-    AlertDialog(
-        shape = RoundedCornerShape(16.dp),
-        containerColor = MaterialTheme.colorScheme.surface,
-        properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
-        onDismissRequest = { if (!busy) close() },
-        title = { Text(if (reset) "Удалить данные входа?" else "Настройки", fontWeight = FontWeight.Bold) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    fun back() {
+        if (busy) return
+        if (reset) {
+            reset = false
+            error = ""
+        } else close()
+    }
+    BackHandler { back() }
+    val colors = MaterialTheme.colorScheme
+    Surface(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+            TopBar(if (reset) "Данные входа" else "Настройки", ::back) {
+                TextButton(enabled = !busy, onClick = ::applyChanges) {
+                    Text(if (reset) "Удалить" else "Сохранить",
+                        color = if (reset) colors.error else colors.primary, fontWeight = FontWeight.Bold)
+                }
+            }
+            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
+            else HorizontalDivider(color = colors.outlineVariant)
+            if (error.isNotEmpty()) Text(error, Modifier.widthIn(max = 680.dp).fillMaxWidth().padding(16.dp),
+                color = colors.error)
+            Column(Modifier.widthIn(max = 680.dp).fillMaxWidth().verticalScroll(rememberScrollState())
+                .padding(16.dp)) {
                 if (reset) {
-                    Text("Email и пароль будут удалены с этого телефона. Приложение завершит сеанс.")
-                } else {
-                    Text("Вход в Strava", style = MaterialTheme.typography.titleMedium)
-                    if (accountReadFailed) {
-                        Text("Не удалось прочитать данные входа. Удалите их и сохраните заново.",
-                            color = MaterialTheme.colorScheme.error)
-                    }
-                    OutlinedTextField(
-                        modifier = Modifier.fillMaxWidth(),
-                        value = email, onValueChange = { email = it; error = "" },
-                        label = { Text("Email Strava") }, singleLine = true, enabled = !busy,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Next)
-                    )
-                    OutlinedTextField(
-                        modifier = Modifier.fillMaxWidth(),
-                        value = password, onValueChange = { password = it; error = "" },
-                        label = { Text(if (keepPassword) "Новый пароль" else "Пароль") },
-                        placeholder = { if (keepPassword) Text("Оставить сохранённый") },
-                        singleLine = true, enabled = !busy,
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done)
-                    )
-                    Text(if (keepPassword) "Оставьте поле пустым, чтобы сохранить текущий пароль."
-                        else "Данные хранятся на этом телефоне в зашифрованном виде.",
-                        style = MaterialTheme.typography.bodySmall)
-                    if (savedEmail.isNotEmpty() || accountReadFailed) {
-                        TextButton(onClick = { reset = true; error = "" }, enabled = !busy) {
-                            Text("Удалить данные входа", color = MaterialTheme.colorScheme.error)
-                        }
-                    }
-                    HorizontalDivider()
-                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                        .toggleable(useMapy, enabled = !busy && !removeKey, role = Role.Checkbox) {
-                            useMapy = it
-                            error = ""
-                        }, verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(useMapy, onCheckedChange = null, enabled = !busy && !removeKey)
-                        Spacer(Modifier.width(12.dp))
-                        Text("Использовать Mapy.com", style = MaterialTheme.typography.titleMedium)
-                    }
-                    if (!removeKey) {
-                        OutlinedTextField(
-                            modifier = Modifier.fillMaxWidth(),
-                            value = mapKey, onValueChange = { mapKey = it.trim(); error = "" },
-                            label = { Text("API-ключ Mapy.com") },
-                            placeholder = { if (maps.hasKey) Text("Оставить сохранённый") },
-                            singleLine = true, enabled = !busy,
-                            visualTransformation = PasswordVisualTransformation(),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done)
-                        )
-                    }
-                    Text(when {
-                        removeKey -> "При сохранении ключ будет удалён."
-                        mapReadFailed -> "Не удалось прочитать ключ. Введите его заново."
-                        maps.hasKey && mapKey.isEmpty() -> "Ключ сохранён. Для замены введите новый."
-                        else -> "Для Mapy.com нужен ключ проекта."
-                    } + if (useMapy) "" else " Сейчас выбрана OpenStreetMap.",
-                        style = MaterialTheme.typography.bodySmall)
-                    if (maps.hasKey || mapReadFailed) {
-                        TextButton(onClick = {
-                            removeKey = !removeKey
-                            useMapy = !removeKey && maps.enabled
-                            mapKey = ""
-                            error = ""
-                        }, enabled = !busy) {
-                            Text(if (removeKey) "Вернуть ключ" else "Удалить ключ Mapy.com")
-                        }
+                    Text("Удалить данные входа?", style = MaterialTheme.typography.titleMedium)
+                    Text("Email и пароль будут удалены с этого телефона. Приложение завершит сеанс.",
+                        Modifier.padding(vertical = 8.dp))
+                    TextButton(onClick = ::back, enabled = !busy) { Text("Отмена") }
+                    return@Column
+                }
+                Text("Вход в Strava", style = MaterialTheme.typography.titleMedium)
+                if (accountReadFailed) {
+                    Text("Не удалось прочитать данные входа. Удалите их и сохраните заново.", color = colors.error)
+                }
+                CompactTextField(email, { email = it; error = "" }, "Email Strava", enabled = !busy,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Next))
+                val secret = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done)
+                CompactTextField(password, { password = it; error = "" }, if (keepPassword) "Новый пароль" else "Пароль",
+                    enabled = !busy, visualTransformation = PasswordVisualTransformation(), keyboardOptions = secret)
+                Text(if (keepPassword) "Оставьте поле пустым, чтобы сохранить текущий пароль."
+                    else "Данные хранятся на этом телефоне в зашифрованном виде.",
+                    style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                if (savedEmail.isNotEmpty() || accountReadFailed) {
+                    TextButton(onClick = { reset = true; error = "" }, enabled = !busy) {
+                        Text("Удалить данные входа", color = colors.error)
                     }
                 }
-                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
+                HorizontalDivider(Modifier.padding(top = 8.dp), color = colors.outlineVariant)
+                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    .toggleable(useMapy, enabled = !busy && !removeKey, role = Role.Checkbox) {
+                        useMapy = it
+                        error = ""
+                    }, verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(useMapy, onCheckedChange = null, enabled = !busy && !removeKey)
+                    Spacer(Modifier.width(12.dp))
+                    Text("Использовать Mapy.com", style = MaterialTheme.typography.titleMedium)
+                }
+                if (!removeKey) {
+                    CompactTextField(mapKey, { mapKey = it.trim(); error = "" }, "API-ключ Mapy.com",
+                        enabled = !busy, visualTransformation = PasswordVisualTransformation(), keyboardOptions = secret)
+                }
+                Text(when {
+                    removeKey -> "При сохранении ключ будет удалён."
+                    mapReadFailed -> "Не удалось прочитать ключ. Введите его заново."
+                    maps.hasKey && mapKey.isEmpty() -> "Ключ сохранён. Для замены введите новый."
+                    else -> "Для Mapy.com нужен ключ проекта."
+                } + if (useMapy) "" else " Сейчас выбрана OpenStreetMap.",
+                    style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                if (maps.hasKey || mapReadFailed) {
+                    TextButton(onClick = {
+                        removeKey = !removeKey
+                        useMapy = !removeKey && maps.enabled
+                        mapKey = ""
+                        error = ""
+                    }, enabled = !busy) {
+                        Text(if (removeKey) "Вернуть ключ" else "Удалить ключ Mapy.com")
+                    }
+                }
             }
-        },
-        confirmButton = {
-            Button(enabled = !busy, onClick = { applyChanges() }, shape = ButtonShape,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (reset) MaterialTheme.colorScheme.error else Orange,
-                    contentColor = Color.White
-                )) {
-                Text(if (reset) "Удалить" else "Сохранить", fontWeight = FontWeight.Bold)
-            }
-        },
-        dismissButton = {
-            TextButton(enabled = !busy, onClick = { if (reset) reset = false else close() }) { Text("Отмена") }
         }
-    )
+    }
 }

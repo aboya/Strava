@@ -5,17 +5,32 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.google.gson.stream.JsonReader
 import org.jsoup.Jsoup
+import kotlin.math.roundToInt
 
 internal data class ResultRow(
     val title: String,
-    val values: String,
+    private val details: String,
     val rank: Int? = null,
     val crown: Boolean = false,
     val note: String = "",
     val starred: Boolean = false,
-    val segment: Segment? = null
+    val segment: Segment? = null,
+    val range: IntRange? = segment?.effort?.range,
+    val watts: Int? = segment?.effort?.watts,
+    val pulse: Int? = segment?.effort?.pulse,
+    val estimated: Boolean = false
 ) {
+    val values get() = listOfNotNull(details.ifBlank { null }, pulse?.let { "$it bpm" },
+        watts?.let { if (estimated) "≈ $it Вт" else "$it Вт" }).joinToString("    ")
     val awarded get() = rank != null || crown || note.isNotEmpty()
+
+    fun withMeasurements(streams: SegmentStreams): ResultRow {
+        if (range == null || watts != null && (segment == null || pulse != null)) return this
+        val stats = streams.interval(range) ?: return this
+        return copy(watts = watts ?: stats.power?.roundToInt(),
+            estimated = watts == null && streams.estimated,
+            pulse = pulse ?: stats.pulse.takeIf { segment != null })
+    }
 }
 
 internal data class WorkoutResults(
@@ -60,17 +75,19 @@ internal object ResultParser {
                 ?.takeIf { it > 0 }
             val crown = sprite in setOf("kom", "qom", "cr", "segment-effort-1") ||
                 rank == 1 && e.text("entry_type").lowercase() in setOf("kom", "qom", "cr", "overall", "course_record")
+            val segment = Segment.parse(e, name, awards[e.text("id")], activityDate)
             ResultRow(name, listOf(e.text("distance").plain(), time, e.text("avg_speed").plain())
                 .filter { it.isNotBlank() }.joinToString("    "), rank, crown,
                 e.text("achievement_description").plain(), e.text("starred_by_current_athlete") == "true",
-                Segment.parse(e, name, awards[e.text("id")], activityDate))
+                segment, watts = segment?.effort?.watts ?: e.effortWatts(),
+                pulse = segment?.effort?.pulse ?: e.effortPulse())
         }
     }
 
-    // Skip location, heart rate and other potentially large streams when reading best efforts.
+    // Best efforts have their own stream indices. Skip location and other unused streams.
     private class Response(val activities: List<ActivityData>?)
     private class ActivityData(val achievements: List<JsonObject>?, val bestEfforts: List<JsonObject>?, val streams: Streams?)
-    private class Streams(val distance: List<Double?>?)
+    private class Streams(val distance: List<Double?>?, val time: List<Double?>?, val power: List<Double?>?)
     private val gson = Gson()
 
     private val medals = listOf("AllTimeBestEffortFirst", "AllTimeBestEffortSecond", "AllTimeBestEffortThird")
@@ -91,14 +108,19 @@ internal object ResultParser {
             val rank = medals.indexOf(award.text("achievementEntityType")) + 1
             if (rank == 0) null else award.text("entityId") to rank
         }.toMap()
-        fun meters(index: String) = index.toIntOrNull()?.let { activity.streams?.distance?.getOrNull(it) }
+        val streams = activity.streams
         return activity.bestEfforts.orEmpty().mapNotNull { e ->
             val type = e.child("bestEffortTypeData") ?: return@mapNotNull null
             val name = type.text("displayText").ifBlank { return@mapNotNull null }
             if (type.child("category")?.text("typeValue") != "Distance") return@mapNotNull null
             val seconds = e.text("value").toDoubleOrNull()?.takeIf { it > 0 && it.isFinite() } ?: return@mapNotNull null
-            val start = meters(e.text("streamStartIndex"))
-            val end = meters(e.text("streamEndIndex"))
+            val first = e.text("streamStartIndex").toIntOrNull()
+            val last = e.text("streamEndIndex").toIntOrNull()
+            val range = if (first != null && first >= 0 && last != null && last > first) first..last else null
+            val start = range?.let { streams?.distance?.getOrNull(it.first) }
+            val end = range?.let { streams?.distance?.getOrNull(it.last) }
+            val watts = if (range != null && streams?.time != null && streams.power != null)
+                intervalStats(range, streams.time, streams.power)?.power?.roundToInt() else null
             val pace = if (start != null && end != null && end > start)
                 "    " + duration(seconds * 1000 / (end - start)) + " /km" else ""
             val rank = ranks[e.text("id")]
@@ -108,7 +130,7 @@ internal object ResultParser {
                 3 -> "3-й результат за всё время"
                 else -> ""
             }
-            ResultRow(name, duration(seconds) + pace, rank, note = note)
+            ResultRow(name, duration(seconds) + pace, rank, note = note, range = range, watts = watts)
         }
     }
 }
