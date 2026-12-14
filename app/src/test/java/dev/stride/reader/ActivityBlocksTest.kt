@@ -60,6 +60,34 @@ class ActivityBlocksTest {
         assertThrows(IllegalArgumentException::class.java) { action.confirmed(item, "{}") }
     }
 
+    @Test fun feedAchievementsAndHighlights() {
+        fun entry(id: Int, awards: String, highlight: String) = """{"entity":"Activity","cursorData":{"updated_at":$id},
+            "activity":{"id":$id,"type":"Run","segAndBestEffortAchievements":$awards,"maharajAchievement":$highlight}}"""
+        val shown = listOf("icon-at-pr-3", "icon-at-kom-5", "icon-at-pr-1", "icon-at-kom-1", "icon-at-pr-2", "icon-other")
+        val sprites = (shown.map { it to "null" } + ("icon-at-pr-1" to "true"))
+            .joinToString(",") { (sprite, hidden) -> """{"sprite":"$sprite","hidden":$hidden}""" }
+        val page = FeedParser.parse("""{"athleteId":"7","entries":[
+            ${entry(3, "[$sprites]", """{"type":"segment_effort_top_ten","text":"A became <b>5th</b> &amp; more",
+                "image":"//example.org/assets/svg/icon-segment-effort-05-abc.svg"}""")},
+            ${entry(2, "[]", """{"type":"local_legend","text":"Legend","subtitle":"90 days","image":"//example.org/icon-local-legends-x.svg"}""")},
+            ${entry(1, "[]", """{"type":"challenge_completion","text":"Done","image":"https://example.org/c.png"}""")}]}""")!!
+        val (ranked, legend, challenge) = page.workouts
+        assertEquals(listOf(Award(AwardKind.MEDAL, 3), Award(AwardKind.TROPHY, 5), Award(AwardKind.MEDAL, 1),
+            Award(AwardKind.CROWN), Award(AwardKind.MEDAL, 2), Award(AwardKind.BADGE)), ranked.awards)
+        assertEquals(Highlight(Award(AwardKind.TROPHY, 5), "A became 5th & more", ""), ranked.highlight)
+        assertEquals(listOf(Award(AwardKind.CROWN), Award(AwardKind.TROPHY), Award(AwardKind.MEDAL, 1)),
+            ranked.awards.summary(ranked.highlight))
+        assertEquals(Highlight(Award(AwardKind.LEGEND), "Legend", "90 days"), legend.highlight)
+        assertEquals(listOf(Award(AwardKind.LEGEND)), legend.awards.summary(legend.highlight))
+        assertNull(challenge.highlight)
+        assertEquals("Done", challenge.challenge?.text)
+        assertTrue(challenge.awards.isEmpty())
+        assertEquals(Award(AwardKind.CROWN), Highlight.parse(JsonParser.parseString(
+            """{"type":"all","text":"CR","image":"//x/icon-segment-effort-01.svg"}""").asJsonObject)?.award)
+        assertEquals(Award(AwardKind.MEDAL, 1), Highlight.parse(JsonParser.parseString(
+            """{"type":"all_time_best_effort","text":"Longest","image":"//x/icon-best-effort-01-f.svg"}""").asJsonObject)?.award)
+    }
+
     @Test fun interpolatedBoundariesPausesAndPartialKilometers() {
         val result = parseProfile("""{
             "distance":[0,800,800,1200,1550],"time":[0,240,300,400,470],

@@ -37,12 +37,13 @@ class TrainingTest {
         }
     }
 
-    @Test fun renamedCompetitionComesFirstAndRespectsSportRestrictions() {
-        val options = TrainingOptions(allowed = mapOf("15" to setOf("Tennis"), "1" to setOf("Run")))
-        assertEquals("Гонка", options.tags("").values.first())
-        assertEquals("Гонка", options.tags("Tennis")["15"])
-        assertEquals("Соревнование", options.tags("Run").values.first())
-        assertFalse("15" in options.tags("Run"))
+    @Test fun competitionIsCalledRaceAndRespectsSportRestrictions() {
+        val options = TrainingOptions(allowed = mapOf("1" to setOf("Run")))
+        assertEquals("1" to "Гонка", options.tags("").entries.first().toPair())
+        assertEquals("Гонка", options.tags("Run")["1"])
+        assertFalse("1" in options.tags("Tennis"))
+        assertFalse("Соревнование" in trainingTags.values)
+        assertFalse("15" in trainingTags)
     }
 
     @Test fun gearAndTagChoicesFollowTheSport() {

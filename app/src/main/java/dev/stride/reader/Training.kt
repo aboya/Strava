@@ -17,8 +17,7 @@ internal enum class TrainingOrder(val field: String, val label: String) {
 }
 
 internal val trainingTags = linkedMapOf(
-    "15" to "Гонка",
-    "1" to "Соревнование", "2" to "Тренировка", "0" to "Длинный бег", "3" to "На работу",
+    "1" to "Гонка", "2" to "Тренировка", "0" to "Длинный бег", "3" to "На работу",
     "14" to "Благотворительность", "12" to "Восстановление", "16" to "С ребёнком",
     "13" to "С питомцем"
 )
