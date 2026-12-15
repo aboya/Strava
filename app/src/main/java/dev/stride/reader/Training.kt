@@ -5,12 +5,15 @@ import com.google.gson.JsonParser
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.jsoup.Jsoup
 import java.time.Instant
+import java.time.OffsetDateTime
+import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
 
 internal const val TRAINING = "$ORIGIN/athlete/training"
+internal val raceTags = setOf("1", "15") // Race and Competition in the training list.
 internal enum class TrainingOrder(val field: String, val label: String) {
     DATE("start_date_local", "Дата"), TIME("moving_time", "Время"),
     DISTANCE("distance", "Дистанция"), ELEVATION("elev_gain", "Набор")
@@ -103,7 +106,16 @@ internal data class TrainingOptions(
     }
 }
 
-internal data class TrainingPage(val rows: List<Workout>, val total: Int, val next: Int?, val filteredLocally: Boolean = false) {
+internal data class TrainingStat(
+    val id: String, val sport: String, val start: Long?, val local: Long?,
+    val seconds: Long?, val meters: Double?, val race: Boolean?
+) {
+    fun instant(zone: ZoneId): Instant? = start?.let(Instant::ofEpochSecond)
+        ?: local?.let { Instant.ofEpochSecond(it).atOffset(ZoneOffset.UTC).toLocalDateTime().atZone(zone).toInstant() }
+}
+
+internal data class TrainingPage(val rows: List<Workout>, val total: Int, val next: Int?, val filteredLocally: Boolean = false,
+                                val stats: List<TrainingStat> = emptyList()) {
     companion object {
         fun parse(json: String, requested: Int, filter: TrainingFilter = TrainingFilter()): TrainingPage {
             val data = JsonParser.parseString(json).asJsonObject
@@ -113,25 +125,39 @@ internal data class TrainingPage(val rows: List<Workout>, val total: Int, val ne
             require(page == requested && size > 0 && total >= 0)
             val models = data.getAsJsonArray("models")
             val gear = filter.gear
+            val stats = mutableListOf<TrainingStat>()
             val rows = models.mapNotNull {
                 val row = it.asJsonObject
                 // Rides can also have an athlete_gear_id. Only bike_id identifies a bicycle.
                 if (gear != null && (row["sport_type"]?.asString != filter.effectiveSport ||
                     row[gear.kind.field]?.takeIf { id -> id.isJsonPrimitive }?.asString != gear.id)) null
-                else workout(row)
+                else workout(row, stats)
             }
             val next = if (models.size() > 0 && page.toLong() * size < total) page + 1 else null
-            return TrainingPage(rows, total, next, rows.size != models.size())
+            return TrainingPage(rows, total, next, rows.size != models.size(), stats)
         }
 
         private val clock = DateTimeFormatter.ofPattern("HH:mm")
-        private fun workout(row: JsonObject): Workout {
+        private val compactOffset = Regex("""([+-]\d\d)(\d\d)$""")
+
+        private fun workout(row: JsonObject, stats: MutableList<TrainingStat>): Workout {
             fun value(key: String) = row[key]?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
             fun number(key: String) = value(key).toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0 }
             val id = value("id_str").ifEmpty { value("id") }
             require(id.matches(Regex("[0-9]{1,20}")))
             val sport = value("sport_type")
-            val local = value("start_date_local_raw").toLongOrNull()?.let { Instant.ofEpochSecond(it).atOffset(ZoneOffset.UTC) }
+            val localSeconds = value("start_date_local_raw").toLongOrNull()
+            val local = localSeconds?.let { Instant.ofEpochSecond(it).atOffset(ZoneOffset.UTC) }
+            // start_time is absolute (+0000 in the captured pages). The sort key encodes wall time as UTC.
+            val start = value("start_time").takeIf { it.isNotBlank() }?.let {
+                runCatching { OffsetDateTime.parse(it.replace(compactOffset, "$1:$2")).toEpochSecond() }.getOrNull()
+            }
+            val tags = row["tags"]?.takeIf { it.isJsonObject }?.asJsonObject
+            // Both fields come with every row of the captured pages. Without them the tag is unknown.
+            val race = if (tags == null && !row.has("selected_tag_type")) null else value("selected_tag_type") in raceTags ||
+                raceTags.any { tags?.get(it)?.takeIf { v -> v.isJsonPrimitive }?.asBoolean == true }
+            stats += TrainingStat(id, sport, start, localSeconds, number("moving_time_raw")?.toLong(),
+                number("distance_raw"), race)
             val date = local?.let { calendarDate(it.toLocalDate()) + " · " + clock.format(it) } ?: value("start_date")
             val metrics = buildList {
                 number("distance_raw")?.let {

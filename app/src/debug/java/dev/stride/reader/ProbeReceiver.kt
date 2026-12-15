@@ -1,5 +1,6 @@
 package dev.stride.reader
 
+import dev.stride.reader.activity.ActivityStore
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -15,6 +16,8 @@ class ProbeReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (!isOrderedBroadcast) return
         val reply = goAsync()
+        // The broadcast can start the process without MainActivity.
+        ActivityStore.attach(context)
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 val json = withTimeout(40_000) {

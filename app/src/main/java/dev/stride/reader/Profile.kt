@@ -47,9 +47,10 @@ internal fun summaryMetrics(item: Workout, profile: Profile?): List<Metric> {
     if (item.sport !in listOf("Бег", "Трейл", "Ходьба", "Поход", "VirtualRun")) return item.metrics
     val moving = profile?.takeIf { it.moving > 0 }
     val gap = moving?.adjusted?.let { duration(moving.moving * 1000 / it) + " /км" }
-    val result = buildList {
+    // Keep a pair of cells per row even before the streams arrive or when a sensor is absent.
+    return buildList {
         fun metric(label: String, value: String?) {
-            if (!value.isNullOrBlank()) add(Metric(label, value))
+            add(Metric(label, value?.takeIf { it.isNotBlank() } ?: "—"))
         }
         metric("Дистанция", item.stat("Дистанция") ?: profile?.let { String.format(Locale.ROOT, "%.2f км", it.distance / 1000) })
         metric("Набор высоты", item.stat("Набор высоты") ?: profile?.gain?.let { "$it м" })
@@ -58,7 +59,6 @@ internal fun summaryMetrics(item: Workout, profile: Profile?): List<Metric> {
         metric("Средний GAP", item.stat("GAP") ?: gap)
         metric("Калории", item.stat("Калории")?.let { if (it.any(Char::isLetter)) it else "$it ккал" })
     }
-    return result.ifEmpty { item.metrics }
 }
 
 // A lap provides a mean, placed at its midpoint, and sometimes an average grade.

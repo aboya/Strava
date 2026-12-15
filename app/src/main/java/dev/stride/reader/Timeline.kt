@@ -79,6 +79,7 @@ private fun WorkoutDetail(session: Session, state: TimelineState, current: Worko
         }
     ) { saved, changes ->
         if (state.demo) state.demoChanges = changes
+        saved.id?.let { state.store.edited(it, changes) }
         state.replace(current) { it.copy(title = saved.title, description = saved.description, sport = saved.sport, gear = saved.gear) }
     }
 }
@@ -129,7 +130,7 @@ private fun FeedPage(session: Session, state: TimelineState, settings: () -> Uni
         when {
             calendar -> store.calendar.reload()
             training.open -> training.refresh()
-            state.pending == null -> store.refreshInBackground(tab, session::expired)
+            state.pending == null -> store.refreshInBackground(tab, session::expired, forceWeek = true)
         }
     }
     fun closeSearch() {
@@ -192,7 +193,7 @@ private fun FeedList(session: Session, state: TimelineState) {
     val tab = store.tab
     val view = state.view
     val favorites = if (state.favoritesOpen) LocalFavorites.current.ids else null
-    val refresh = { store.refreshInBackground(tab, session::expired) }
+    val refresh = { store.refreshInBackground(tab, session::expired, forceWeek = true) }
     // A tab first opened in this run asks for its first page. Cached entries show meanwhile.
     LaunchedEffect(tab) {
         if (demo || tab.checkedAt != 0L || tab.refreshing) return@LaunchedEffect
@@ -247,6 +248,9 @@ private fun FeedList(session: Session, state: TimelineState) {
             verticalArrangement = Arrangement.spacedBy(8.dp),
             contentPadding = PaddingValues(bottom = 16.dp)
         ) {
+            if (!demo && tab.type == FeedType.MINE && favorites == null && !view.searching) item(key = "week") {
+                WeeklyCard(tab) { store.loadWeek(force = true) }
+            }
             if (workouts.isEmpty() && feed != null && !tab.busy && (query.isNotBlank() || feed.next == null)) item(key = "empty") {
                 ProfileNotice(when {
                     query.isNotBlank() -> "Совпадений в загруженной ленте нет."

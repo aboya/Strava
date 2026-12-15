@@ -1,5 +1,6 @@
 package dev.stride.reader
 
+import dev.stride.reader.activity.ActivityApi
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -56,6 +57,46 @@ internal fun WorkoutMap(item: Workout, demo: Boolean, modifier: Modifier = Modif
     image?.let { Image(it, "Маршрут", size, contentScale = ContentScale.Crop) }
 }
 
+internal val Workout.hasEfforts get() = sport in setOf("Бег", "Трейл", "VirtualRun", "Велосипед", "Велотренажёр")
+
+internal data class Measurements(val profile: Profile?, val device: List<Split> = emptyList(), val error: String? = null)
+
+internal const val DETAIL_MAP_HEIGHT = 260
+internal const val DETAIL_PROGRESS_HEIGHT = 4
+internal fun detailReady(measured: Measurements?, results: WorkoutResults, enriched: Boolean) =
+    measured != null && !results.loading && (measured.profile?.streams == null || enriched)
+
+// Publish one table once we know whether the device laps or the kilometre splits will be used.
+internal suspend fun measurements(page: Details): Measurements {
+    val activity = page.workout
+    var error: String? = null
+    val profile = try {
+        ActivityApi.profile(activity, page.streams, keepStreams = page.segments.isNotEmpty() ||
+            page.hasRoute || activity.hasEfforts || page.showLaps)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (failure: Exception) {
+        error = when (failure) {
+            is HttpFailure -> "HTTP ${failure.status}"
+            is LoginRequired -> "Требуется вход"
+            is java.io.IOException -> "Ошибка сети"
+            else -> "Неизвестный формат данных"
+        }
+        null
+    }
+    val laps = if (page.showLaps && (activity.usesShoes || profile == null)) {
+        try {
+            ActivityApi.laps(page, profile?.streams)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    } else null
+    return if (profile == null && laps != null) Measurements(laps)
+        else Measurements(profile, laps?.splits.orEmpty(), error)
+}
+
 @Composable
 internal fun WorkoutScreen(
     item: Workout,
@@ -83,10 +124,7 @@ internal fun WorkoutScreen(
     var showingFlyby by remember(item.id) { mutableStateOf(false) }
     var resultAttempt by remember { mutableIntStateOf(0) }
     val scroll = rememberLazyListState()
-    var profile by remember { mutableStateOf<Profile?>(null) }
-    var deviceSplits by remember { mutableStateOf(emptyList<Split>()) }
     var showDeviceSplits by rememberSaveable(item.id) { mutableStateOf(true) }
-    var streamError by remember { mutableStateOf<String?>(null) }
     var retry by remember { mutableIntStateOf(0) }
     val lapSelection = remember(item.id, attempt, retry) { SplitSelection() }
     val kmSelection = remember(item.id, attempt, retry) { SplitSelection() }
@@ -96,7 +134,7 @@ internal fun WorkoutScreen(
             details = if (demo) Details(item, item.mine, segments = if (item.mine) sampleSegments() else emptyList(),
                 companions = if (item.mine)
                 demoPeople.map { CompanionAthlete(it.name, it.avatar, it.id) } else emptyList(), hasRoute = item.mine)
-            else Workouts.details(item).also { fresh(it.workout) }
+            else ActivityApi.details(item).also { fresh(it.workout) }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: LoginRequired) {
@@ -108,42 +146,18 @@ internal fun WorkoutScreen(
 
     val activity = details?.workout?.copy(kudos = item.kudos, comments = item.comments, liked = item.liked,
         canLike = item.canLike, thread = item.thread) ?: item
-    val hasEfforts = activity.sport in setOf("Бег", "Трейл", "VirtualRun", "Велосипед", "Велотренажёр")
-    LaunchedEffect(details?.streams, details != null, retry) {
-        streamError = null
-        deviceSplits = emptyList()
-        val page = details ?: return@LaunchedEffect
-        if (demo) {
-            profile = if (item.mine) sampleProfile() else null
-            deviceSplits = profile?.let { sampleLaps(it) }.orEmpty()
-            return@LaunchedEffect
-        }
-        try {
-            profile = Workouts.profile(activity, page.streams, keepStreams = page.segments.isNotEmpty() ||
-                page.hasRoute || hasEfforts || page.showLaps)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (failure: Exception) {
-            streamError = when (failure) {
-                is HttpFailure -> "HTTP ${failure.status}"
-                is LoginRequired -> "Требуется вход"
-                is java.io.IOException -> "Ошибка сети"
-                else -> "Неизвестный формат данных"
-            }
-        }
-        if (page.showLaps && (activity.usesShoes || profile == null)) {
-            try {
-                val laps = Workouts.laps(page, profile?.streams)
-                if (profile == null) profile = laps
-                else deviceSplits = laps?.splits.orEmpty()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                // The kilometre table and graphs remain usable without laps.
-            }
-        }
-    }
+    val hasEfforts = activity.hasEfforts
     val page = details
+    var measured by remember(page?.streams, page != null, retry) { mutableStateOf<Measurements?>(null) }
+    LaunchedEffect(page?.streams, page != null, retry) {
+        if (page == null) return@LaunchedEffect
+        measured = if (demo) {
+            val data = if (item.mine) sampleProfile() else null
+            Measurements(data, data?.let { sampleLaps(it) }.orEmpty())
+        } else measurements(page)
+    }
+    val profile = measured?.profile
+    val deviceSplits = measured?.device.orEmpty()
     var route by remember(page?.workout?.id) { mutableStateOf<Route?>(null) }
     var routeFailed by remember { mutableStateOf(false) }
     var routeAttempt by remember { mutableIntStateOf(0) }
@@ -154,7 +168,7 @@ internal fun WorkoutScreen(
         if (page == null || !page.hasRoute || demo || route != null) return@LaunchedEffect
         routeFailed = false
         try {
-            route = Workouts.route(page)
+            route = ActivityApi.route(page)
             routeFailed = route == null
         } catch (e: CancellationException) {
             throw e
@@ -172,7 +186,7 @@ internal fun WorkoutScreen(
     LaunchedEffect(page?.streams, page != null, resultAttempt) {
         if (page == null || !rawResults.loading) return@LaunchedEffect
         rawResults = try {
-            rawResults.copy(best = Workouts.bestEfforts(page), loading = false)
+            rawResults.copy(best = ActivityApi.bestEfforts(page), loading = false)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: LoginRequired) {
@@ -184,12 +198,15 @@ internal fun WorkoutScreen(
     }
     val streams = profile?.streams
     val loaded = rawResults
-    val results by produceState(loaded, loaded, streams) {
-        value = if (streams == null) loaded else withContext(Dispatchers.Default) {
+    var enriched by remember(loaded, streams) { mutableStateOf<WorkoutResults?>(null) }
+    LaunchedEffect(loaded, streams) {
+        if (streams != null && !loaded.loading) enriched = withContext(Dispatchers.Default) {
             loaded.copy(segments = loaded.segments.map { it.withMeasurements(streams) },
                 best = loaded.best.map { it.withMeasurements(streams) })
         }
     }
+    val results = enriched ?: loaded
+    val ready = detailReady(measured, loaded, enriched != null)
     val source = if (route != null) rememberTileSource() else null
     val mapReady = demo && page?.hasRoute == true || source != null
     val mapMissing = failed || page != null && (!page.hasRoute || routeFailed)
@@ -258,7 +275,9 @@ internal fun WorkoutScreen(
                         IconButton(enabled = !busy, onClick = { editing = true }) { Icon(Icons.Default.Edit, "Редактировать") }
                     }
                 }
-                if (details == null && !failed || busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
+                Box(Modifier.fillMaxWidth().height(DETAIL_PROGRESS_HEIGHT.dp)) {
+                    if (details == null && !failed || busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
+                }
                 LazyColumn(Modifier.widthIn(max = 680.dp).fillMaxWidth(), state = scroll,
                     contentPadding = PaddingValues(bottom = 24.dp)) {
                     if (failed) item {
@@ -266,14 +285,14 @@ internal fun WorkoutScreen(
                             Text("Не удалось обновить детали. Повторить")
                         }
                     }
-                    item {
-                        Summary(activity, profile, busy, like, likers, comments, timeline.author(activity), timeline::openAthlete,
+                    item(key = "summary") {
+                        Summary(activity, profile, page == null && !failed, busy, like, likers, comments, timeline.author(activity), timeline::openAthlete,
                             page?.companions.orEmpty(), { index ->
                                 timeline.layers += Layer.Photos(activity.photos, index, emptyMap())
                             }, { showingFlyby = true }) { showingGroup = true }
                     }
                     // Lap means replace the streams without a notice.
-                    val failure = streamError.takeIf { profile?.byLap != true }
+                    val failure = measured?.error
                     if (failure == "HTTP 403") item {
                         Text("Strava не предоставила доступ к измерениям этой тренировки.",
                             Modifier.padding(16.dp), fontSize = 14.sp, color = dark.onSurfaceVariant)
@@ -298,22 +317,31 @@ internal fun WorkoutScreen(
                         if (data.power.isNotEmpty()) item(key = "power") { Section { Graph(data, Channel.POWER) } }
                         if (onFoot && data.pace.isNotEmpty()) item(key = "pace") { Section { Graph(data, Channel.PACE) } }
                     }
+                    if (page != null && !ready) {
+                        item(key = "loading") {
+                            Box(Modifier.fillMaxWidth().height(100.dp), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(Modifier.size(24.dp), color = Orange, strokeWidth = 2.dp)
+                            }
+                        }
+                        return@LazyColumn
+                    }
                     if (page != null && (hasEfforts || results.segments.isNotEmpty() || results.challenges > 0)) {
                         item(key = "results") {
                             ResultsSummary(results, { resultAttempt++ }, { segment = it }) { showingResults = true }
                         }
                     }
                     if (page?.hasRoute == true) item(key = "route") {
-                        when {
-                            demo || source != null -> RouteMap(route, source, { fullMap = true },
-                                Modifier.fillMaxWidth().height(260.dp))
-                            routeFailed -> Column {
-                                WorkoutMap(activity, demo)
-                                TextButton(onClick = { routeAttempt++ }, modifier = Modifier.fillMaxWidth()) {
-                                    Text("Трек недоступен · Повторить")
+                        Box(Modifier.fillMaxWidth().height(DETAIL_MAP_HEIGHT.dp), contentAlignment = Alignment.Center) {
+                            when {
+                                demo || source != null -> RouteMap(route, source, { fullMap = true }, Modifier.fillMaxSize())
+                                routeFailed -> {
+                                    WorkoutMap(activity, demo)
+                                    Button(onClick = { routeAttempt++ }, modifier = Modifier.align(Alignment.BottomCenter)) {
+                                        Text("Трек недоступен · Повторить")
+                                    }
                                 }
+                                else -> LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
                             }
-                            else -> LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
                         }
                     }
                 }
@@ -356,7 +384,7 @@ private fun WorkoutEditor(
     LaunchedEffect(request) {
         error = null
         try {
-            val result = if (demo) demoForm(item, previous) else Workouts.editor(item)
+            val result = if (demo) demoForm(item, previous) else ActivityApi.editor(item)
             form = result
             draft = result.initial
         } catch (cancelled: CancellationException) {
@@ -391,7 +419,7 @@ private fun WorkoutEditor(
                 error = null
                 scope.launch {
                     try {
-                        if (!demo) Workouts.save(item, data, value)
+                        if (!demo) ActivityApi.save(item, data, value)
                         saved(value, value.shoeId?.let { if (it.isEmpty()) "" else data.shoes[it] })
                     } catch (cancelled: CancellationException) {
                         throw cancelled

@@ -1,5 +1,6 @@
 package dev.stride.reader
 
+import dev.stride.reader.activity.ActivityStore
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.graphics.Bitmap
@@ -52,6 +53,7 @@ class Session(private val owner: ComponentActivity) {
 
     init {
         Workouts.attach(owner.cacheDir)
+        ActivityStore.attach(owner)
     }
 
     private fun asset(name: String) = owner.assets.open(name).bufferedReader().use { it.readText() }
@@ -255,6 +257,7 @@ class Session(private val owner: ComponentActivity) {
         owner.lifecycleScope.launch {
             live.forgetAll()
             Workouts.clearImages()
+            runCatching { ActivityStore.clear() }.onFailure { Debug.log("Хранилище тренировок: ${Debug.failure(it)}") }
         }
         browser?.apply {
             stopLoading()

@@ -1,5 +1,6 @@
 package dev.stride.reader
 
+import dev.stride.reader.activity.ActivityApi
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -25,12 +26,12 @@ class WorkoutTest {
         assertNull(FeedParser.parse(page("following"), FeedType.MINE))
         val following = FeedParser.parse(page("following", "123"))!!
         assertEquals(2, following.workouts.size)
-        assertEquals("$DASHBOARD?feed_type=my_activity", Workouts.feedUrl(FeedType.MINE, null))
-        assertEquals(DASHBOARD, Workouts.feedUrl(FeedType.FOLLOWING, null))
+        assertEquals("$DASHBOARD?feed_type=my_activity", ActivityApi.feedUrl(FeedType.MINE, null))
+        assertEquals(DASHBOARD, ActivityApi.feedUrl(FeedType.FOLLOWING, null))
         assertEquals("$DASHBOARD/feed?feed_type=my_activity&athlete_id=17&before=100",
-            Workouts.feedUrl(FeedType.MINE, mine.next))
+            ActivityApi.feedUrl(FeedType.MINE, mine.next))
         assertEquals("$DASHBOARD/feed?feed_type=following&athlete_id=17&before=100&cursor=123",
-            Workouts.feedUrl(FeedType.FOLLOWING, following.next))
+            ActivityApi.feedUrl(FeedType.FOLLOWING, following.next))
         assertNull(following.append(following).next)
         assertEquals(2, following.append(following).workouts.size)
         val more = FeedParser.parse("""{"entries":[{"entity":"Activity",

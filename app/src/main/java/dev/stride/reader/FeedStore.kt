@@ -1,5 +1,6 @@
 package dev.stride.reader
 
+import dev.stride.reader.activity.ActivityApi
 import android.os.SystemClock
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.getValue
@@ -13,6 +14,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.coroutineContext
+import java.time.ZonedDateTime
 
 internal class FeedView {
     var query by mutableStateOf("")
@@ -30,6 +32,17 @@ internal class FeedTab(val type: FeedType) {
     var failed by mutableStateOf<Request?>(null)
         internal set
     val view = FeedView()
+    var week by mutableStateOf<WeekHistory?>(null)
+    var weekFailed by mutableStateOf(false)
+    var weekSports by mutableStateOf(emptySet<WeekSport>())
+    internal var weekJob: Job? = null
+
+    fun clearWeek() {
+        weekJob?.cancel()
+        week = null
+        weekFailed = false
+        weekSports = emptySet()
+    }
 
     // Wall clock of the newest server page under the loaded entries, also kept in the cache.
     internal var savedAt = 0L
@@ -46,7 +59,7 @@ internal class FeedTab(val type: FeedType) {
 internal class FeedStore(
     private val scope: CoroutineScope,
     private val cache: FeedCache?,
-    private val load: suspend (FeedType, Cursor?) -> Feed = Workouts::feed
+    private val load: suspend (FeedType, Cursor?) -> Feed = ActivityApi::feed
 ) {
     val tabs = FeedType.entries.map(::FeedTab)
     var selected by mutableIntStateOf(0)
@@ -73,13 +86,14 @@ internal class FeedStore(
             if (snapshot != null && tab.feed == null) {
                 tab.feed = Feed(snapshot.workouts, snapshot.next, athlete = snapshot.athlete, athleteStats = snapshot.athleteStats)
                 tab.savedAt = snapshot.savedAt
+                tab.week = snapshot.week
             }
         }
         return tab.feed != null
     }
 
     // The first page goes on top of loaded entries. Feed.refresh decides whether the older ones stay.
-    suspend fun refresh(tab: FeedTab) {
+    suspend fun refresh(tab: FeedTab, forceWeek: Boolean = false) {
         if (offline) return
         val job = coroutineContext[Job]
         tab.job?.takeIf { it != job }?.cancel()
@@ -89,11 +103,17 @@ internal class FeedStore(
         tab.failed = null
         try {
             val fresh = load(tab.type, null)
+            if (tab.feed != null && tab.feed?.athlete != fresh.athlete) {
+                tab.clearWeek()
+                calendar.clear()
+            }
+            val changed = tab.feed?.workouts?.firstOrNull()?.id != fresh.workouts.firstOrNull()?.id
             tab.feed = tab.feed?.refresh(fresh) ?: fresh
             tab.savedAt = System.currentTimeMillis()
             tab.checkedAt = SystemClock.elapsedRealtime()
             fresh.athlete?.let(::forget)
             save(tab)
+            if (tab.type == FeedType.MINE) loadWeek(force = forceWeek || changed)
         } catch (failure: Exception) {
             if (failure !is CancellationException) tab.failed = FeedTab.Request.REFRESH
             throw failure
@@ -106,8 +126,41 @@ internal class FeedStore(
         }
     }
 
-    fun refreshInBackground(tab: FeedTab, expired: () -> Unit) {
-        scope.launch { quietly(expired) { refresh(tab) } }
+    fun refreshInBackground(tab: FeedTab, expired: () -> Unit, forceWeek: Boolean = false) {
+        scope.launch { quietly(expired) { refresh(tab, forceWeek) } }
+    }
+
+    fun loadWeek(force: Boolean = false) {
+        val mine = get(FeedType.MINE)
+        if (offline || mine.feed == null) return
+        val window = WeekWindow(ZonedDateTime.now())
+        val cached = mine.week
+        if (!force && (mine.weekJob?.isActive == true || cached != null && cached.covers(window) &&
+                System.currentTimeMillis() - cached.checked in 0..59_999L)) return
+        mine.weekJob?.cancel()
+        mine.weekFailed = false
+        mine.weekJob = scope.launch {
+            try {
+                mine.week = weekHistory(window)
+                save(mine)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                mine.weekFailed = true
+                Debug.log("Неделя: ${Debug.failure(e)}")
+            }
+        }
+    }
+
+    fun edited(id: String, changes: Changes) {
+        calendar.edited(id, changes)
+        val mine = get(FeedType.MINE)
+        val history = mine.week ?: return
+        if (history.rows.none { it.id == id }) return
+        mine.week = history.copy(rows = history.rows.map {
+            if (it.id == id) it.copy(sport = changes.sport, race = changes.race) else it
+        })
+        scope.launch { save(mine) }
     }
 
     fun loadMore(tab: FeedTab, expired: () -> Unit) {
@@ -156,7 +209,9 @@ internal class FeedStore(
         for (tab in tabs) {
             val owner = tab.feed?.athlete ?: continue
             if (owner == athlete) continue
+            calendar.clear()
             tab.job?.cancel()
+            tab.clearWeek()
             tab.feed = null
             tab.checkedAt = 0
             scope.launch(Dispatchers.IO) { cache?.clear(tab.type) }
@@ -166,6 +221,7 @@ internal class FeedStore(
     fun clear() {
         for (tab in tabs) {
             tab.job?.cancel()
+            tab.clearWeek()
             tab.feed = null
             tab.failed = null
             tab.checkedAt = 0
@@ -186,9 +242,10 @@ internal class FeedStore(
     private suspend fun save(tab: FeedTab) {
         val feed = tab.feed ?: return
         val savedAt = tab.savedAt
+        val week = tab.week
         cache ?: return
         withContext(Dispatchers.IO) {
-            runCatching { cache.write(tab.type, feed, savedAt) }
+            runCatching { cache.write(tab.type, feed, savedAt, week) }
                 .onFailure { Debug.log("Кеш ${tab.type}: ${Debug.failure(it)}") }
         }
     }

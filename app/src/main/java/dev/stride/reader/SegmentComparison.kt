@@ -1,5 +1,6 @@
 package dev.stride.reader
 
+import dev.stride.reader.activity.ActivityApi
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -113,13 +114,13 @@ internal fun LinkedSegmentScreen(layer: Layer.LinkedSegment, timeline: TimelineS
             val details = if (timeline.demo) {
                 val segment = sampleSegments().first().segment!!.copy(effort = first)
                 Details(item, false, segments = listOf(ResultRow(segment.name, "", segment = segment)))
-            } else Workouts.details(item)
+            } else ActivityApi.details(item)
             val match = requireNotNull(details.matchSegment(layer.segmentId, first))
             val selected = if (comparison == null) match else match.copy(
                 effort = first.copy(range = match.effort.range, activityId = details.workout.id))
             loaded = LinkedEffort(details, selected, comparison)
             profile = if (timeline.demo) sampleProfile()
-                else Workouts.profile(details.workout, details.streams, keepStreams = true)
+                else ActivityApi.profile(details.workout, details.streams, keepStreams = true)
         } catch (e: CancellationException) {
             throw e
         } catch (_: LoginRequired) {

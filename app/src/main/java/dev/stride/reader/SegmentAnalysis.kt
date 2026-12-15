@@ -1,5 +1,6 @@
 package dev.stride.reader
 
+import dev.stride.reader.activity.ActivityApi
 import android.os.SystemClock
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.*
@@ -94,13 +95,13 @@ internal suspend fun previousTrace(previous: SegmentEffort, page: Details, profi
                                    loaded: (Workout) -> Unit = {}): SegmentTrace? {
     val id = Workouts.segmentActivity(previous)
     val same = id == page.workout.id
-    val details = if (same) page else Workouts.details(previous.workout(id, page.workout.sport, mine))
+    val details = if (same) page else ActivityApi.details(previous.workout(id, page.workout.sport, mine))
     Workouts.keepAvatar(details.workout)
     loaded(details.workout)
     val match = if (segmentId != null) details.matchSegment(segmentId, previous)
         else details.segments.firstOrNull { it.segment?.effort?.id == previous.id }?.segment
     val range = previous.range ?: match?.effort?.range ?: return null
-    val source = if (same) profile else Workouts.profile(details.workout, details.streams, keepStreams = true)
+    val source = if (same) profile else ActivityApi.profile(details.workout, details.streams, keepStreams = true)
     return source?.streams?.section(range)
 }
 
@@ -381,7 +382,7 @@ private fun AttemptDialog(attempt: Attempt, sport: String, demo: Boolean, expire
         if (demo) return@LaunchedEffect
         try {
             val id = Workouts.segmentActivity(row)
-            workout = Workouts.details(row.workout(id, sport, attempt.mine)).workout
+            workout = ActivityApi.details(row.workout(id, sport, attempt.mine)).workout
         } catch (e: CancellationException) {
             throw e
         } catch (_: LoginRequired) {

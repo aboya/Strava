@@ -1,5 +1,6 @@
 package dev.stride.reader
 
+import dev.stride.reader.activity.ActivityApi
 import org.junit.Assert.*
 import org.junit.Test
 import java.nio.file.Files
@@ -23,7 +24,7 @@ class FeedPagingTest {
         assertEquals(Position(650, 4500), second.workouts.last().position)
         assertEquals(Cursor("17", 100, 4500), first.append(second).next)
         assertEquals("$DASHBOARD/feed?feed_type=following&athlete_id=17&before=100&cursor=4500",
-            Workouts.feedUrl(FeedType.FOLLOWING, first.append(second).next))
+            ActivityApi.feedUrl(FeedType.FOLLOWING, first.append(second).next))
     }
 
     @Test fun onlyAnEmptyPageEndsTheFeed() {

@@ -61,7 +61,9 @@ data class Workout(
     val athleteId: String? = null,
     // Segment places and personal records from segAndBestEffortAchievements, in the site's order.
     val awards: List<Award> = emptyList(),
-    val highlight: Highlight? = null
+    val highlight: Highlight? = null,
+    // Race or Competition tag. Null when the source carries no tags.
+    val race: Boolean? = null
 )
 
 enum class FeedType(val wire: String, val label: String) {
@@ -226,6 +228,7 @@ object FeedParser {
                 add("avatarUrl", activity["athlete_avatar_url"])
             })
             for (field in listOf("type", "stats", "description")) add(field, activity[field])
+            add("tagKeys", activity["tag_keys"])
             add("deviceName", activity["device_name"])
             add("elapsedTime", activity["elapsed_time"])
             add("timeAndLocation", row["timeAndLocation"])
@@ -239,6 +242,18 @@ object FeedParser {
         val data = element?.takeIf { it.isJsonObject }?.asJsonObject ?: return null
         val updated = data.string("updated_at").toBigDecimalOrNull()?.toLong() ?: return null
         return Position(updated, data.string("rank").toBigDecimalOrNull()?.toLong())
+    }
+
+    // tagKeys comes with every observed entry, [] without tags. A race also has workoutType "race".
+    // "competition" is assumed from the tag name and has not been seen in a dump.
+    private val raceKeys = setOf("race", "competition")
+
+    internal fun race(activity: JsonObject): Boolean? {
+        val keys = activity["tagKeys"]?.takeIf { it.isJsonArray }?.asJsonArray
+            ?.mapNotNull { it.takeIf { key -> key.isJsonPrimitive }?.asString }
+        val type = activity.string("workoutType")
+        if (keys == null && type.isEmpty()) return null
+        return type in raceKeys || keys.orEmpty().any { it in raceKeys }
     }
 
     internal fun workout(activity: JsonObject): Workout {
@@ -287,6 +302,7 @@ object FeedParser {
                 child("timeAndLocation").string("displayDate")
             },
             metrics = metrics,
+            race = race(activity),
             kudos = social.string("kudosCount").toIntOrNull() ?: 0,
             comments = social.string("commentCount").toIntOrNull()
                 ?: social?.get("comments")?.takeIf { it.isJsonArray }?.asJsonArray?.size() ?: 0
