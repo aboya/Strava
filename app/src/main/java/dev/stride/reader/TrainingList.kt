@@ -1,5 +1,6 @@
 package dev.stride.reader
 
+import dev.stride.reader.activity.ActivityApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.selection.toggleable
@@ -87,7 +88,7 @@ internal fun TrainingList(state: TimelineState, expired: () -> Unit) {
     LaunchedEffect(training.options, training.optionsFailed) {
         if (training.options != null || training.optionsFailed) return@LaunchedEffect
         try {
-            training.options = if (state.demo) TrainingOptions() else Workouts.trainingOptions()
+            training.options = if (state.demo) TrainingOptions() else ActivityApi.trainingOptions()
         } catch (e: CancellationException) {
             throw e
         } catch (_: LoginRequired) {
@@ -113,7 +114,7 @@ internal fun TrainingList(state: TimelineState, expired: () -> Unit) {
                         it.title.contains(filter.keywords.trim(), true)
                 }
                 TrainingPage(rows, rows.size, null)
-            } else Workouts.training(filter, results.searchId, page)
+            } else ActivityApi.training(filter, results.searchId, page)
             results.append(data)
         } catch (e: CancellationException) {
             throw e

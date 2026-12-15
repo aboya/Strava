@@ -7,6 +7,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -15,6 +16,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -25,7 +27,7 @@ internal fun Section(content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
-internal fun Summary(item: Workout, profile: Profile?, busy: Boolean, like: () -> Unit, likers: () -> Unit,
+internal fun Summary(item: Workout, profile: Profile?, pending: Boolean, busy: Boolean, like: () -> Unit, likers: () -> Unit,
                      comments: () -> Unit, author: Person?, athlete: (Person) -> Unit,
                      companions: List<CompanionAthlete>, openPhoto: (Int) -> Unit, flyby: () -> Unit, showGroup: () -> Unit) {
     val context = LocalContext.current
@@ -39,7 +41,7 @@ internal fun Summary(item: Workout, profile: Profile?, busy: Boolean, like: () -
     }
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            AuthorAvatar(item, author, athlete, Modifier.size(48.dp))
+            AuthorAvatar(item, author.takeUnless { pending }, athlete, Modifier.size(48.dp))
             Column(Modifier.weight(1f).padding(start = 12.dp)) {
                 AthleteName(item.author, 14.sp, weight = FontWeight.Bold, maxLines = 2)
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -52,32 +54,52 @@ internal fun Summary(item: Workout, profile: Profile?, busy: Boolean, like: () -
         }
         Text(item.title, Modifier.padding(top = 24.dp, bottom = 16.dp), fontSize = 22.sp,
             letterSpacing = (-.3).sp, lineHeight = 27.sp, fontWeight = FontWeight.Bold)
-        if (item.photos.isNotEmpty()) WorkoutGallery(item.photos, openPhoto)
+        if (pending && item.photos.isNotEmpty()) Spacer(Modifier.height(88.dp))
+        else if (item.photos.isNotEmpty()) WorkoutGallery(item.photos, openPhoto)
         if (item.description.isNotBlank()) Text(item.description, Modifier.padding(bottom = 16.dp))
         item.challenge?.let { challenge ->
             Row(Modifier.fillMaxWidth().background(Color(0xFF222220), ButtonShape).padding(10.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                remoteThumbnail(challenge.image)?.let { Image(it, null, Modifier.size(36.dp)) }
+                Box(Modifier.size(36.dp)) {
+                    remoteThumbnail(challenge.image)?.let { Image(it, null, Modifier.fillMaxSize()) }
+                }
                 Column(Modifier.weight(1f)) {
                     Text(challenge.text, fontSize = 13.sp, lineHeight = 17.sp, fontWeight = FontWeight.Bold)
                     if (challenge.subtitle.isNotBlank()) Text(challenge.subtitle, fontSize = 12.sp, lineHeight = 15.sp)
                 }
                 if (challenge.url.startsWith("$ORIGIN/challenges/")) {
-                    Button(onClick = { open(challenge.url) }, colors = ButtonDefaults.buttonColors(
+                    Button(onClick = { open(challenge.url) }, enabled = !pending, colors = ButtonDefaults.buttonColors(
                         containerColor = Orange, contentColor = Color.White), contentPadding = PaddingValues(horizontal = 12.dp)) {
                         Text("Ещё", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
         }
-        for (pair in summaryMetrics(item, profile).chunked(2)) {
+        val metrics = summaryMetrics(item, profile)
+        for (pair in metrics.chunked(2)) {
             Row(Modifier.fillMaxWidth().padding(top = 14.dp)) {
                 for (metric in pair) Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(metric.label, fontSize = 12.sp, lineHeight = 16.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(metric.value, fontSize = 18.sp, lineHeight = 22.sp, fontWeight = FontWeight.Bold)
+                    Text(metric.value, fontSize = 18.sp, lineHeight = 22.sp, fontWeight = FontWeight.Bold,
+                        maxLines = if (item.usesShoes) 1 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
                 }
                 if (pair.size == 1) Spacer(Modifier.weight(1f))
             }
+        }
+        // The HTML determines the presence of gear, photos, companions and free-form text.
+        // Keep actions off the provisional layout until their positions are known.
+        if (pending) {
+            if (metrics.isEmpty()) repeat(3) {
+                Row(Modifier.fillMaxWidth().height(52.dp), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceAround) {
+                    repeat(2) { Spacer(Modifier.size(92.dp, 24.dp).background(Color(0xFF282826), RoundedCornerShape(6.dp))) }
+                }
+            }
+            repeat(if (item.mine) 3 else 2) {
+                Spacer(Modifier.padding(top = 24.dp).fillMaxWidth().height(32.dp)
+                    .background(Color(0xFF232321), RoundedCornerShape(12.dp)))
+            }
+            return@Column
         }
         if (companions.isNotEmpty() || url != null && item.mine) {
             Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {

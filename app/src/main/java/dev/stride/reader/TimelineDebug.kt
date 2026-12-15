@@ -1,5 +1,6 @@
 package dev.stride.reader
 
+import dev.stride.reader.activity.ActivityApi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -84,26 +85,26 @@ internal suspend fun TimelineState.handle(command: DebugCommand, screen: Screen)
                     (workout?.let { ", kudos в ленте=${it.kudos}" } ?: "") + "\nids=${people.map { it.id }}")
             }
             "probe_streams" -> if (workout == null) Debug.log("Тренировка ${command.id} не загружена") else {
-                val page = Workouts.details(workout)
-                val body = Workouts.streams(workout, page.streams)
+                val page = ActivityApi.details(workout)
+                val body = ActivityApi.streams(workout, page.streams)
                 Debug.log(withContext(Dispatchers.Default) { Debug.describeStreams(body, workout) })
             }
             // Any activity by id, also one not in the feed: the page, then every known stream.
             "probe_activity" -> if (command.id == null) Debug.log(Debug.USAGE) else {
                 val stub = workout ?: Workout(command.id, "?", "?", command.personName ?: "Бег", "", emptyList(), 0, 0)
-                val html = Workouts.activityHtml(command.id)
+                val html = ActivityApi.activityHtml(command.id)
                 val page = withContext(Dispatchers.Default) { WorkoutHtml.details(html, stub) }
                 Debug.log(withContext(Dispatchers.Default) { Debug.describeActivityPage(html, page) })
-                val body = Workouts.streams(page.workout, page.streams, probeStreams)
+                val body = ActivityApi.streams(page.workout, page.streams, probeStreams)
                 Debug.log("Все потоки: " + withContext(Dispatchers.Default) { Debug.describeStreams(body, page.workout) })
                 // The set the workout screen asks for, which depends on the sport.
-                val usual = Workouts.streams(page.workout, page.streams)
+                val usual = ActivityApi.streams(page.workout, page.streams)
                 Debug.log("Как на экране: " + withContext(Dispatchers.Default) { Debug.describeStreams(usual, page.workout) })
             }
             // The calendar page of a year: counts and sport types per month, no names.
             "calendar" -> {
                 val year = command.id?.toIntOrNull() ?: java.time.YearMonth.now().year
-                val data = Workouts.calendar(year)
+                val data = ActivityApi.calendar(year)
                 Debug.log("Календарь $year: дней=${data.days.size} тренировок=${data.days.values.sumOf { it.size }}" +
                     data.days.entries.groupBy { it.key.monthValue }.entries.joinToString("") { (month, days) ->
                         "\n  $month: дней=${days.size} тренировок=${days.sumOf { it.value.size }} " +
@@ -115,7 +116,7 @@ internal suspend fun TimelineState.handle(command: DebugCommand, screen: Screen)
                 openFromCalendar(CalendarEntry(command.id, command.personName ?: "?", "Бег"), java.time.LocalDate.now())
                 Debug.log("Открыта ${selected?.id}, вне ленты=${outside != null}")
             }
-            "segment_check" -> if (!demo) checkSegment(store[FeedType.MINE].feed ?: Workouts.feed(FeedType.MINE))
+            "segment_check" -> if (!demo) checkSegment(store[FeedType.MINE].feed ?: ActivityApi.feed(FeedType.MINE))
             "workout_results" -> {
                 val id = store.tabs.firstNotNullOfOrNull { it.feed?.athlete }
                 if (demo || id == null) Debug.log("WorkoutResults: unavailable")
@@ -142,9 +143,9 @@ internal suspend fun TimelineState.handle(command: DebugCommand, screen: Screen)
 // Only report the presence of fields. No athlete, location, time, or activity identifiers.
 private suspend fun checkSegment(feed: Feed) {
     for (item in feed.workouts.filter { it.mine && it.id != null }.take(3)) {
-        val page = Workouts.details(item)
+        val page = ActivityApi.details(item)
         val segment = page.segments.firstNotNullOfOrNull { it.segment } ?: continue
-        val profile = Workouts.profile(page.workout, page.streams, keepStreams = true)
+        val profile = ActivityApi.profile(page.workout, page.streams, keepStreams = true)
         val line = profile?.streams?.section(segment.effort.range)
         Debug.log("SegmentCheck map=${segment.map != null} trace=${line != null} date=${segment.effort.start != null}")
         val overview = Workouts.segmentOverview(segment)
@@ -218,11 +219,11 @@ private suspend fun checkWorkoutResults(person: Person) {
     suspend fun check(source: String, load: suspend () -> Workout?) {
         try {
             val item = load() ?: return Debug.log("WorkoutResults: $source empty")
-            val page = Workouts.details(item)
+            val page = ActivityApi.details(item)
             val map = page.workout.mapUrl?.let { Workouts.map(it) } != null
             Debug.log("WorkoutResults: $source map=$map segments=${page.segments.size} shoes=${page.workout.gear.isNotEmpty()}")
             if (page.editable) {
-                val form = Workouts.editor(page.workout)
+                val form = ActivityApi.editor(page.workout)
                 val selected = form.initial.shoeId?.takeIf { it.isNotBlank() }
                 val name = form.shoes[selected]
                 val gear = page.workout.gear
@@ -231,7 +232,7 @@ private suspend fun checkWorkoutResults(person: Person) {
                 val suffix = if (prefix >= 0) gear.length - prefix - name.orEmpty().length else -1
                 Debug.log("WorkoutResults: $source choices=${form.shoes.keys.count { it.isNotBlank() }} matches=$matches prefix=$prefix suffix=$suffix")
             }
-            val efforts = Workouts.bestEfforts(page)
+            val efforts = ActivityApi.bestEfforts(page)
             Debug.log("WorkoutResults: $source efforts=${efforts.size} medals=${efforts.count { it.awarded }}")
         } catch (e: CancellationException) {
             throw e
@@ -282,7 +283,7 @@ private suspend fun checkProfileTabs(person: Person) {
     }
     report("photoDetail") {
         val item = overview?.photoWorkouts?.values?.firstOrNull() ?: return@report false
-        Workouts.details(item).workout.metrics.isNotEmpty()
+        ActivityApi.details(item).workout.metrics.isNotEmpty()
     }
     report("month") {
         val page = overview ?: return@report false

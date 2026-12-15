@@ -1,9 +1,13 @@
 package dev.stride.reader
 
+import dev.stride.reader.activity.ActivityStore
+import dev.stride.reader.activity.ActivityApi
 import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -15,10 +19,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.google.gson.JsonParser
 import com.google.gson.stream.JsonReader
@@ -27,9 +35,13 @@ import java.io.StringReader
 import java.time.LocalDate
 import java.time.YearMonth
 
-internal data class CalendarEntry(val id: String, val name: String, val sport: String)
+internal data class CalendarEntry(val id: String, val name: String, val sport: String, val race: Boolean = false)
 
-internal data class CalendarYear(val year: Int, val days: Map<LocalDate, List<CalendarEntry>>)
+internal data class CalendarYear(val year: Int, val days: Map<LocalDate, List<CalendarEntry>>) {
+    fun marked(ids: Set<String>) = copy(days = days.mapValues { (_, entries) ->
+        entries.map { it.copy(race = it.id in ids) }
+    })
+}
 
 private val monthNames = listOf("Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль", "Август",
     "Сентябрь", "Октябрь", "Ноябрь", "Декабрь")
@@ -105,6 +117,17 @@ internal class CalendarState(private val offline: Boolean) {
         version++
     }
 
+    // The race mark follows ActivityStore. The name is shown at once, the year is asked again.
+    fun edited(id: String, changes: Changes) {
+        checked.clear()
+        for ((key, data) in years.toMap()) {
+            years[key] = data.copy(days = data.days.mapValues { (_, entries) ->
+                entries.map { if (it.id == id) it.copy(name = changes.name.trim()) else it }
+            })
+        }
+        version++
+    }
+
     // Past years change only by edits and load once. The current year is asked again after a minute.
     suspend fun load(year: Int, expired: () -> Unit) {
         if (offline) return
@@ -114,7 +137,7 @@ internal class CalendarState(private val offline: Boolean) {
         loading = true
         failed = false
         try {
-            years[year] = Workouts.calendar(year)
+            years[year] = ActivityApi.calendar(year)
             checked[year] = SystemClock.elapsedRealtime()
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -141,7 +164,22 @@ internal class CalendarState(private val offline: Boolean) {
 internal fun CalendarPage(calendar: CalendarState, expired: () -> Unit, open: (CalendarEntry, LocalDate) -> Unit) {
     val month = calendar.month
     LaunchedEffect(month.year, calendar.version) { calendar.load(month.year, expired) }
-    val data = calendar.years[month.year]
+    val loaded = calendar.years[month.year]
+    // Marks only from ActivityStore, read again when it changes. The old marks stay meanwhile.
+    val revision by ActivityStore.changes.collectAsState()
+    var races by remember { mutableStateOf(emptySet<String>()) }
+    LaunchedEffect(loaded, revision) {
+        val ids = loaded?.days?.values.orEmpty().flatten().map { it.id }
+        races = try {
+            ActivityStore.races(ids)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Debug.log("Отметки гонок: ${Debug.failure(e)}")
+            races
+        }
+    }
+    val data = remember(loaded, races) { loaded?.marked(races) }
     val days = remember(data, month) { data?.days.orEmpty().filterKeys { YearMonth.from(it) == month } }
     val colors = MaterialTheme.colorScheme
     Column(Modifier.fillMaxSize()) {
@@ -172,6 +210,7 @@ internal fun CalendarPage(calendar: CalendarState, expired: () -> Unit, open: (C
                     Icon(painterResource(sportIcon(entry.sport)), entry.sport, Modifier.size(20.dp))
                     Text(entry.name, Modifier.weight(1f).padding(start = 10.dp), fontSize = 15.sp,
                         maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    if (entry.race) Icon(painterResource(R.drawable.ic_race), "Гонка", Modifier.size(18.dp), tint = Orange)
                 }
             }
         }
@@ -191,6 +230,9 @@ private fun MonthGrid(month: YearMonth, days: Map<LocalDate, List<CalendarEntry>
     val colors = MaterialTheme.colorScheme
     val today = LocalDate.now()
     val lead = month.atDay(1).dayOfWeek.value - 1
+    val flags = mapOf("race" to InlineTextContent(Placeholder(1.35.em, 1.15.em, PlaceholderVerticalAlign.TextCenter)) {
+        Icon(painterResource(R.drawable.ic_race), null, Modifier.fillMaxSize(), tint = Orange)
+    })
     val length = month.lengthOfMonth()
     Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
         Row(Modifier.fillMaxWidth()) {
@@ -211,10 +253,13 @@ private fun MonthGrid(month: YearMonth, days: Map<LocalDate, List<CalendarEntry>
                             color = if (date == today) Orange else colors.onSurfaceVariant,
                             fontWeight = if (date == today) FontWeight.Bold else null)
                         days[date].orEmpty().forEach { entry ->
-                            Text(entry.name, Modifier.fillMaxWidth().padding(top = 2.dp)
+                            Text(buildAnnotatedString {
+                                if (entry.race) appendInlineContent("race", "Гонка ")
+                                append(entry.name)
+                            }, Modifier.fillMaxWidth().padding(top = 2.dp)
                                 .background(Orange.copy(alpha = .16f), RoundedCornerShape(3.dp))
                                 .clickable { open(entry, date) }.padding(horizontal = 2.dp, vertical = 1.dp),
-                                fontSize = 9.sp, lineHeight = 11.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                                inlineContent = flags, fontSize = 9.sp, lineHeight = 11.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }

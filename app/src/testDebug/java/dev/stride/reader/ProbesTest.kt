@@ -7,6 +7,25 @@ import org.junit.Test
 import java.time.ZoneOffset
 
 class ProbesTest {
+    @Test fun layoutKeepsSlotsUntilAllMeasurementsArrive() {
+        val item = Workout("7", "private", "private", "Бег", "", listOf(Metric("Дистанция", "5 км")), 0, 0,
+            gear = "private", description = "private")
+        val data = layoutReport(Details(item, false, hasRoute = true), Measurements(sampleProfile()))
+        assertEquals(3, (data["initialCells"] as List<*>).size)
+        assertEquals(data["initialCells"], data["loadedCells"])
+        assertEquals(260, data["routeDp"])
+        assertEquals(false, data["beforeMeasurements"])
+        assertEquals(false, data["waitingForResults"])
+        assertEquals(true, data["afterMeasurementsAndResults"])
+        assertFalse(Gson().toJson(data).contains("private"))
+    }
+
+    @Test fun weeklyFiltersRejectUnknownGroups() {
+        val request = mapOf("cmd" to "week", "sports" to "run,unknown")
+        val error = assertThrows(BadProbe::class.java) { runBlocking { probe(request::get) } }
+        assertEquals("sports", error.field)
+    }
+
     @Test fun invalidRequestsFailBeforeLoadingData() {
         fun check(field: String, vararg args: Pair<String, String>) {
             val request = mapOf("cmd" to "flyby", "id" to "1", *args)

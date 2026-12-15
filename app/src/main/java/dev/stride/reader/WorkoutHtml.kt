@@ -30,6 +30,9 @@ internal data class Changes(
     val shoeId: String? = null
 )
 
+// Tag names from the edit form that mark a competition.
+internal val Changes.race get() = tags.any { it == "Race" || it == "Competition" }
+
 internal val shoeSports = setOf("Run", "TrailRun", "VirtualRun", "Walk", "Hike")
 internal val Workout.usesShoes get() = shoeSports.any { (FeedParser.sports[it] ?: it) == sport }
 
@@ -86,6 +89,13 @@ internal object WorkoutHtml {
         return parts.getOrNull(2)?.takeIf(athleteId::matches)
     }
 
+    // pageView.activity().set({ ... workout_type: 1 ... }). 1 is a run race and 11 a ride race,
+    // other numbers are other run and ride types. Absent or null for other sports and some pages.
+    private val workoutType = Regex("""(?<!["\w])workout_type:\s*(\d+)""")
+
+    internal fun race(scripts: List<String>): Boolean? =
+        scripts.firstNotNullOfOrNull { workoutType.find(it)?.groupValues?.get(1)?.toIntOrNull() }?.let { it == 1 || it == 11 }
+
     private val staticMap = Regex("""\.staticMapUrl\(\s*['"](https://d3o5xota0a1fcr\.cloudfront\.net/[^'"\s]+)['"]\s*\)""")
 
     fun details(source: String, item: Workout): Details {
@@ -138,7 +148,8 @@ internal object WorkoutHtml {
             commentsEnabled = text("commentsEnabled")?.toBooleanStrictOrNull() ?: item.commentsEnabled,
             athleteId = text("ownerAthleteId")?.takeIf { it.matches(Regex("[0-9]{1,20}")) } ?: item.athleteId,
             author = text("ownerName")?.takeIf { it.isNotEmpty() } ?: item.author,
-            avatar = text("ownerAvatarUrl")?.takeIf { it.startsWith("https://") } ?: item.avatar)
+            avatar = text("ownerAvatarUrl")?.takeIf { it.startsWith("https://") } ?: item.avatar,
+            race = race(scripts) ?: item.race)
         val companions = page.select(".other-athletes .avatar").mapNotNull { avatar ->
             val image = avatar.selectFirst("img")
             val name = avatar.attr("title").trim().ifEmpty { image?.attr("alt")?.trim().orEmpty() }

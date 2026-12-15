@@ -1,5 +1,6 @@
 package dev.stride.reader
 
+import dev.stride.reader.activity.ActivityApi
 import android.graphics.BitmapFactory
 import android.webkit.CookieManager
 import androidx.compose.runtime.mutableStateMapOf
@@ -8,7 +9,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
-import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -27,14 +27,14 @@ internal object Workouts {
         .retryOnConnectionFailure(false)
         .build()
 
-    private val profileHttp = http.newBuilder()
+    internal val profileHttp = http.newBuilder()
         .readTimeout(40, TimeUnit.SECONDS)
         .callTimeout(50, TimeUnit.SECONDS)
         .build()
 
     // Large collections are rendered server-side in one response. A tag filter over a long training
     // history takes Strava more than 30 seconds the first time; a repeated search answers at once.
-    private val trophyHttp = profileHttp.newBuilder()
+    internal val trophyHttp = profileHttp.newBuilder()
         .readTimeout(90, TimeUnit.SECONDS)
         .callTimeout(100, TimeUnit.SECONDS)
         .build()
@@ -67,25 +67,12 @@ internal object Workouts {
         synchronized(maps) { maps.clear() }
     }
 
-    fun feedUrl(type: FeedType, cursor: Cursor?): String {
-        if (cursor == null) return when (type) {
-            FeedType.MINE -> "$DASHBOARD?feed_type=my_activity"
-            FeedType.FOLLOWING -> DASHBOARD
-        }
-        return "$DASHBOARD/feed".toHttpUrl().newBuilder()
-            .addQueryParameter("feed_type", type.wire)
-            .addQueryParameter("athlete_id", cursor.athlete)
-            .addQueryParameter("before", cursor.before.toString())
-            .apply { cursor.rank?.let { addQueryParameter("cursor", it.toString()) } }
-            .build().toString()
-    }
-
-    private fun activity(id: String): String {
+    internal fun activity(id: String): String {
         require(id.matches(Regex("[0-9]{1,20}")))
         return "$ORIGIN/activities/$id"
     }
 
-    private suspend fun request(url: String, edit: EditForm? = null, changes: Changes? = null,
+    internal suspend fun request(url: String, edit: EditForm? = null, changes: Changes? = null,
                                 client: OkHttpClient = http, activityRedirect: Boolean = false,
                                 configure: Request.Builder.() -> Unit = {}): String {
         val cookies = CookieManager.getInstance()
@@ -120,13 +107,6 @@ internal object Workouts {
         }
         updates.forEach { cookies.setCookie(url, it) }
         return body
-    }
-
-    suspend fun feed(type: FeedType, cursor: Cursor? = null): Feed {
-        val body = request(feedUrl(type, cursor))
-        return withContext(Dispatchers.Default) {
-            requireNotNull(FeedParser.parse(body, type, cursor?.athlete))
-        }
     }
 
     suspend fun submit(item: Workout, actions: FeedActions, action: SocialAction): Workout {
@@ -208,62 +188,13 @@ internal object Workouts {
     suspend fun stats(person: Person, year: Int?) = athleteData(person,
         "/profile_sidebar_comparison?hl=en-US" + (year?.let { "&ytd_year=$it" } ?: ""), true) { AthleteTabs.stats(it, year) }
 
-    suspend fun activityHtml(id: String) = request(activity(id))
-
-    suspend fun trainingOptions(): TrainingOptions {
-        val html = request(TRAINING) { header("Accept-Language", "en-US") }
-        return withContext(Dispatchers.Default) { TrainingOptions.parse(html) }
-    }
-
-    suspend fun training(filter: TrainingFilter, searchId: String, page: Int): TrainingPage {
-        val body = request(filter.url(searchId, page), client = trophyHttp) {
-            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
-            header("Referer", TRAINING)
-            header("X-Requested-With", "XMLHttpRequest")
-            header("Accept", "text/javascript, application/javascript, application/ecmascript, application/x-ecmascript")
-        }
-        return withContext(Dispatchers.Default) { TrainingPage.parse(body, page, filter) }
-    }
-
-    suspend fun calendar(year: Int): CalendarYear {
-        require(year in 1990..2200)
-        val html = request("$ORIGIN/athlete/calendar/$year")
-        return withContext(Dispatchers.Default) { requireNotNull(CalendarParser.parse(html, year)) }
-    }
-
-    suspend fun details(item: Workout): Details {
-        val html = activityHtml(requireNotNull(item.id))
-        return withContext(Dispatchers.Default) { WorkoutHtml.details(html, item) }
-    }
-
     // Streams answer 403 to a non-browser User-Agent.
-    private suspend fun activityData(url: String, id: String, metadata: StreamHeaders?) = request(url) {
+    internal suspend fun activityData(url: String, id: String, metadata: StreamHeaders?) = request(url) {
         header("User-Agent", RecaptchaMinter.DESKTOP_UA)
         header("X-Requested-With", "XMLHttpRequest")
         header("Accept", "text/javascript, application/javascript, application/ecmascript, application/x-ecmascript")
         header("Referer", activity(id))
         metadata?.applyTo(this)
-    }
-
-    suspend fun bestEfforts(details: Details): List<ResultRow> {
-        val id = requireNotNull(details.workout.id)
-        val body = request("$ORIGIN/api/next/data/activities/best-efforts", client = profileHttp) {
-            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
-            header("Accept", "application/json, text/plain, */*")
-            header("X-Requested-With", "XMLHttpRequest")
-            header("Origin", ORIGIN)
-            header("Referer", "${activity(id)}/best-efforts")
-            details.streams?.applyTo(this)
-            post(ResultParser.request(id).toRequestBody("application/json".toMediaType()))
-        }
-        return withContext(Dispatchers.Default) { ResultParser.best(body) }
-    }
-
-    suspend fun laps(details: Details, streams: SegmentStreams?): Profile? {
-        require(details.showLaps)
-        val id = requireNotNull(details.workout.id)
-        val body = activityData("${activity(id)}/lap_efforts", id, details.streams)
-        return withContext(Dispatchers.Default) { parseLaps(body, streams) }
     }
 
     suspend fun leaderboard(page: Details, segment: Segment, filter: BoardFilter, index: Int): SegmentPage {
@@ -317,10 +248,10 @@ internal object Workouts {
 
     suspend fun leaderGpx(item: ExploreLine, leader: SegmentEffort): GpxTrack {
         val id = segmentActivity(leader)
-        val page = details(leader.workout(id, FeedParser.sports[item.sport] ?: "Тренировка", false))
+        val page = ActivityApi.details(leader.workout(id, FeedParser.sports[item.sport] ?: "Тренировка", false))
         val effort = page.segments.mapNotNull { it.segment }
             .single { it.id == item.id && it.effort.id == leader.id }.effort
-        val body = streams(page.workout, page.streams, listOf("latlng", "privacy", "time"))
+        val body = ActivityApi.streams(page.workout, page.streams, listOf("latlng", "privacy", "time"))
         return withContext(Dispatchers.Default) { leaderTrack(body, leader, effort) }
     }
 
@@ -348,36 +279,6 @@ internal object Workouts {
             header("Accept", "text/html")
         }
         return requireNotNull(Regex("^/activities/([1-9][0-9]{0,19})(?:/|$)").find(path)?.groupValues?.get(1))
-    }
-
-    suspend fun profile(item: Workout, headers: StreamHeaders?, keepStreams: Boolean = false): Profile? {
-        val body = streams(item, headers)
-        return withContext(Dispatchers.Default) {
-            parseProfile(body, clockSeconds(item.stat("В движении")),
-                clockSeconds(item.stat("Общее время")) ?: item.elapsedSeconds, keepStreams)
-        }
-    }
-
-    suspend fun streams(item: Workout, headers: StreamHeaders?, types: List<String> = streamTypes(item)): String {
-        val id = requireNotNull(item.id)
-        val url = "${activity(id)}/streams".toHttpUrl().newBuilder()
-        for (stream in types) {
-            url.addQueryParameter("stream_types[]", stream)
-        }
-        url.addQueryParameter("_", System.currentTimeMillis().toString())
-        return activityData(url.build().toString(), id, headers)
-    }
-
-    fun streamTypes(item: Workout) = buildList {
-        addAll(listOf("resting", "altitude", "heartrate", "distance", "time", "watts"))
-        if (item.sport in listOf("Бег", "Трейл", "VirtualRun")) add("grade_adjusted_distance")
-        // The site requests the estimate for rides without a power meter.
-        if (item.sport in listOf("Велосипед", "Велотренажёр") || item.sport.endsWith("Ride")) add("watts_calc")
-    }
-
-    suspend fun route(page: Details): Route? {
-        val body = streams(page.workout, page.streams, listOf("latlng", "privacy"))
-        return withContext(Dispatchers.Default) { Route.parse(body) }
     }
 
     suspend fun tile(tile: MapTile, source: TileSource) = tileDownloads.withPermit {
@@ -491,18 +392,6 @@ internal object Workouts {
         require(body.contentType()?.type == "image")
         val options = BitmapFactory.Options().apply { inSampleSize = 2 }
         requireNotNull(BitmapFactory.decodeStream(body.byteStream(), null, options)).asImageBitmap()
-    }
-
-    suspend fun editor(item: Workout): EditForm {
-        require(item.mine)
-        val id = requireNotNull(item.id)
-        val html = request("${activity(id)}/edit")
-        return withContext(Dispatchers.Default) { WorkoutHtml.edit(html, id) }
-    }
-
-    suspend fun save(item: Workout, form: EditForm, changes: Changes) {
-        require(item.mine)
-        request(activity(requireNotNull(item.id)), form, changes)
     }
 
     private val thumbnails = java.util.Collections.synchronizedMap(
