@@ -80,6 +80,7 @@ internal fun WorkoutScreen(
     val resultsScroll = rememberLazyListState()
     var segment by remember { mutableStateOf<Segment?>(null) }
     var showingGroup by remember { mutableStateOf(false) }
+    var showingFlyby by remember(item.id) { mutableStateOf(false) }
     var resultAttempt by remember { mutableIntStateOf(0) }
     val scroll = rememberLazyListState()
     var profile by remember { mutableStateOf<Profile?>(null) }
@@ -210,6 +211,10 @@ internal fun WorkoutScreen(
         }
         return
     }
+    if (showingFlyby) {
+        FlybyScreen(activity, timeline) { showingFlyby = false }
+        return
+    }
     if (showingGroup) {
         CompanionList(page?.companions.orEmpty(), timeline::openAthlete) { showingGroup = false }
         return
@@ -265,7 +270,7 @@ internal fun WorkoutScreen(
                         Summary(activity, profile, busy, like, likers, comments, timeline.author(activity), timeline::openAthlete,
                             page?.companions.orEmpty(), { index ->
                                 timeline.layers += Layer.Photos(activity.photos, index, emptyMap())
-                            }) { showingGroup = true }
+                            }, { showingFlyby = true }) { showingGroup = true }
                     }
                     // Lap means replace the streams without a notice.
                     val failure = streamError.takeIf { profile?.byLap != true }

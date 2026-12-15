@@ -63,6 +63,7 @@ private fun tileImage(tile: MapTile, source: TileSource, retry: Int): TileImage 
 internal fun RouteMap(route: Route?, source: TileSource?, expand: (() -> Unit)?, modifier: Modifier,
                       pins: List<MapPin> = emptyList(), cursor: MapPoint? = null, rotatable: Boolean = false,
                       browser: MapBrowser? = null,
+                      routeLayer: (@Composable BoxScope.((MapPoint) -> Offset) -> Unit)? = null,
                       controls: @Composable ColumnScope.() -> Unit = {}) {
     val density = LocalDensity.current.density
     val uri = LocalUriHandler.current
@@ -70,7 +71,8 @@ internal fun RouteMap(route: Route?, source: TileSource?, expand: (() -> Unit)?,
         val width = constraints.maxWidth
         val height = constraints.maxHeight
         val initial = browser?.home ?: remember(route, width, height, density) {
-            route?.fit(width.toDouble() / density, height.toDouble() / density) ?: Camera(.5, .5, 10.0)
+            if (routeLayer != null) requireNotNull(route).fitSelection(width.toDouble() / density, height.toDouble() / density)
+            else route?.fit(width.toDouble() / density, height.toDouble() / density) ?: Camera(.5, .5, 10.0)
         }
         // The fit follows the viewport size until the user moves the map, so a resize keeps their view.
         var moved by (browser?.position ?: remember(route) { mutableStateOf<Camera?>(null) })
@@ -109,12 +111,12 @@ internal fun RouteMap(route: Route?, source: TileSource?, expand: (() -> Unit)?,
                 translationY = (dx * sin + dy * cos).toFloat()
                 rotationZ = camera.bearing.toFloat()
             })
-        } else if (source != null) {
+        } else if (source != null || routeLayer != null) {
             // A turned viewport needs tiles under its corners too.
             val side = if (camera.bearing == 0.0) 0 else kotlin.math.hypot(width.toDouble(), height.toDouble()).toInt() + 2
             val boxes = if (side == 0) camera.tiles(width, height, density) else camera.tiles(side, side, density)
             val shift = if (side == 0) IntOffset.Zero else IntOffset((width - side) / 2, (height - side) / 2)
-            val images = boxes.map { box -> key(box.tile) { tileImage(box.tile, source, retry) } }
+            val images = boxes.map { box -> key(box.tile) { if (source != null) tileImage(box.tile, source, retry) else TileImage() } }
             val scale = camera.scale * density
             fun project(p: MapPoint): Offset {
                 val dx = (p.x - camera.x) * scale
@@ -130,7 +132,7 @@ internal fun RouteMap(route: Route?, source: TileSource?, expand: (() -> Unit)?,
                         }
                     }
                 }
-                if (route == null) return@Canvas
+                if (route == null || routeLayer != null) return@Canvas
                 val path = Path()
                 for (line in route.segments) {
                     var previous = project(line.first())
@@ -158,6 +160,7 @@ internal fun RouteMap(route: Route?, source: TileSource?, expand: (() -> Unit)?,
                     drawCircle(Color(0xFF15202A), 5.5.dp.toPx(), at)
                 }
             }
+            routeLayer?.invoke(this, ::project)
             if (browser != null) ExploreLayers(browser, camera, width, height, ::project)
             val half = (15 * density).roundToInt()
             for (pin in pins.asReversed()) {
@@ -166,15 +169,15 @@ internal fun RouteMap(route: Route?, source: TileSource?, expand: (() -> Unit)?,
                     .size(30.dp).border(2.5.dp, pin.ring, CircleShape))
             }
             if (images.any { it.failed }) {
-                TextButton(onClick = { retry++ }, modifier = Modifier.align(if (browser == null) Alignment.TopStart else Alignment.CenterStart)
+                TextButton(onClick = { retry++ }, modifier = Modifier.align(if (browser == null && routeLayer == null) Alignment.TopStart else Alignment.CenterStart)
                     .padding(8.dp).background(Color.White, RoundedCornerShape(12.dp))) { Text("Повторить загрузку карты") }
             }
-            if (source.mapy) {
+            if (source?.mapy == true) {
                 Image(painterResource(R.drawable.mapy_logo), "Mapy.com",
                     Modifier.align(Alignment.BottomStart).padding(6.dp).size(96.dp, 32.dp)
                         .clickable { uri.openUri("https://mapy.com/") })
             }
-            Text(if (source.mapy) "© Seznam.cz a.s. and others" else "© OpenStreetMap contributors",
+            if (source != null) Text(if (source.mapy) "© Seznam.cz a.s. and others" else "© OpenStreetMap contributors",
                 Modifier.align(Alignment.BottomEnd).fillMaxWidth(.62f).wrapContentWidth(Alignment.End)
                 .background(Color.White.copy(alpha = .92f)).clickable {
                     uri.openUri(if (source.mapy) "https://api.mapy.com/copyright" else "https://www.openstreetmap.org/copyright")
