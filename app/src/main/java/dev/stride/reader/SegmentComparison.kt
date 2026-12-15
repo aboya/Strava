@@ -20,6 +20,14 @@ internal fun Details.matchSegment(segmentId: String, row: SegmentEffort): Segmen
     }
 }
 
+// Resolve the exact lap even when the comparison row comes from a different activity.
+internal fun Details.exportEffort(segmentId: String, reference: SegmentEffort): SegmentEffort? {
+    val match = matchSegment(segmentId, reference)?.effort ?: return null
+    if (match.range == null || abs(match.seconds - reference.seconds) >= 1) return null
+    return match.copy(startInstant = match.startInstant ?: reference.startInstant,
+        date = reference.date.takeIf { it.contains('T') } ?: match.date)
+}
+
 internal const val MAX_BOARD_ROWS = 5
 
 internal class BoardSelection {

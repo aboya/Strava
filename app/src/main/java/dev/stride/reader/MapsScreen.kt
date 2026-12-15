@@ -1,9 +1,10 @@
 package dev.stride.reader
 
+import dev.stride.reader.activity.ActivityApi
+
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
-import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -114,11 +115,14 @@ private fun HeatIcon(active: Boolean) {
 }
 
 @Composable
-internal fun MapsScreen(state: TimelineState, expired: () -> Unit) {
-    val browser = rememberMapBrowser(state.store, expired)
+internal fun MapsScreen(state: TimelineState, expired: () -> Unit, library: Layer.SegmentMap? = null) {
+    val browser = if (library == null) rememberMapBrowser(state.store, expired) else remember(library) {
+        MapBrowser(state.store, MapViewState(mode = ExploreMode.SEGMENTS), expired).apply { this.library = library }
+    }
     val snackbar = remember { SnackbarHostState() }
     var board by remember { mutableStateOf<ExploreLine?>(null) }
     LaunchedEffect(browser) {
+        if (library != null) return@LaunchedEffect
         try {
             val (home, actions) = Workouts.maps()
             browser.home = home
@@ -174,13 +178,20 @@ private fun BoxScope.MapCanvas(browser: MapBrowser, state: TimelineState, snackb
         MapButton("Назад", onClick = { if (browser.selected != null) browser.select() else state.pop() }) {
             Icon(Icons.AutoMirrored.Filled.ArrowBack, null)
         }
+        val library = browser.library
         val sports = ExploreSport.entries.filter {
-            browser.mode != ExploreMode.SEGMENTS || it == ExploreSport.ALL || it.segmentType != null
+            if (library != null) it == ExploreSport.ALL || library.rows.any { row -> row.sport == it.wire }
+            else browser.mode != ExploreMode.SEGMENTS || it == ExploreSport.ALL || it.segmentType != null
         }
         MapFilter(browser.sport, sports, { it.label }) {
-            if (!browser.exporting) { browser.select(); browser.sport = it }
+            if (!browser.exporting) {
+                browser.select()
+                browser.sport = it
+                if (library != null) browser.position.value = null
+            }
         }
-        MapFilter(browser.mode, ExploreMode.entries, { it.label }) {
+        if (library != null) SegmentMapStatus(library, browser)
+        else MapFilter(browser.mode, ExploreMode.entries, { it.label }) {
             if (browser.exporting) return@MapFilter
             browser.select()
             browser.mode = it
@@ -188,6 +199,60 @@ private fun BoxScope.MapCanvas(browser: MapBrowser, state: TimelineState, snackb
         }
     }
     SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 38.dp))
+}
+
+@Composable
+private fun RowScope.SegmentMapStatus(map: Layer.SegmentMap, browser: MapBrowser) {
+    val collection = map.collection
+    var retry by remember { mutableIntStateOf(0) }
+    var failure by remember(retry) { mutableStateOf<String?>(null) }
+    var loading by remember(retry) { mutableStateOf(true) }
+    LaunchedEffect(map, retry) {
+        try {
+            snapshotFlow { map.rows }.collect { rows ->
+                loading = true
+                loadSegmentTracks(rows.filter { it.id !in collection.tracks }, { row, data, error ->
+                    if (error == null && data != null) collection.tracks[row.id] = data
+                    else failure = error
+                })
+                loading = false
+                if (map.single != null) {
+                    val lines = browser.savedLines.orEmpty()
+                    if (lines.isNotEmpty()) browser.select(lines)
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: LoginRequired) {
+            browser.expired()
+        } catch (e: Exception) {
+            failure = detailError(e)
+            loading = false
+        }
+    }
+    val lines = browser.savedLines.orEmpty()
+    val count = lines.size
+    val visible = if (browser.sport == ExploreSport.ALL) count else lines.count { it.sport == browser.sport.wire }
+    val error = failure ?: collection.error.takeIf { map.single == null }
+    val pending = loading || map.single == null && !collection.complete && collection.error == null
+    Surface(modifier = Modifier.weight(1f), shape = CircleShape, shadowElevation = 3.dp) {
+        Row(Modifier.height(42.dp).clickable(enabled = !pending && error != null) {
+            if (collection.error != null) collection.retry++
+            retry++
+        }.padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center) {
+            if (pending) {
+                CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+                Spacer(Modifier.width(6.dp))
+            }
+            val label = when {
+                pending -> "$count из ${map.rows.size}"
+                error != null -> "$count/${map.rows.size} · Повторить"
+                else -> "${collection.tab.label} · $visible"
+            }
+            Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        }
+    }
 }
 
 @Composable
@@ -322,21 +387,8 @@ private fun MapPopup(browser: MapBrowser, item: ExploreLine, state: TimelineStat
         message = ""
         scope.launch {
             try {
-                val track = if (item.segment) Workouts.leaderGpx(item, requireNotNull(leader)) else GpxTrack(item.lines)
-                val uri = try {
-                    context.downloadGpx(item.name, track)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    message = "Не удалось сохранить GPX в «Загрузки»"
-                    return@launch
-                }
-                message = "GPX сохранён в «Загрузки»"
-                try {
-                    context.openGpx(uri)
-                } catch (_: Exception) {
-                    message = "GPX сохранён в «Загрузки». Не удалось открыть файл"
-                }
+                val track = if (item.segment) ActivityApi.effortGpx(item.id, requireNotNull(leader)) else GpxTrack(item.lines)
+                message = context.saveAndOpenGpx(item.name, track)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: LoginRequired) {
@@ -349,16 +401,7 @@ private fun MapPopup(browser: MapBrowser, item: ExploreLine, state: TimelineStat
             }
         }
     }
-    val storagePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) saveAndOpen() else message = "Для сохранения GPX разрешите запись в «Загрузки»"
-    }
-    fun export() {
-        val permission = Manifest.permission.WRITE_EXTERNAL_STORAGE
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
-            ContextCompat.checkSelfPermission(context, permission) != PackageManager.PERMISSION_GRANTED) {
-            storagePermission.launch(permission)
-        } else saveAndOpen()
-    }
+    val export = rememberGpxExport({ message = it }, ::saveAndOpen)
     @Composable fun card(modifier: Modifier) {
         Surface(modifier, shape = RoundedCornerShape(22.dp), shadowElevation = 8.dp) {
             Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp),
@@ -366,10 +409,7 @@ private fun MapPopup(browser: MapBrowser, item: ExploreLine, state: TimelineStat
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(item.name, Modifier.weight(1f), fontSize = 19.sp, lineHeight = 22.sp,
                         fontWeight = FontWeight.SemiBold, maxLines = 3, overflow = TextOverflow.Ellipsis)
-                    details?.starred?.let { starred ->
-                        if (starred) Icon(Icons.Default.Star, "В избранном", Modifier.size(22.dp), tint = Orange)
-                        else Text("☆", color = Orange, fontSize = 25.sp)
-                    }
+                    if (item.segment) SegmentStar(item.id, details?.starred)
                     IconButton({ browser.select() }, Modifier.size(38.dp), enabled = !busy) {
                         Icon(Icons.Default.Close, "Закрыть")
                     }
@@ -429,7 +469,7 @@ private fun MapPopup(browser: MapBrowser, item: ExploreLine, state: TimelineStat
                     }, Modifier.weight(1.12f), enabled = !busy, contentPadding = PaddingValues(5.dp)) {
                         Text("Сравнить", fontSize = 14.sp)
                     }
-                    OutlinedButton(::export, if (item.segment) Modifier.weight(1.23f) else Modifier.fillMaxWidth(),
+                    OutlinedButton(export, if (item.segment) Modifier.weight(1.23f) else Modifier.fillMaxWidth(),
                         enabled = !busy && (!item.segment || leader != null), contentPadding = PaddingValues(5.dp)) {
                         Text("Экспорт GPX")
                     }

@@ -134,7 +134,7 @@ class ExploreTest {
         val body = """{"latlng":[[0,0],[1,1],[2,2],[3,3],[4,4]],"privacy":[1,0,0,0,1],"time":[0,7,9,17,50]}"""
         val leader = SegmentEffort("5", 10.0, "4", "2026-01-02T03:04:05")
         val effort = leader.copy(range = 1..3, startInstant = Instant.parse("2026-01-02T01:04:05Z"))
-        val track = leaderTrack(body, leader, effort)
+        val track = effortTrack(body, effort)
         val output = StringWriter()
         writeGpx(output, "Test", track)
         val xml = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(output.toString().byteInputStream())
@@ -144,10 +144,10 @@ class ExploreTest {
         assertEquals("2026-01-02T01:04:05Z", times.item(0).textContent)
         assertEquals("2026-01-02T01:04:07Z", times.item(1).textContent)
         assertEquals("2026-01-02T01:04:15Z", times.item(2).textContent)
-        assertEquals("2026-01-02T03:04:07", leaderTrack(body, leader, effort.copy(startInstant = null)).times!![2])
+        assertEquals("2026-01-02T03:04:07", effortTrack(body, effort.copy(startInstant = null)).times!![2])
         for (invalid in listOf(body.replace("1,0,0,0,1", "1,0,1,0,1"), body.replace("7,9", "7,6"),
             body.replace("17,50", "18,50"), body.replace(",50", ""))) {
-            assertThrows(IllegalArgumentException::class.java) { leaderTrack(invalid, leader, effort) }
+            assertThrows(IllegalArgumentException::class.java) { effortTrack(invalid, effort) }
         }
     }
 

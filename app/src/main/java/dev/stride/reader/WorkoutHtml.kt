@@ -27,7 +27,8 @@ internal data class Changes(
     val effort: Int?,
     val tags: Set<String>,
     val sport: String,
-    val shoeId: String? = null
+    val shoeId: String? = null,
+    val media: List<EditMedia> = emptyList()
 )
 
 // Tag names from the edit form that mark a competition.
@@ -44,7 +45,9 @@ internal class EditForm(
     val sports: List<String>,
     val tags: List<Tag>,
     private val preserved: List<Pair<String, String>>,
-    val shoes: Map<String, String> = emptyMap()
+    val shoes: Map<String, String> = emptyMap(),
+    val uploader: MediaForm? = null,
+    val headers: StreamHeaders? = null
 ) {
     fun body(changes: Changes): FormBody {
         require(changes.name.isNotBlank() && changes.visibility in audiences && changes.sport in sports)
@@ -65,6 +68,7 @@ internal class EditForm(
             }
             add("activity[tags][]", "")
             changes.tags.forEach { add("activity[tags][]", it) }
+            uploader?.append(this, changes.media)
         }.build()
     }
 }
@@ -199,6 +203,9 @@ internal object WorkoutHtml {
         val shoeId = shoeOptions.firstOrNull { it.hasAttr("selected") }?.value()
         val shoes = shoeOptions.filter { !it.hasAttr("disabled") || it.hasAttr("selected") }
             .associate { it.value() to if (it.value().isBlank()) "Не указаны" else it.text() }
+        val uploader = form.selectFirst("[data-react-class=MediaUploader]")?.let { element: Element ->
+            MediaForm.parse(requireNotNull(element.reactProps()), id, description["viewingAthleteId"].asString)
+        }
         val initial = Changes(
             input("activity[name]").value(),
             description["activityDescription"].takeUnless { it.isJsonNull }?.asString.orEmpty(),
@@ -206,7 +213,7 @@ internal object WorkoutHtml {
             visibility["selectedValue"].asString,
             component("PerceivedExertionInput")["perceivedExertion"].takeUnless { it.isJsonNull }?.asInt,
             options.filter { it["selected"].asBoolean }.map { it["gqlString"].asString }.toSet(),
-            sport, shoeId ?: shoes.keys.firstOrNull()
+            sport, shoeId ?: shoes.keys.firstOrNull(), uploader?.entries.orEmpty()
         )
         require(initial.visibility in audiences)
         val preserved = buildList {
@@ -228,6 +235,7 @@ internal object WorkoutHtml {
                 }
             }
         }
-        return EditForm(initial, audiences, options("sport_type").map { it.value() }, tags, preserved, shoes)
+        val headers = page.selectFirst("meta[name=csrf-token]")?.attr("content")?.takeIf { it.isNotBlank() }?.let(::StreamHeaders)
+        return EditForm(initial, audiences, options("sport_type").map { it.value() }, tags, preserved, shoes, uploader, headers)
     }
 }

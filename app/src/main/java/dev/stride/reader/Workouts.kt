@@ -1,6 +1,5 @@
 package dev.stride.reader
 
-import dev.stride.reader.activity.ActivityApi
 import android.graphics.BitmapFactory
 import android.webkit.CookieManager
 import androidx.compose.runtime.mutableStateMapOf
@@ -38,6 +37,20 @@ internal object Workouts {
         .readTimeout(90, TimeUnit.SECONDS)
         .callTimeout(100, TimeUnit.SECONDS)
         .build()
+
+    private val uploadHttp = http.newBuilder()
+        .writeTimeout(60, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .callTimeout(5, TimeUnit.MINUTES)
+        .build()
+
+    // The upload URL is issued for one file. Send no Strava headers or redirects.
+    suspend fun upload(target: UploadTarget, body: okhttp3.RequestBody) = withContext(Dispatchers.IO) {
+        val request = Request.Builder().url(target.url).put(body).build()
+        uploadHttp.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) throw HttpFailure(response.code)
+        }
+    }
 
     // Public CDN pictures do not change under one address, so they stay on disk for a month
     // whatever the CDN says, within 64 MB. This client never carries account cookies.
@@ -246,15 +259,6 @@ internal object Workouts {
         return withContext(Dispatchers.Default) { MapSegment.parse(html, id) }
     }
 
-    suspend fun leaderGpx(item: ExploreLine, leader: SegmentEffort): GpxTrack {
-        val id = segmentActivity(leader)
-        val page = ActivityApi.details(leader.workout(id, FeedParser.sports[item.sport] ?: "Тренировка", false))
-        val effort = page.segments.mapNotNull { it.segment }
-            .single { it.id == item.id && it.effort.id == leader.id }.effort
-        val body = ActivityApi.streams(page.workout, page.streams, listOf("latlng", "privacy", "time"))
-        return withContext(Dispatchers.Default) { leaderTrack(body, leader, effort) }
-    }
-
     suspend fun personalPage(page: Details, segment: Segment, overview: SegmentOverview?, index: Int): SegmentPage {
         val data = if (overview?.subscriber == true) {
             leaderboard(page, overview.segment, BoardFilter.MINE, index)
@@ -310,6 +314,57 @@ internal object Workouts {
 
     suspend fun toggleChallenge(card: GalleryChallenge, actions: FeedActions?) {
         check(galleryRequest(card.actionUrl, actions, post = true).isBlank())
+    }
+
+    private suspend fun segmentStars(actions: FeedActions?, json: String? = null): String {
+        val form = actions ?: requireNotNull(maps().second)
+        return request("$ORIGIN/api/next/data/segments/starred") {
+            form.read(this)
+            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
+            header("Origin", ORIGIN)
+            header("Referer", "$ORIGIN/maps")
+            post(json?.toRequestBody("application/json".toMediaType()) ?: ByteArray(0).toRequestBody())
+        }
+    }
+
+    suspend fun starredSegments(actions: FeedActions?) = starredIds(segmentStars(actions))
+
+    suspend fun setStarred(id: String, star: Boolean, actions: FeedActions?) {
+        check(segmentStars(actions, starBody(id, star)).isBlank())
+    }
+
+    suspend fun savedSegments(tab: SegmentTab, page: Int): SegmentListPage {
+        require(page > 0)
+        val suffix = if (page == 1) "" else "?page=$page"
+        val html = request("$ORIGIN/athlete/segments/${tab.path}$suffix") {
+            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
+            header("Accept-Language", "en-US")
+        }
+        return withContext(Dispatchers.Default) { parseSegmentList(html, tab) }
+    }
+
+    suspend fun routeGpx(id: String): RouteGpx {
+        require(id.matches(Regex("[1-9][0-9]{0,19}")))
+        val body = request("$ORIGIN/routes/$id/export_gpx", client = profileHttp) {
+            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
+            header("Referer", "$ORIGIN/routes/$id")
+        }
+        return withContext(Dispatchers.Default) { RouteGpx(body) }
+    }
+
+    suspend fun routeActions() = FeedActions.fromPage(request("$ORIGIN/athlete/routes") {
+        header("User-Agent", RecaptchaMinter.DESKTOP_UA)
+    })
+
+    suspend fun savedRoutes(filter: RouteFilter, after: String, actions: FeedActions?): RouteListPage {
+        val body = request("$ORIGIN/api/next/data/routes/my-routes") {
+            actions?.read(this)
+            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
+            header("Referer", "$ORIGIN/athlete/routes")
+            header("Origin", ORIGIN)
+            post(filter.body(after).toRequestBody("application/json".toMediaType()))
+        }
+        return withContext(Dispatchers.Default) { parseSavedRoutes(body) }
     }
 
     suspend fun maps(): Pair<Camera, FeedActions?> {

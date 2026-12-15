@@ -5,6 +5,31 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SegmentComparisonTest {
+    @Test fun exportFollowsTheFirstVisibleAttemptAfterReorderingOrReplacing() {
+        val one = SegmentEffort("1", 5.0, "40", range = 0..2)
+        val two = SegmentEffort("2", 7.0, "40", date = "Feb 1, 2026", range = 3..5)
+        val three = SegmentEffort("3", 9.0, "41")
+        val page = Details(Workout("40", "", "", "", "", emptyList(), 0, 0), false,
+            segments = listOf(one, two).map { ResultRow("", "", segment = Segment("8", "", "", null, "", "", null, it)) })
+        val stream = """{"latlng":[[0,0],[1,1],[2,2],[3,3],[4,4],[5,5]],"time":[100,104,105,250,250.5,257]}"""
+        val state = AnalysisState()
+        fun first() = state.attempts(one, two).first()
+        fun export() = effortTrack(stream, requireNotNull(page.exportEffort("8", first())))
+        assertEquals(one, state.attempts(one, null).single())
+        assertEquals(listOf(0, 1, 2), export().lines.single().map { it.index })
+        state.order = listOf(two.copy(range = null), one)
+        val track = export()
+        assertEquals(listOf(3, 4, 5), track.lines.single().map { it.index })
+        assertEquals(listOf("1970-01-01T00:00:00Z", "1970-01-01T00:00:00.500Z", "1970-01-01T00:00:07Z"),
+            track.times!!.values.toList())
+        state.order = listOf(three, one, two)
+        assertEquals(three, first())
+        assertNull(page.exportEffort("8", first()))
+        assertNull(page.exportEffort("9", one))
+        assertNull(page.exportEffort("8", one.copy(activityId = "41")))
+        assertNull(page.exportEffort("8", one.copy(seconds = 7.0)))
+    }
+
     private val rows = (1..7).map {
         SegmentEffort("$it", 300.0 + it, "10$it", person = Person("$it", "Runner $it", null), rank = it)
     }

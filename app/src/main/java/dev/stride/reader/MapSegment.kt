@@ -67,10 +67,9 @@ internal data class MapSegment(
     }
 }
 
-// Use the leader's own samples. The segment page only describes the course.
-internal fun leaderTrack(body: String, leader: SegmentEffort, effort: SegmentEffort): GpxTrack {
+// Use the attempt's own locations and sample times, never the segment overview polyline.
+internal fun effortTrack(body: String, effort: SegmentEffort): GpxTrack {
     val range = requireNotNull(effort.range)
-    require(effort.id == leader.id && abs(effort.seconds - leader.seconds) < 1)
     val data = JsonParser.parseString(body).asJsonObject
     val times = data.getAsJsonArray("time")
     val coords = data.getAsJsonArray("latlng")
@@ -80,17 +79,17 @@ internal fun leaderTrack(body: String, leader: SegmentEffort, effort: SegmentEff
     require(route.segments.singleOrNull()?.size == range.count())
     fun seconds(i: Int) = times[i].asDouble.also { require(it.isFinite() && it >= 0) }
     val first = seconds(range.first)
-    require(abs(seconds(range.last) - first - leader.seconds) < 1)
-    val utc = effort.startInstant ?: runCatching { Instant.parse(leader.date) }.getOrNull()
-    // The top effort sometimes has only local wall time. Do not invent a UTC offset.
-    val local = if (utc == null) LocalDateTime.parse(leader.date) else null
+    require(abs(seconds(range.last) - first - effort.seconds) < 1)
+    val utc = effort.startInstant ?: runCatching { Instant.parse(effort.date) }.getOrNull()
+    // Keep a precise local start when given. A date or a rounded activity time is not an effort start.
+    val local = if (utc == null) runCatching { LocalDateTime.parse(effort.date) }.getOrNull() else null
     var previous = -1L
     val dates = range.associateWith { i ->
         val elapsed = ((seconds(i) - first) * 1000).roundToLong()
         require(elapsed > previous)
         previous = elapsed
-        utc?.plusMillis(elapsed)?.toString()
-            ?: requireNotNull(local).plusNanos(elapsed * 1_000_000).format(DateTimeFormatter.ISO_LOCAL_DATE_TIME)
+        local?.plusNanos(elapsed * 1_000_000)?.format(DateTimeFormatter.ISO_LOCAL_DATE_TIME)
+            ?: (utc ?: Instant.EPOCH).plusMillis(elapsed).toString()
     }
     return GpxTrack(route.segments, dates)
 }

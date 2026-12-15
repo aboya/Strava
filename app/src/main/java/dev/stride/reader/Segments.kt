@@ -129,7 +129,7 @@ private fun JsonObject.recentAttempts(meters: Double?) = get("recentEfforts")?.t
 
 internal data class SegmentOverview(
     val segment: Segment, val route: Route?, val record: SegmentEffort?, val recent: List<SegmentEffort>,
-    val count: Int?, val stars: Int?, val viewer: String?, val subscriber: Boolean?
+    val count: Int?, val stars: Int?, val viewer: String?, val subscriber: Boolean?, val starred: Boolean? = null
 ) {
     companion object {
         fun pageProps(html: String, id: String): JsonObject {
@@ -152,7 +152,7 @@ internal data class SegmentOverview(
             return SegmentOverview(details, locations?.let { Route.fromCoordinates(it) },
                 props.personalRecord(meters), recent, props.value("athleteEffortCount").toIntOrNull(),
                 props.value("starCount").toIntOrNull(), props.obj("viewingAthlete")?.id("id"),
-                props.value("isSubscriber").toBooleanStrictOrNull())
+                props.value("isSubscriber").toBooleanStrictOrNull(), props.value("isStarred").toBooleanStrictOrNull())
         }
     }
 }

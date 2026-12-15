@@ -1,5 +1,6 @@
 package dev.stride.reader
 
+import androidx.compose.ui.unit.IntSize
 import com.google.gson.Gson
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
@@ -7,16 +8,26 @@ import org.junit.Test
 import java.time.ZoneOffset
 
 class ProbesTest {
-    @Test fun layoutKeepsSlotsUntilAllMeasurementsArrive() {
+    @Test fun layoutReportsSectionTimingsWithoutPrivateData() = runBlocking {
         val item = Workout("7", "private", "private", "Бег", "", listOf(Metric("Дистанция", "5 км")), 0, 0,
             gear = "private", description = "private")
-        val data = layoutReport(Details(item, false, hasRoute = true), Measurements(sampleProfile()))
+        val data = layoutProbe(item, object : DetailRequests {
+            override suspend fun details(item: Workout) = Details(item, false, hasRoute = true)
+            override suspend fun profile(item: Workout, headers: StreamHeaders?, keepStreams: Boolean) = sampleProfile()
+            override suspend fun lapData(details: Details) = error("unexpected")
+            override suspend fun route(item: Workout, headers: StreamHeaders?) = throw java.io.IOException("private")
+            override suspend fun bestEfforts(details: Details) = listOf(ResultRow("private", "private"))
+        })
         assertEquals(3, (data["initialCells"] as List<*>).size)
         assertEquals(data["initialCells"], data["loadedCells"])
         assertEquals(260, data["routeDp"])
-        assertEquals(false, data["beforeMeasurements"])
-        assertEquals(false, data["waitingForResults"])
-        assertEquals(true, data["afterMeasurementsAndResults"])
+        val rows = Gson().toJsonTree(data["requests"]).asJsonArray.map { it.asJsonObject }
+        assertEquals(setOf("page", "streams", "route", "best"), rows.map { it["name"].asString }.toSet())
+        assertTrue(rows.all { it["endMs"].asLong >= it["startMs"].asLong })
+        assertEquals("Ошибка сети", rows.single { it["name"].asString == "route" }["error"].asString)
+        assertEquals(true, data["profileReady"])
+        assertEquals(false, data["routeReady"])
+        assertEquals(1, data["bestCount"])
         assertFalse(Gson().toJson(data).contains("private"))
     }
 
@@ -37,6 +48,7 @@ class ProbesTest {
         check("time", "peer" to "2", "time" to "24:00:00")
         check("offset", "offset" to "-1")
         check("cmd", "cmd" to "unknown")
+        check("viewport", "cmd" to "labels", "time" to "01:02:03", "viewport" to "0x700")
     }
 
     @Test fun activityReportOnlyContainsDiagnosticFields() {
@@ -66,6 +78,17 @@ class ProbesTest {
         }
         val times = stamps.map { it + lag }
         return FlybyTrack(Route(listOf(points)), times, stamps.zip(times, ::FlybyMatch))
+    }
+
+    @Test fun labelReportMeasuresVisibleGapsInDpAndKeepsMissingTracksSeparate() {
+        val rows = flybyLabelRows(listOf(track(0), track(90), track(2)), 86405.0, 400, 700, 2f) {
+            IntSize(88, 40)
+        }
+        assertEquals(0, rows[0]["aheadSeconds"])
+        assertEquals(1.0, rows[0]["gapDp"])
+        assertEquals(mapOf("status" to "missing"), rows[1])
+        assertEquals(-2, rows[2]["aheadSeconds"])
+        assertEquals(1.0, rows[2]["gapDp"])
     }
 
     @Test fun reportsSameTimeAheadAcrossMidnightAndZeroForLeader() {

@@ -95,20 +95,14 @@ internal fun Summary(item: Workout, profile: Profile?, pending: Boolean, busy: B
                     repeat(2) { Spacer(Modifier.size(92.dp, 24.dp).background(Color(0xFF282826), RoundedCornerShape(6.dp))) }
                 }
             }
-            repeat(if (item.mine) 3 else 2) {
+            repeat(2) {
                 Spacer(Modifier.padding(top = 24.dp).fillMaxWidth().height(32.dp)
                     .background(Color(0xFF232321), RoundedCornerShape(12.dp)))
             }
             return@Column
         }
-        if (companions.isNotEmpty() || url != null && item.mine) {
-            Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f)) {
-                    if (companions.isNotEmpty()) CompanionFaces(companions, showGroup)
-                }
-                if (url != null && item.mine) OutlinedButton(onClick = { open(url) }, shape = CircleShape, border = BorderStroke(1.dp, Orange),
-                    contentPadding = PaddingValues(horizontal = 12.dp)) { Text("Добавить в Strava", fontSize = 12.sp) }
-            }
+        if (companions.isNotEmpty()) {
+            Box(Modifier.fillMaxWidth().padding(top = 8.dp)) { CompanionFaces(companions, showGroup) }
         }
         @Composable fun equipment(icon: Int, name: String, recording: Boolean = false) {
             if (name.isBlank() && !recording) return

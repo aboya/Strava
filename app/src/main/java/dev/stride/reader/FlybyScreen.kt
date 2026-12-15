@@ -43,7 +43,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -462,15 +461,15 @@ private fun BoxScope.GapLabels(runners: List<Runner>, leader: Runner, player: Fl
                 }
             }
             val seconds = gap
-            val (label, ink) = when {
-                seconds == null -> "N/A" to Color(0xFFC52232)
-                seconds > 0 -> "+$seconds с" to Color(0xFF00714A)
-                seconds < 0 -> "−${-seconds} с" to Color(0xFFB3430D)
-                else -> "0 с" to Color(0xFF182432)
+            val ink = when {
+                seconds == null -> Color(0xFFC52232)
+                seconds > 0 -> Color(0xFF00714A)
+                seconds < 0 -> Color(0xFFB3430D)
+                else -> Color(0xFF182432)
             }
             Surface(shape = CircleShape, shadowElevation = 2.dp, color = Color.White,
                 border = androidx.compose.foundation.BorderStroke(1.5.dp, runner.color)) {
-                Text(label, Modifier.padding(horizontal = 7.dp, vertical = 3.dp), color = ink, maxLines = 1,
+                Text(flybyLabelText(seconds), Modifier.padding(horizontal = 7.dp, vertical = 3.dp), color = ink, maxLines = 1,
                     fontWeight = FontWeight.Bold, fontSize = 12.sp, lineHeight = 14.sp)
             }
         }
@@ -483,9 +482,7 @@ private fun BoxScope.GapLabels(runners: List<Runner>, leader: Runner, player: Fl
             val centers = ordered.map { runner -> runner.track?.at(player.time)?.let(project)?.let { p ->
                 IntOffset(p.x.roundToInt(), p.y.roundToInt())
             } }
-            val taken = centers.filterNotNull().map { (x, y) ->
-                IntRect(x - radius, y - radius, x + radius, y + radius)
-            }.toMutableList()
+            val taken = flybyMarkerBounds(centers, radius)
             labels.forEachIndexed { index, label ->
                 val center = centers[index] ?: return@forEachIndexed
                 val preferred = colors.indexOf(ordered[index].color)
@@ -496,35 +493,4 @@ private fun BoxScope.GapLabels(runners: List<Runner>, leader: Runner, player: Fl
             }
         }
     }
-}
-
-// Each track keeps its preferred side as the group moves or the selection changes.
-private val labelSides = listOf(1 to 0, -1 to 0, 1 to -1, -1 to 1, -1 to -1, 1 to 1, 0 to -1, 0 to 1)
-
-internal fun flybyLabelBounds(center: IntOffset, radius: Int, w: Int, h: Int, width: Int, height: Int,
-                              preferred: Int, taken: List<IntRect>): IntRect? {
-    val (x, y) = center
-    if (x !in 0..width || y !in 0..height || w > width || h > height) return null
-    val gap = (radius / 8).coerceAtLeast(1)
-    for (ring in 0..taken.size) {
-        val offset = radius + ring * (h + gap)
-        if (offset > maxOf(width, height)) break
-        for (i in labelSides.indices) {
-            val (dx, dy) = labelSides[(preferred + i).mod(labelSides.size)]
-            val left = when (dx) {
-                -1 -> x - offset - w
-                1 -> x + offset
-                else -> (x - w / 2).coerceIn(0, width - w)
-            }
-            val top = when (dy) {
-                -1 -> y - offset - h
-                1 -> y + offset
-                else -> (y - h / 2).coerceIn(0, height - h)
-            }
-            if (left < 0 || top < 0 || left + w > width || top + h > height) continue
-            val rect = IntRect(left, top, left + w, top + h)
-            if (taken.none { it.overlaps(rect) }) return rect
-        }
-    }
-    return null
 }

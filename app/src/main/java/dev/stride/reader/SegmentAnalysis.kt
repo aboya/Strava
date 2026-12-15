@@ -71,7 +71,9 @@ internal class AnalysisState {
     // Null records an attempt without accessible streams.
     val traces = mutableStateMapOf<String, SegmentTrace?>()
     // The workout page that the trace is loaded from names the workout and its athlete.
-    val workouts = mutableStateMapOf<String, Workout>()
+    val pages = mutableStateMapOf<String, Details>()
+
+    fun attempts(selected: SegmentEffort, previous: SegmentEffort?) = order ?: listOfNotNull(selected, previous)
 
     fun toggle(chart: Chart) {
         hidden = if (chart in hidden) hidden - chart else hidden + chart
@@ -92,12 +94,12 @@ private fun gapSeconds(delta: Double): String {
 
 internal suspend fun previousTrace(previous: SegmentEffort, page: Details, profile: Profile?, mine: Boolean = true,
                                    segmentId: String? = null,
-                                   loaded: (Workout) -> Unit = {}): SegmentTrace? {
+                                   loaded: (Details) -> Unit = {}): SegmentTrace? {
     val id = Workouts.segmentActivity(previous)
     val same = id == page.workout.id
     val details = if (same) page else ActivityApi.details(previous.workout(id, page.workout.sport, mine))
     Workouts.keepAvatar(details.workout)
-    loaded(details.workout)
+    loaded(details)
     val match = if (segmentId != null) details.matchSegment(segmentId, previous)
         else details.segments.firstOrNull { it.segment?.effort?.id == previous.id }?.segment
     val range = previous.range ?: match?.effort?.range ?: return null
@@ -151,7 +153,7 @@ internal fun SegmentAnalysis(state: AnalysisState, attempts: List<Attempt>, curr
                 }
                 loading = true
                 state.traces[row.id] = try {
-                    previousTrace(row, page, profile, attempt.mine, segmentId) { state.workouts[row.id] = it }
+                    previousTrace(row, page, profile, attempt.mine, segmentId) { state.pages[row.id] = it }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: LoginRequired) {
