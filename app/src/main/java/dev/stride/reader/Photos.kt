@@ -1,9 +1,16 @@
 package dev.stride.reader
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
@@ -19,6 +26,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -36,6 +44,8 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import dev.stride.reader.activity.ActivityApi
 import kotlin.math.max
 import kotlin.math.min
 
@@ -121,23 +131,93 @@ internal fun PhotoWorkoutButton(workout: Workout, modifier: Modifier, open: (Wor
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun PhotoViewer(layer: Layer.Photos, visible: Boolean, back: () -> Unit, open: (Workout) -> Unit) {
+internal fun PhotoViewer(layer: Layer.Photos, visible: Boolean, state: TimelineState) {
     val photos = layer.photos
     val start = layer.start
     val pager = rememberPagerState(initialPage = start.coerceIn(0, max(0, photos.lastIndex))) { photos.size }
+    val current = photos[pager.currentPage]
+    var editing by remember(current.url) { mutableStateOf(false) }
+    var saving by remember(current.url) { mutableStateOf(false) }
+    fun closeEditor() { if (!saving) editing = false }
+    BackHandler(enabled = editing && visible) { closeEditor() }
     Surface(Modifier.fillMaxSize(), color = Color.Black, contentColor = Color.White) {
-        Box(Modifier.fillMaxSize()) {
-            HorizontalPager(pager, Modifier.fillMaxSize(), key = { photos[it].url }) { page ->
+        Column(Modifier.fillMaxSize()) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
+                BackButton { if (editing) closeEditor() else state.pop() }
+                Text("${pager.currentPage + 1} из ${photos.size}", Modifier.weight(1f), fontSize = 17.sp)
+                if (!editing) layer.workouts[current.url]?.let { workout ->
+                    PhotoWorkoutButton(workout, Modifier, state::openLinkedWorkout)
+                }
+            }
+            HorizontalPager(pager, Modifier.fillMaxWidth().weight(1f), userScrollEnabled = !editing,
+                key = { photos[it].url }) { page ->
                 val photo = photos[page]
                 if (photo.video) VideoPage(photo, visible && page == pager.settledPage)
                 else ZoomablePhoto(photo)
             }
-            Row(Modifier.fillMaxWidth().background(Color.Black.copy(alpha = .45f)).heightIn(min = 56.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                BackButton(back)
-                Text("${pager.currentPage + 1} из ${photos.size}", Modifier.weight(1f), fontSize = 17.sp)
-                layer.workouts[photos[pager.currentPage].url]?.let { workout ->
-                    PhotoWorkoutButton(workout, Modifier, open)
+            key(current.url) {
+                val caption = current.mediaId?.let { state.captions[it] } ?: current.caption
+                val editable = current.editable && !state.demo
+                if (editing) {
+                    val scope = rememberCoroutineScope()
+                    var failed by remember { mutableStateOf(false) }
+                    CaptionEditor(caption, saving, failed, ::closeEditor) { draft ->
+                        if (saving) return@CaptionEditor
+                        saving = true
+                        failed = false
+                        scope.launch {
+                            try {
+                                ActivityApi.caption(current, draft, state.store.actions)
+                                state.captionSaved(current, draft)
+                                editing = false
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                failed = true
+                            } finally {
+                                saving = false
+                            }
+                        }
+                    }
+                } else if (editable || caption.isNotBlank()) {
+                    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text(caption.ifBlank { "Добавить описание" },
+                            Modifier.weight(1f).heightIn(max = 132.dp).verticalScroll(rememberScrollState()).padding(vertical = 10.dp),
+                            color = if (caption.isBlank()) Color.LightGray else Color.White, fontSize = 15.sp, lineHeight = 20.sp)
+                        if (editable) IconButton({ editing = true }, enabled = !pager.isScrollInProgress) {
+                            Icon(Icons.Default.Edit, "Изменить описание", Modifier.size(19.dp), tint = Orange)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CaptionEditor(caption: String, saving: Boolean, failed: Boolean, cancel: () -> Unit, save: (String) -> Unit) {
+    var draft by remember { mutableStateOf(caption) }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(focus) { focus.requestFocus() }
+    MaterialTheme(colorScheme = WorkoutColors) {
+        Surface(color = Color(0xFF1E1E1C)) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)) {
+                if (failed) Text("Не удалось сохранить описание. Повторите попытку.",
+                    Modifier.padding(horizontal = 8.dp), color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CompactTextField(draft, { draft = it }, "Описание",
+                        Modifier.weight(1f).focusRequester(focus), maxLines = 5, enabled = !saving,
+                        trailing = {
+                            IconButton(cancel, enabled = !saving) {
+                                Icon(Icons.Default.Close, "Отменить", Modifier.size(18.dp), tint = Color.LightGray)
+                            }
+                        })
+                    if (saving) CircularProgressIndicator(Modifier.padding(14.dp).size(20.dp), color = Orange, strokeWidth = 2.dp)
+                    else IconButton({ save(draft) }, enabled = draft != caption) {
+                        Icon(Icons.Default.Check, "Сохранить описание",
+                            tint = if (draft != caption) Orange else MaterialTheme.colorScheme.outline)
+                    }
                 }
             }
         }

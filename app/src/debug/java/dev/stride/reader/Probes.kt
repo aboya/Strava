@@ -23,8 +23,17 @@ internal suspend fun probe(arg: (String) -> String?): Map<String, Any?> {
         val window = WeekWindow(ZonedDateTime.now())
         return weekReport(window, weekHistory(window), sports, start)
     }
+    if (arg("cmd") == "segments") return segmentListProbe(arg("tab"), offset(), arg("tracks"))
+    if (arg("cmd") == "routes") return routeListProbe(arg("sports"), offset(), arg("query"))
     val id = id("id")
     return when (arg("cmd")) {
+        "star" -> starProbe(id, arg("peer")?.let { id("peer") })
+        "media" -> mediaProbe(id)
+        "effortgpx" -> effortGpxProbe(id, id("peer"), offset())
+        "routegpx" -> {
+            val file = Workouts.routeGpx(id)
+            mapOf("points" to file.points, "bytes" to file.xml.toByteArray().size)
+        }
         "calendar" -> {
             val year = id.toIntOrNull()?.takeIf { it in 1990..2200 } ?: throw BadProbe("year")
             val start = offset()
@@ -60,8 +69,12 @@ internal suspend fun probe(arg: (String) -> String?): Map<String, Any?> {
                 "other" -> "Тренировка"
                 else -> throw BadProbe("sports")
             }
-            val page = ActivityApi.details(Workout(id, "", "", sport, "", emptyList(), 0, 0))
-            layoutReport(page, measurements(page))
+            val knownRoute = when (arg("source")) {
+                null -> false
+                "map" -> true
+                else -> throw BadProbe("source")
+            }
+            layoutProbe(Workout(id, "", "", sport, "", emptyList(), 0, 0), knownRoute = knownRoute)
         }
         "activity", "streams" -> {
             val streams = arg("cmd") == "streams"
@@ -80,6 +93,7 @@ internal suspend fun probe(arg: (String) -> String?): Map<String, Any?> {
                 "photoWorkouts" to data.photoWorkouts.size, "trophies" to data.recentTrophies.size,
                 "graphBars" to data.graph?.bars?.size)
         }
+        "labels" -> flybyLabelsProbe(id, probeClock(arg("time")), arg("viewport"))
         "flyby" -> if (arg("peer") == null && arg("time") == null) {
             val start = offset()
             val entries = Workouts.flybyMatches(id)
@@ -120,17 +134,46 @@ internal fun weekReport(window: WeekWindow, history: WeekHistory, sports: Set<We
         })
 }
 
-internal fun layoutReport(page: Details, measured: Measurements): Map<String, Any?> {
-    val item = page.workout
+private data class DetailTiming(val name: String, val startMs: Long, val endMs: Long, val error: String?)
+
+internal suspend fun layoutProbe(input: Workout, api: DetailRequests = ActivityApi,
+                                 knownRoute: Boolean = input.hasMapPreview): Map<String, Any?> {
+    val start = System.nanoTime()
+    fun elapsed() = (System.nanoTime() - start) / 1_000_000
+    val timings = mutableListOf<DetailTiming>()
+    suspend fun <T> timed(name: String, request: suspend () -> T): T {
+        val from = elapsed()
+        var error: String? = null
+        try {
+            return request()
+        } catch (e: Exception) {
+            error = detailError(e)
+            throw e
+        } finally {
+            val row = DetailTiming(name, from, elapsed(), error)
+            synchronized(timings) { timings.add(row) }
+        }
+    }
+    val load = DetailLoad(object : DetailRequests {
+        override suspend fun details(item: Workout) = timed("page") { api.details(item) }
+        override suspend fun profile(item: Workout, headers: StreamHeaders?, keepStreams: Boolean) =
+            timed("streams") { api.profile(item, headers, keepStreams) }
+        override suspend fun lapData(details: Details) = timed("laps") { api.lapData(details) }
+        override suspend fun route(item: Workout, headers: StreamHeaders?) = timed("route") { api.route(item, headers) }
+        override suspend fun bestEfforts(details: Details) = timed("best") { api.bestEfforts(details) }
+    })
+    load.load(input, knownRoute = knownRoute)
+    val page = load.page
+    val measured = requireNotNull(load.measured)
+    val item = page?.workout ?: input
     fun cells(profile: Profile?) = summaryMetrics(item, profile).chunked(2).map { pair -> pair.map { it.label } }
-    val results = WorkoutResults(emptyList(), page.segments, 0)
-    return mapOf("progressDp" to DETAIL_PROGRESS_HEIGHT, "routeDp" to if (page.hasRoute) DETAIL_MAP_HEIGHT else 0,
+    return mapOf("progressDp" to DETAIL_PROGRESS_HEIGHT, "routeDp" to if (knownRoute || page?.hasRoute == true) DETAIL_MAP_HEIGHT else 0,
         "initialCells" to cells(null), "loadedCells" to cells(measured.profile),
-        "gear" to item.gear.isNotBlank(), "companions" to page.companions.size, "photos" to item.photos.size,
+        "gear" to item.gear.isNotBlank(), "companions" to page?.companions?.size, "photos" to item.photos.size,
         "streamError" to measured.error, "splits" to measured.profile?.splits?.size, "laps" to measured.device.size,
-        "beforeMeasurements" to detailReady(null, results, false),
-        "waitingForResults" to detailReady(measured, results.copy(loading = true), false),
-        "afterMeasurementsAndResults" to detailReady(measured, results, true))
+        "knownRoute" to knownRoute, "requests" to timings.sortedBy { it.startMs }, "pageReady" to (page != null),
+        "profileReady" to (measured.profile != null), "routeReady" to (load.route != null),
+        "bestCount" to load.best?.getOrNull()?.size)
 }
 
 // Keep the response schema explicit. Details, Workout and raw stream JSON contain private fields.

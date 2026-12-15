@@ -7,12 +7,13 @@ import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.RequestBody.Companion.asRequestBody
 
 // Every request that returns data about activities: the feed, the training list, the calendar,
 // the activity page, its measurements and the edit form. Each response that carries a fact about an
 // activity passes it to ActivityStore here, so callers need not remember to.
 // Transport, cookies and the HTTP clients stay in Workouts.
-internal object ActivityApi {
+internal object ActivityApi : DetailRequests {
     fun feedUrl(type: FeedType, cursor: Cursor?): String {
         if (cursor == null) return when (type) {
             FeedType.MINE -> "$DASHBOARD?feed_type=my_activity"
@@ -50,7 +51,7 @@ internal object ActivityApi {
 
     suspend fun activityHtml(id: String) = Workouts.request(Workouts.activity(id))
 
-    suspend fun details(item: Workout): Details {
+    override suspend fun details(item: Workout): Details {
         val html = activityHtml(requireNotNull(item.id))
         val page = withContext(Dispatchers.Default) { WorkoutHtml.details(html, item) }
         remember(listOfNotNull(page.workout.facts()))
@@ -97,7 +98,36 @@ internal object ActivityApi {
         remember(listOf(ActivityFacts(id, changes.race)))
     }
 
-    suspend fun bestEfforts(details: Details): List<ResultRow> {
+    suspend fun uploadMedia(item: Workout, form: EditForm, media: EditMedia, file: java.io.File) {
+        require(item.mine)
+        val url = Workouts.activity(requireNotNull(item.id))
+        val json = media.metadata(requireNotNull(form.uploader).athlete)
+        val response = Workouts.request("$ORIGIN/photos/metadata") {
+            header("Origin", ORIGIN)
+            header("Referer", "$url/edit")
+            header("X-Requested-With", "XMLHttpRequest")
+            header("Accept", "application/json")
+            requireNotNull(form.headers).applyTo(this)
+            put(json.toRequestBody("application/json".toMediaType()))
+        }
+        val target = UploadTarget.parse(response, media.type)
+        Workouts.upload(target, file.asRequestBody(target.contentType))
+    }
+
+    suspend fun caption(photo: Photo, value: String, actions: FeedActions?) {
+        val path = photo.captionPath()
+        val source = photo.activityId?.let(Workouts::activity) ?: DASHBOARD
+        val form = actions ?: requireNotNull(FeedActions.fromPage(Workouts.request(DASHBOARD)))
+        val result = Workouts.request(ORIGIN + path) {
+            form.read(this)
+            header("Origin", ORIGIN)
+            header("Referer", source)
+            put(captionBody(value).toRequestBody("application/json".toMediaType()))
+        }
+        check(result.isBlank())
+    }
+
+    override suspend fun bestEfforts(details: Details): List<ResultRow> {
         val id = requireNotNull(details.workout.id)
         val body = Workouts.request("$ORIGIN/api/next/data/activities/best-efforts", client = Workouts.profileHttp) {
             header("User-Agent", RecaptchaMinter.DESKTOP_UA)
@@ -111,14 +141,13 @@ internal object ActivityApi {
         return withContext(Dispatchers.Default) { ResultParser.best(body) }
     }
 
-    suspend fun laps(details: Details, streams: SegmentStreams?): Profile? {
+    override suspend fun lapData(details: Details): String {
         require(details.showLaps)
         val id = requireNotNull(details.workout.id)
-        val body = Workouts.activityData("${Workouts.activity(id)}/lap_efforts", id, details.streams)
-        return withContext(Dispatchers.Default) { parseLaps(body, streams) }
+        return Workouts.activityData("${Workouts.activity(id)}/lap_efforts", id, details.streams)
     }
 
-    suspend fun profile(item: Workout, headers: StreamHeaders?, keepStreams: Boolean = false): Profile? {
+    override suspend fun profile(item: Workout, headers: StreamHeaders?, keepStreams: Boolean): Profile? {
         val body = streams(item, headers)
         return withContext(Dispatchers.Default) {
             parseProfile(body, clockSeconds(item.stat("В движении")),
@@ -143,8 +172,18 @@ internal object ActivityApi {
         if (item.sport in listOf("Велосипед", "Велотренажёр") || item.sport.endsWith("Ride")) add("watts_calc")
     }
 
-    suspend fun route(page: Details): Route? {
-        val body = streams(page.workout, page.streams, listOf("latlng", "privacy"))
+    override suspend fun route(item: Workout, headers: StreamHeaders?): Route? {
+        val body = streams(item, headers, listOf("latlng", "privacy"))
         return withContext(Dispatchers.Default) { Route.parse(body) }
+    }
+
+    suspend fun effortGpx(segmentId: String, reference: SegmentEffort, cached: Details? = null): GpxTrack {
+        val page = cached?.takeIf { it.matchSegment(segmentId, reference) != null } ?: run {
+            val id = Workouts.segmentActivity(reference)
+            details(reference.workout(id, "Тренировка", false))
+        }
+        val effort = requireNotNull(page.exportEffort(segmentId, reference))
+        val body = streams(page.workout, page.streams, listOf("latlng", "privacy", "time"))
+        return withContext(Dispatchers.Default) { effortTrack(body, effort) }
     }
 }

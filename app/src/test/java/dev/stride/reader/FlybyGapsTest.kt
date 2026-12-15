@@ -12,12 +12,33 @@ class FlybyGapsTest {
         val directions = (0..7).map { side ->
             val rect = flybyLabelBounds(center, 20, 44, 22, 300, 300, side, listOf(marker))!!
             assertFalse(rect.overlaps(marker))
+            assertEquals(20.0, flybyLabelDistance(center, rect), .01)
             rect.center.x.compareTo(center.x) to rect.center.y.compareTo(center.y)
         }
         assertEquals(8, directions.distinct().size)
         val corner = flybyLabelBounds(IntOffset(298, 4), 20, 44, 22, 300, 300, 0,
             listOf(IntRect(278, -16, 318, 24)))!!
         assertTrue(corner.left >= 0 && corner.top >= 0 && corner.right <= 300 && corner.bottom <= 300)
+    }
+
+    @Test fun diagonalTimeAheadKeepsOneDpBetweenRoundedEdges() {
+        val center = IntOffset(150, 150)
+        val taken = flybyMarkerBounds(listOf(center), 17)
+        val label = flybyLabelBounds(center, 17, 53, 20, 300, 300, 3, taken)!!
+        assertTrue(label.center.x < center.x)
+        assertEquals(167, label.top)
+        assertTrue(center.x in label.left + 10..label.right - 10)
+        assertEquals(1.0, flybyLabelDistance(center, label) - 16, .01)
+    }
+
+    @Test fun blockedBadgeSlidesJustEnoughToClearAnotherMarker() {
+        val center = IntOffset(100, 100)
+        val taken = listOf(IntRect(83, 83, 117, 117), IntRect(49, 80, 83, 120),
+            IntRect(119, 80, 153, 120), IntRect(83, 49, 117, 83), IntRect(83, 86, 117, 120))
+        val rect = flybyLabelBounds(center, 17, 52, 20, 200, 200, 0, taken)!!
+        assertFalse(taken.any { it.overlaps(rect) })
+        assertEquals(120, rect.top)
+        assertEquals(20.0, flybyLabelDistance(center, rect), .01)
     }
 
     @Test fun clusteredBadgesAvoidEachOther() {

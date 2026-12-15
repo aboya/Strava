@@ -8,7 +8,9 @@ data class Metric(val label: String, val value: String)
 
 // The large image is also the poster for a video. Its HLS playlist is a separate URL.
 data class Photo(val url: String, val width: Int?, val height: Int?, val video: Boolean = false,
-                 val videoUrl: String? = null, val thumbnail: String? = null) {
+                 val videoUrl: String? = null, val thumbnail: String? = null,
+                 val mediaId: String? = null, val caption: String = "", val editable: Boolean = false,
+                 val activityId: String? = null) {
     companion object {
         private val hosts = setOf("dgtzuqphqg23d.cloudfront.net", "d35tn3x5zm6xrc.cloudfront.net", "sport-image.strava.com")
 
@@ -23,8 +25,14 @@ data class Photo(val url: String, val width: Int?, val height: Int?, val video: 
             val width = size.text("width").toIntOrNull()?.takeIf { it > 0 }
             val height = size.text("height").toIntOrNull()?.takeIf { it > 0 }
             val videoUrl = data.text("video").takeIf(::allowed)
+            val id = data.text("photo_id").takeIf(mediaUuid::matches)
+            val owner = data.text("owner_id")
+            val editable = id != null && data.text("editable") == "true" &&
+                owner.isNotBlank() && owner == data.text("viewing_athlete_id")
+            val caption = org.jsoup.parser.Parser.unescapeEntities(data.text("caption_escaped"), false)
             return Photo(url, width, height, data.text("media_type") == "2" || videoUrl != null,
-                videoUrl, data.text("thumbnail").takeIf(::allowed))
+                videoUrl, data.text("thumbnail").takeIf(::allowed), id, caption, editable,
+                data.text("activity_id_str").ifBlank { data.text("activity_id") }.takeIf { it.toLongOrNull() != null })
         }
 
         fun parseList(items: JsonElement?) = items?.takeIf { it.isJsonArray }?.asJsonArray

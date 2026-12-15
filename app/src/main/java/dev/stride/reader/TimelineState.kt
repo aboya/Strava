@@ -3,6 +3,7 @@ package dev.stride.reader
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CancellationException
@@ -11,6 +12,11 @@ import kotlinx.coroutines.launch
 
 internal sealed interface Layer {
     data object Maps : Layer
+    data object Segments : Layer
+    data object Routes : Layer
+    class SegmentMap(val collection: SegmentCollection, val single: SavedSegment? = null) : Layer {
+        val rows get() = single?.let { listOf(it) } ?: collection.rows
+    }
     data object Challenges : Layer
     sealed interface LinkedSegment : Layer {
         val segmentId: String
@@ -42,6 +48,18 @@ internal sealed interface Layer {
 // What is open above the feed and the social actions on it. The feed itself lives in FeedStore.
 internal class TimelineState(val store: FeedStore, val demo: Boolean, private val scope: CoroutineScope) {
     val snackbar = SnackbarHostState()
+    val captions = mutableStateMapOf<String, String>()
+
+    fun captionSaved(photo: Photo, value: String) {
+        captions[requireNotNull(photo.mediaId)] = value
+        val id = photo.activityId ?: return
+        val item = Workout(id, "", "", "", "", emptyList(), 0, 0)
+        replace(item) { workout ->
+            workout.copy(photos = workout.photos.map {
+                if (it.mediaId == photo.mediaId) it.copy(caption = value) else it
+            })
+        }
+    }
     val training = TrainingState()
     val favorites = FeedView()
     var favoritesOpen by mutableStateOf(false)

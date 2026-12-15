@@ -6,8 +6,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -62,7 +60,7 @@ internal fun ResultLine(row: ResultRow, preview: Boolean = false, open: (() -> U
             if (row.values.isNotBlank()) Text(row.values, fontSize = 14.sp, lineHeight = 19.sp)
             if (!preview && row.note.isNotBlank()) Text(row.note, fontSize = 14.sp, lineHeight = 19.sp)
         }
-        if (row.starred) Icon(Icons.Default.Star, "Избранный сегмент", Modifier.size(20.dp), tint = Color.LightGray)
+        row.segment?.let { SegmentStar(it.id, row.starred) }
         if (compare != null) OutlinedButton(onClick = compare, contentPadding = PaddingValues(horizontal = 10.dp)) {
             Text("Сравнить", fontSize = 13.sp)
         }

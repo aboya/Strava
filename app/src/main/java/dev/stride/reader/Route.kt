@@ -14,6 +14,11 @@ internal class Route(val segments: List<List<MapPoint>>) {
     private val north = segments.minOf { line -> line.minOf { it.y } }
     private val south = segments.maxOf { line -> line.maxOf { it.y } }
 
+    // Test the cached bounds before projecting a saved segment's full stream.
+    fun intersects(camera: Camera, radius: Double) =
+        west <= camera.x + radius && east >= camera.x - radius &&
+            north <= camera.y + radius && south >= camera.y - radius
+
     fun fit(width: Double, height: Double): Camera {
         val scale = min(width * .78 / (east - west), height * .74 / (south - north))
         return Camera((west + east) / 2, (north + south) / 2, log2(scale / 256).coerceIn(1.0, 17.0))

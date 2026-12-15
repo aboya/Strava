@@ -21,6 +21,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.stride.reader.activity.ActivityApi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -138,7 +139,7 @@ internal fun SegmentScreens(segment: Segment, page: Details, profile: Profile?, 
     val analysis = remember { AnalysisState().apply { order = comparison?.attempts } }
     var pickTab by remember { mutableIntStateOf(0) }
     var pickFilter by remember { mutableStateOf(BoardFilter.ALL) }
-    val slots = analysis.order ?: listOfNotNull(selected, prior?.takeIf { !history.more })
+    val slots = analysis.attempts(selected, prior?.takeIf { !history.more })
     val viewer = overview?.viewer ?: timeline.store.ownerId ?: activity.athleteId?.takeIf { activity.mine }
     fun attempt(row: SegmentEffort): Attempt {
         val person = row.person
@@ -149,7 +150,7 @@ internal fun SegmentScreens(segment: Segment, page: Details, profile: Profile?, 
             else -> comparison == null || row !in comparison.attempts
         }
         // Own attempts are named by their workout. Another workout page arrives with its trace.
-        val loaded = if (row.id == selected.id) activity else analysis.workouts[row.id]
+        val loaded = if (row.id == selected.id) activity else analysis.pages[row.id]?.workout
         val title = loaded?.title
         val label = when {
             !mine && comparison != null && person != null -> person.name
@@ -218,6 +219,9 @@ internal fun SegmentScreens(segment: Segment, page: Details, profile: Profile?, 
     Overlay {
         val context = LocalContext.current
         TopBar(screen.title, ::back) {
+            if (screen == SegmentView.ANALYSIS && !demo) {
+                EffortExportButton(segment, slots, page, analysis, snackbar, expired)
+            }
             if (screen == SegmentView.DETAIL && !demo) IconButton(onClick = {
                 val intent = Intent(Intent.ACTION_SEND).setType("text/plain")
                     .putExtra(Intent.EXTRA_TEXT, "$ORIGIN/segments/${segment.id}")
@@ -234,15 +238,19 @@ internal fun SegmentScreens(segment: Segment, page: Details, profile: Profile?, 
                             RouteMap(path, tiles, { screen = SegmentView.MAP }, mapSize)
                         } else SegmentMap(segment.map, mapSize)
                         overview?.stars?.let { count ->
+                            val initial = overview?.starred
+                            val active = LocalSegmentStars.current.value(segment.id, initial)
+                            val delta = if (initial == null || initial == active) 0 else if (active == true) 1 else -1
                             Row(Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = 40.dp)
                                 .background(Color.Black.copy(alpha = .8f), androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
                                 .padding(horizontal = 6.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Default.Star, "В избранном", Modifier.size(22.dp), tint = Orange)
-                                Text(count.toString(), Modifier.padding(start = 4.dp), fontSize = 12.sp)
+                                Icon(Icons.Default.Star, "В любимых у спортсменов", Modifier.size(22.dp), tint = Orange)
+                                Text((count + delta).coerceAtLeast(0).toString(), Modifier.padding(start = 4.dp), fontSize = 12.sp)
                             }
                         }
                     }
-                    SegmentInfo(overview?.segment ?: segment, activity, trace)
+                    SegmentInfo(overview?.segment ?: segment, activity, trace,
+                        overview?.starred ?: page.segments.firstOrNull { it.segment?.id == segment.id }?.starred)
                     HorizontalDivider(thickness = 4.dp, color = Color.Black)
                     Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically) {
@@ -321,6 +329,43 @@ internal fun SegmentScreens(segment: Segment, page: Details, profile: Profile?, 
 }
 
 @Composable
+private fun EffortExportButton(segment: Segment, slots: List<SegmentEffort>, page: Details, analysis: AnalysisState,
+                               snackbar: SnackbarHostState, expired: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var pending by remember { mutableStateOf<SegmentEffort?>(null) }
+    fun notify(message: String) {
+        scope.launch { snackbar.showSnackbar(message) }
+    }
+    val export = rememberGpxExport({ pending = null; notify(it) }) {
+        val first = pending ?: return@rememberGpxExport
+        scope.launch {
+            try {
+                val track = ActivityApi.effortGpx(segment.id, first, analysis.pages[first.id] ?: page)
+                notify(context.saveAndOpenGpx(segment.name, track))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: LoginRequired) {
+                expired()
+            } catch (_: Exception) {
+                notify("Не удалось получить полный трек первой попытки с отметками времени")
+            } finally {
+                pending = null
+            }
+        }
+    }
+    TextButton(onClick = {
+        if (pending == null) {
+            pending = slots.first()
+            export()
+        }
+    }, enabled = pending == null && slots.isNotEmpty()) {
+        if (pending != null) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = Orange)
+        else Text("GPX", color = Orange, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
 private fun SegmentMap(url: String?, modifier: Modifier) {
     var attempt by remember { mutableIntStateOf(0) }
     var failed by remember(url) { mutableStateOf(false) }
@@ -349,10 +394,13 @@ private fun SegmentMap(url: String?, modifier: Modifier) {
 }
 
 @Composable
-private fun SegmentInfo(segment: Segment, activity: Workout, trace: SegmentTrace?) {
+private fun SegmentInfo(segment: Segment, activity: Workout, trace: SegmentTrace?, starred: Boolean?) {
     Column(Modifier.padding(16.dp)) {
         Text("Segment", fontSize = 14.sp, color = Color.LightGray)
-        Text(segment.name, fontSize = 22.sp, fontWeight = FontWeight.Bold, lineHeight = 27.sp)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(segment.name, Modifier.weight(1f), fontSize = 22.sp, fontWeight = FontWeight.Bold, lineHeight = 27.sp)
+            SegmentStar(segment.id, starred)
+        }
         Spacer(Modifier.height(12.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Column {

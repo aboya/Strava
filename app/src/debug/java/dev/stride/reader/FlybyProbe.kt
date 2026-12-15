@@ -13,12 +13,17 @@ internal fun probeClock(value: String?): LocalTime {
 }
 
 // Resolve the player's wall clock on the phone, including activities crossing midnight.
-internal fun flybyReport(reference: FlybyTrack, participant: FlybyTrack, clock: LocalTime,
-                         zone: ZoneId = ZoneId.systemDefault()): Map<String, Any?> {
+internal fun replaySecond(reference: FlybyTrack, clock: LocalTime, zone: ZoneId = ZoneId.systemDefault()): Double {
     val start = Instant.ofEpochSecond(reference.start.toLong()).atZone(zone)
     val today = start.with(clock)
     val second = (if (today < start) today.plusDays(1) else today).toEpochSecond().toDouble()
     if (second > reference.end) throw BadProbe("outside_replay")
+    return second
+}
+
+internal fun flybyReport(reference: FlybyTrack, participant: FlybyTrack, clock: LocalTime,
+                         zone: ZoneId = ZoneId.systemDefault()): Map<String, Any?> {
+    val second = replaySecond(reference, clock, zone)
     val gaps = FlybyGaps(reference, participant)
     val leader = reference === participant
     fun ahead(t: Double) = when {

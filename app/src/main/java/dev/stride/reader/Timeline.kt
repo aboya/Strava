@@ -18,6 +18,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -47,6 +48,22 @@ private fun TimelineContent(session: Session, settings: () -> Unit) {
     }
     LaunchedEffect(state) { Debug.commands.collect { state.handle(it, session.screen) } }
     val current = state.selected
+    val stars = remember(state, store.ownerId) {
+        SegmentStars(scope,
+            read = { if (state.demo) emptySet() else Workouts.starredSegments(store.actions) },
+            write = { id, star -> if (!state.demo) Workouts.setStarred(id, star, store.actions) },
+            failure = { error ->
+                if (error is LoginRequired) session.expired()
+                else scope.launch { state.snackbar.showSnackbar("Не удалось обновить любимые сегменты") }
+            })
+    }
+    CompositionLocalProvider(LocalSegmentStars provides stars) {
+        TimelineLayers(session, state, current, settings)
+    }
+}
+
+@Composable
+private fun TimelineLayers(session: Session, state: TimelineState, current: Workout?, settings: () -> Unit) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         if (current != null) {
             WorkoutDetail(session, state, current, state.outside == current.id && current.id != null, null) {
@@ -73,14 +90,17 @@ private fun WorkoutDetail(session: Session, state: TimelineState, current: Worko
             } else if (outside) {
                 state.selected = current.copy(kudos = page.kudos, comments = page.comments,
                     commentsEnabled = page.commentsEnabled, athleteId = page.athleteId)
-            } else if (page.title != current.title || page.description.isNotBlank() && page.description != current.description) {
-                state.replace(current) { it.copy(title = page.title, description = page.description.ifBlank { it.description }) }
+            } else if (page.title != current.title || page.description.isNotBlank() && page.description != current.description ||
+                page.mine && page.photos != current.photos) {
+                state.replace(current) { it.copy(title = page.title, description = page.description.ifBlank { it.description },
+                    photos = if (page.mine) page.photos else it.photos) }
             }
         }
     ) { saved, changes ->
         if (state.demo) state.demoChanges = changes
         saved.id?.let { state.store.edited(it, changes) }
-        state.replace(current) { it.copy(title = saved.title, description = saved.description, sport = saved.sport, gear = saved.gear) }
+        state.replace(current) { it.copy(title = saved.title, description = saved.description, sport = saved.sport,
+            gear = saved.gear, photos = saved.photos) }
     }
 }
 
@@ -98,6 +118,9 @@ private fun Layers(session: Session, state: TimelineState) {
             BackHandler { state.pop() }
             when (layer) {
                 Layer.Maps -> MapsScreen(state, session::expired)
+                Layer.Segments -> SavedSegmentsScreen(state, session::expired)
+                Layer.Routes -> SavedRoutesScreen(state, session::expired)
+                is Layer.SegmentMap -> MapsScreen(state, session::expired, layer)
                 Layer.Challenges -> ChallengesScreen(state.store, state::pop, session::expired)
                 is Layer.Detail -> WorkoutDetail(session, state, layer.workout, false, layer, state::pop)
                 is Layer.LinkedSegment -> LinkedSegmentScreen(layer, state, session::expired)
@@ -110,7 +133,7 @@ private fun Layers(session: Session, state: TimelineState) {
                 is Layer.Likers -> LikersScreen(if (layer.reply) "Лайки комментария" else "Лайки",
                     { state.people(layer.source) }, session::expired, state::pop, state::openAthlete)
                 is Layer.Athlete -> AthleteScreen(layer, state, session::expired)
-                is Layer.Photos -> PhotoViewer(layer, level == state.layers.lastIndex, state::pop, state::openLinkedWorkout)
+                is Layer.Photos -> PhotoViewer(layer, level == state.layers.lastIndex, state)
             }
         }
     }
@@ -332,6 +355,12 @@ private fun FeedHeader(title: String, state: TimelineState, session: Session, se
                     DropdownMenuItem(text = { Text("Maps") },
                         leadingIcon = { Icon(Icons.Default.LocationOn, null) },
                         onClick = { menu = false; state.layers += Layer.Maps })
+                    DropdownMenuItem(text = { Text("Сегменты") },
+                        leadingIcon = { Icon(painterResource(R.drawable.ic_segments), null) },
+                        onClick = { menu = false; state.layers += Layer.Segments })
+                    DropdownMenuItem(text = { Text("Маршруты") },
+                        leadingIcon = { Icon(painterResource(R.drawable.ic_routes), null) },
+                        onClick = { menu = false; state.layers += Layer.Routes })
                     DropdownMenuItem(text = { Text("Challenges") },
                         leadingIcon = { Icon(Icons.Default.Star, null) },
                         onClick = { menu = false; state.layers += Layer.Challenges })

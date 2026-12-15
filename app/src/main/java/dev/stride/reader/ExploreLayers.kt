@@ -33,6 +33,10 @@ internal class MapBrowser(val store: FeedStore, initial: MapViewState = MapViewS
     var home by mutableStateOf(world)
     val position = mutableStateOf(initial.camera)
     var actions by mutableStateOf<FeedActions?>(null)
+    var library by mutableStateOf<Layer.SegmentMap?>(null)
+    val savedLines by derivedStateOf {
+        library?.let { map -> map.rows.mapNotNull { row -> map.collection.tracks[row.id]?.let(row::line) } }
+    }
     var mode by mutableStateOf(initial.mode)
     var sport by mutableStateOf(initial.sport)
     var heat by mutableStateOf(initial.heat)
@@ -48,7 +52,7 @@ internal class MapBrowser(val store: FeedStore, initial: MapViewState = MapViewS
     var details by mutableStateOf<MapSegment?>(null)
     var exporting by mutableStateOf(false)
     val freeRotation = mutableStateOf(initial.freeRotation)
-    private var beforeSelection by mutableStateOf<Pair<Camera, Boolean>?>(null)
+    private var beforeSelection by mutableStateOf<Pair<Camera?, Boolean>?>(null)
 
     fun viewState(): MapViewState {
         val camera = beforeSelection?.first ?: position.value ?: home.takeUnless { it == world }
@@ -68,7 +72,8 @@ internal class MapBrowser(val store: FeedStore, initial: MapViewState = MapViewS
         if (exporting) return
         val next = items.getOrNull(page)
         if (next?.segment == true) {
-            if (beforeSelection == null) beforeSelection = (position.value ?: home) to freeRotation.value
+            // A null position keeps fitting the collection as more tracks arrive.
+            if (beforeSelection == null) beforeSelection = (position.value ?: home.takeIf { library == null }) to freeRotation.value
         } else {
             beforeSelection?.let { (camera, free) ->
                 position.value = camera
@@ -76,7 +81,7 @@ internal class MapBrowser(val store: FeedStore, initial: MapViewState = MapViewS
             }
             beforeSelection = null
         }
-        if (next?.id != selected?.id) details = null
+        if (next?.id != selected?.id) details = next?.let { library?.collection?.tracks?.get(it.id) }
         selection = items
         index = page
     }
@@ -126,7 +131,8 @@ internal fun BoxScope.ExploreLayers(browser: MapBrowser, camera: Camera, width: 
     val owner = browser.store.ownerId
     val actions = browser.actions ?: browser.store.actions
     var retry by remember { mutableIntStateOf(0) }
-    val tooFar = camera.zoom < 8
+    val saved = browser.savedLines
+    val tooFar = saved == null && camera.zoom < 8
     val side = if (camera.bearing == 0.0) 0 else hypot(width.toDouble(), height.toDouble()).toInt() + 2
     val shift = if (side == 0) IntOffset.Zero else IntOffset((width - side) / 2, (height - side) / 2)
     fun boxes(maxZoom: Int) = camera.tiles(if (side == 0) width else side, if (side == 0) height else side,
@@ -137,6 +143,7 @@ internal fun BoxScope.ExploreLayers(browser: MapBrowser, camera: Camera, width: 
         }
     } else emptyList()
     val results = when {
+        saved != null -> emptyList()
         tooFar || mode == ExploreMode.NONE -> emptyList()
         mode == ExploreMode.ROUTES -> listOf(loadOverlay(Triple(viewport, sport, actions), retry, 400, browser.expired) {
             Workouts.routes(viewport, sport, actions)
@@ -149,7 +156,18 @@ internal fun BoxScope.ExploreLayers(browser: MapBrowser, camera: Camera, width: 
             }
         }
     }
-    val lines = results.flatMap { it.data.orEmpty() }.filter { sport == ExploreSport.ALL || it.sport == sport.wire }
+    val lines = if (saved != null) {
+        val filtered = remember(saved, sport) { saved.filter { sport == ExploreSport.ALL || it.sport == sport.wire } }
+        LaunchedEffect(filtered, selected == null, width, height, density) {
+            if (filtered.isNotEmpty() && selected == null) {
+                browser.home = Route(filtered.flatMap { it.lines }).fitSelection(viewport.width, viewport.height)
+            }
+        }
+        // The circumscribed circle also covers the corners when the map is rotated.
+        val radius = (hypot(viewport.width, viewport.height) / 2 + 20) / camera.scale
+        val tracks = requireNotNull(browser.library).collection.tracks
+        filtered.filter { tracks[it.id]?.route?.intersects(camera, radius) == true }
+    } else results.flatMap { it.data.orEmpty() }.filter { sport == ExploreSport.ALL || it.sport == sport.wire }
     val tap = browser.tap
     LaunchedEffect(tap) {
         if (tap != null) {
@@ -171,9 +189,12 @@ internal fun BoxScope.ExploreLayers(browser: MapBrowser, camera: Camera, width: 
             for (line in parts) {
                 val start = project(line.first())
                 path.moveTo(start.x, start.y)
+                var previous = start
                 for (i in 1 until line.size) {
                     val point = project(line[i])
+                    if (saved != null && !active && i < line.lastIndex && (point - previous).getDistanceSquared() < 1f) continue
                     path.lineTo(point.x, point.y)
+                    previous = point
                 }
             }
             val alpha = if (selected == null || active) 1f else .24f
@@ -216,7 +237,7 @@ internal fun BoxScope.ExploreLayers(browser: MapBrowser, camera: Camera, width: 
         failed -> "Объекты не загружены · Повторить"
         heatError -> "Тепловая карта недоступна · Повторить"
         tooFar && mode != ExploreMode.NONE -> "Приблизьте карту"
-        !loading && lines.isEmpty() && mode != ExploreMode.NONE -> "В этой области ничего не найдено"
+        saved == null && !loading && lines.isEmpty() && mode != ExploreMode.NONE -> "В этой области ничего не найдено"
         else -> null
     }
     if (loading || heat.any { it.second.data == null && !it.second.failed }) {
