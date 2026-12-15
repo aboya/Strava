@@ -430,14 +430,14 @@ internal object Workouts {
         }
     }
 
-    suspend fun segmentTile(tile: MapTile, owner: String): List<ExploreLine> {
+    suspend fun segmentTile(tile: MapTile, owner: String, sport: ExploreSport, top10: Boolean = false,
+                            onFeature: ((String) -> Unit)? = null): List<ExploreLine> {
         require(owner.matches(Regex("[1-9][0-9]{0,19}")))
-        val url = "https://cdn-1.strava.com/tiles/segments/$owner/${tile.z}/${tile.x}/${tile.y}" +
-            "?intent=popular&elevation_filter=all&surface_types=0&distance_min=0" +
-            "&creator=false&starred=false&top_10=false&overall=false&verified=false"
+        val url = "https://cdn-1.strava.com/tiles/segments/$owner/${tile.z}/${tile.x}/${tile.y}?" +
+            SegmentTiles.query(sport, top10)
         return overlay(url) { body ->
             require(!body.source().request(4L * 1024 * 1024 + 1))
-            SegmentTiles.read(tile, body.bytes())
+            SegmentTiles.read(tile, body.bytes(), onFeature)
         }
     }
 

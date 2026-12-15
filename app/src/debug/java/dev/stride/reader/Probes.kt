@@ -27,6 +27,7 @@ internal suspend fun probe(arg: (String) -> String?): Map<String, Any?> {
     if (arg("cmd") == "routes") return routeListProbe(arg("sports"), offset(), arg("query"))
     val id = id("id")
     return when (arg("cmd")) {
+        "mapsegment" -> mapSegmentProbe(id, arg("sports"), arg("source"))
         "star" -> starProbe(id, arg("peer")?.let { id("peer") })
         "media" -> mediaProbe(id)
         "effortgpx" -> effortGpxProbe(id, id("peer"), offset())

@@ -14,8 +14,12 @@ internal enum class ExploreMode(val label: String) {
 internal enum class ExploreSport(val label: String, val wire: String, val segmentType: Int? = null) {
     ALL("Все виды", ""), RUN("Бег", "Run", 9), RIDE("Вело", "Ride", 1),
     TRAIL("Трейл", "TrailRun"), WALK("Ходьба", "Walk"), HIKE("Поход", "Hike"),
-    MTB("Маунтинбайк", "MountainBikeRide"), GRAVEL("Гравий", "GravelRide")
+    MTB("Маунтинбайк", "MountainBikeRide"), GRAVEL("Гравий", "GravelRide");
+
+    fun matches(line: ExploreLine) = this == ALL || line.sport == wire
 }
+
+internal fun overlayZoom(zoom: Double, maxZoom: Int) = (zoom.roundToInt() - 1).coerceIn(1, maxZoom)
 
 internal data class ExploreLine(
     val id: String, val name: String, val sport: String, val meters: Double,
