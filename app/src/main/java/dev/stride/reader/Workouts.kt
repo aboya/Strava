@@ -134,11 +134,19 @@ internal object Workouts {
         return action.confirmed(item, body)
     }
 
-    suspend fun likers(source: LikeSource, actions: FeedActions?): List<Person> {
-        val body = request(ORIGIN + source.path) {
+    private suspend fun socialData(path: String, actions: FeedActions?) =
+        request(ORIGIN + path) {
             if (actions != null) actions.read(this)
             else header("Accept", "application/json").header("X-Requested-With", "XMLHttpRequest")
         }
+
+    suspend fun notifications(actions: FeedActions?): List<FeedNotification> {
+        val body = socialData("/frontend/athlete/notifications", actions)
+        return withContext(Dispatchers.Default) { parseNotifications(body) }
+    }
+
+    suspend fun likers(source: LikeSource, actions: FeedActions?): List<Person> {
+        val body = socialData(source.path, actions)
         return withContext(Dispatchers.Default) { parseLikers(body) }
     }
 
@@ -423,14 +431,46 @@ internal object Workouts {
 
     // Account-specific overlays stay out of the public base map cache.
     private val overlays = Semaphore(5)
-    private suspend fun <T> overlay(url: String, decode: (okhttp3.ResponseBody) -> T): T = overlays.withPermit {
-        val builder = Request.Builder().url(url).header("Referer", "$ORIGIN/maps").header("Origin", ORIGIN)
+    private suspend fun <T> overlay(url: String, referer: String = "$ORIGIN/maps",
+                                    decode: (okhttp3.ResponseBody) -> T): T = overlays.withPermit {
+        val builder = Request.Builder().url(url).header("Referer", referer).header("Origin", ORIGIN)
         CookieManager.getInstance().getCookie(url)?.let { builder.header("Cookie", it) }
         withContext(Dispatchers.IO) {
             http.newCall(builder.build()).execute().use { response ->
                 if (!response.isSuccessful) throw HttpFailure(response.code)
                 decode(requireNotNull(response.body))
             }
+        }
+    }
+
+    suspend fun flybyMatches(id: String): List<FlybyEntry> {
+        require(id.matches(flybyId))
+        return overlay("https://nene.strava.com/flyby/matches/$id", "$ORIGIN/flyby/") {
+            parseFlybyMatches(it.string(), id)
+        }
+    }
+
+    suspend fun flybyTrack(id: String, other: String): FlybyTrack {
+        require(id.matches(flybyId) && other.matches(flybyId))
+        return overlay("https://nene.strava.com/flyby/stream_compare/$id/$other", "$ORIGIN/flyby/") {
+            parseFlybyTrack(it.string())
+        }
+    }
+
+    // Resolve only the profile redirect. The usual thumbnail loader validates the CDN and fetches the image.
+    suspend fun flybyAvatar(id: String) {
+        require(id.matches(flybyId))
+        avatarLookups.withPermit {
+            if (!avatars[id].isNullOrEmpty()) return@withPermit
+            val url = "$ORIGIN/athletes/$id/avatar?size=medium"
+            val request = Request.Builder().url(url).apply {
+                CookieManager.getInstance().getCookie(url)?.let { header("Cookie", it) }
+            }.build()
+            val picture = withContext(Dispatchers.IO) {
+                http.newCall(request).execute().use { it.header("Location")?.toHttpUrlOrNull() }
+            }
+            if (picture != null && picture.isHttps && picture.host in setOf(
+                    "dgalywyr863hv.cloudfront.net", "d3nn82uaxijpm6.cloudfront.net")) avatars[id] = picture.toString()
         }
     }
 
@@ -479,7 +519,8 @@ internal object Workouts {
     suspend fun thumbnail(url: String) = withContext(Dispatchers.IO) {
         val address = url.toHttpUrlOrNull() ?: return@withContext null
         if (!address.isHttps || address.port != 443 ||
-            address.host !in setOf("dgalywyr863hv.cloudfront.net", "lh3.googleusercontent.com", "lh6.googleusercontent.com")) return@withContext null
+            address.host !in setOf("dgalywyr863hv.cloudfront.net", "lh3.googleusercontent.com", "lh6.googleusercontent.com",
+                "phoots.strava.com", "d3nn82uaxijpm6.cloudfront.net")) return@withContext null
         thumbnails.get(url)?.let { return@withContext it }
         image(address, 4194304, 256)?.also { thumbnails.put(url, it) }
     }

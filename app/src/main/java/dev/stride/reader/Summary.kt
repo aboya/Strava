@@ -27,7 +27,7 @@ internal fun Section(content: @Composable ColumnScope.() -> Unit) {
 @Composable
 internal fun Summary(item: Workout, profile: Profile?, busy: Boolean, like: () -> Unit, likers: () -> Unit,
                      comments: () -> Unit, author: Person?, athlete: (Person) -> Unit,
-                     companions: List<CompanionAthlete>, openPhoto: (Int) -> Unit, showGroup: () -> Unit) {
+                     companions: List<CompanionAthlete>, openPhoto: (Int) -> Unit, flyby: () -> Unit, showGroup: () -> Unit) {
     val context = LocalContext.current
     val url = item.id?.let { "$ORIGIN/activities/$it" }
     fun open(link: String) {
@@ -88,15 +88,19 @@ internal fun Summary(item: Workout, profile: Profile?, busy: Boolean, like: () -
                     contentPadding = PaddingValues(horizontal = 12.dp)) { Text("Добавить в Strava", fontSize = 12.sp) }
             }
         }
-        @Composable fun equipment(icon: Int, name: String) {
-            if (name.isBlank()) return
+        @Composable fun equipment(icon: Int, name: String, recording: Boolean = false) {
+            if (name.isBlank() && !recording) return
             Row(Modifier.fillMaxWidth().heightIn(min = 60.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(painterResource(icon), null, Modifier.size(24.dp))
-                Text(name, Modifier.padding(start = 12.dp), fontSize = 15.sp)
+                if (name.isNotBlank()) Icon(painterResource(icon), null, Modifier.size(24.dp))
+                Text(name, Modifier.weight(1f).padding(horizontal = 12.dp), fontSize = 15.sp)
+                if (recording) OutlinedButton(onClick = flyby, shape = CircleShape,
+                    border = BorderStroke(1.dp, Orange), contentPadding = PaddingValues(horizontal = 18.dp)) {
+                    Text("Flyby", fontWeight = FontWeight.Bold)
+                }
             }
         }
         equipment(if (item.usesShoes) R.drawable.ic_shoe else sportIcon(item.sport), item.gear)
-        equipment(R.drawable.ic_sensor, item.device)
+        equipment(R.drawable.ic_sensor, item.device, recording = true)
         Box(Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp)) {
             SocialButtons(item, busy, like, likers, comments, compact = false, share = if (url == null) null else ({
                 val intent = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, url)

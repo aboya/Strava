@@ -63,7 +63,7 @@ private fun TimelineContent(session: Session, settings: () -> Unit) {
 
 @Composable
 private fun WorkoutDetail(session: Session, state: TimelineState, current: Workout, outside: Boolean,
-                          detail: Layer.Detail?, back: () -> Unit) {
+                          detail: Layer.Detail?, back: () -> Unit) = key(current.id) {
     WorkoutScreen(current, detail == null && state.mapFirst?.same(current) == true, state.demo, state.demoChanges, state.pending != null,
         { state.submit(current, SocialAction.Kudos) }, { state.openLikers(current) },
         { state.openComments(current) }, session::expired, back, state,
@@ -147,9 +147,7 @@ private fun FeedPage(session: Session, state: TimelineState, settings: () -> Uni
                 training.open -> "Тренировки" + training.results.total?.let { " · $it" }.orEmpty()
                 else -> "Лента"
             }
-            FeedHeader(title, demo, session, settings, ::refresh, if (feedOpen) ({ view.searching = true }) else null) {
-                state.layers += it
-            }
+            FeedHeader(title, state, session, settings, ::refresh, if (feedOpen) ({ view.searching = true }) else null)
         }
         val index = when {
             state.favoritesOpen -> store.tabs.size
@@ -310,8 +308,9 @@ private fun FeedEnd(tab: FeedTab, retry: () -> Unit) {
 }
 
 @Composable
-private fun FeedHeader(title: String, demo: Boolean, session: Session, settings: () -> Unit,
-                       refresh: () -> Unit, search: (() -> Unit)?, open: (Layer) -> Unit) {
+private fun FeedHeader(title: String, state: TimelineState, session: Session, settings: () -> Unit,
+                       refresh: () -> Unit, search: (() -> Unit)?) {
+    val demo = state.demo
     var menu by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(end = 4.dp),
         verticalAlignment = Alignment.CenterVertically) {
@@ -322,15 +321,16 @@ private fun FeedHeader(title: String, demo: Boolean, session: Session, settings:
         if (search != null) IconButton(onClick = search) { Icon(Icons.Default.Search, "Поиск по ленте") }
         if (!demo) {
             IconButton(onClick = refresh) { Icon(Icons.Default.Refresh, "Обновить", tint = Orange) }
+            NotificationBell(state, session::expired)
             Box {
                 IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "Меню") }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(text = { Text("Maps") },
                         leadingIcon = { Icon(Icons.Default.LocationOn, null) },
-                        onClick = { menu = false; open(Layer.Maps) })
+                        onClick = { menu = false; state.layers += Layer.Maps })
                     DropdownMenuItem(text = { Text("Challenges") },
                         leadingIcon = { Icon(Icons.Default.Star, null) },
-                        onClick = { menu = false; open(Layer.Challenges) })
+                        onClick = { menu = false; state.layers += Layer.Challenges })
                     DropdownMenuItem(text = { Text("Настройки") },
                         leadingIcon = { Icon(Icons.Default.Settings, null) },
                         onClick = { menu = false; settings() })

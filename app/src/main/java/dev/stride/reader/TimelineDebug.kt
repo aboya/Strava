@@ -6,7 +6,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 // Every stream name the site is known to request. A probe asks for all of them to see which come back.
-private val probeStreams = listOf("resting", "altitude", "heartrate", "distance", "time", "watts", "watts_calc",
+internal val probeStreams = listOf("resting", "altitude", "heartrate", "distance", "time", "watts", "watts_calc",
     "grade_adjusted_distance", "cadence", "velocity_smooth", "moving", "temp", "grade_smooth")
 
 // Debug broadcasts that need the open feed. See Debug.USAGE.
