@@ -198,6 +198,19 @@ class ExploreTest {
         assertEquals("0.0000200", points.item(2).attributes.getNamedItem("lat").nodeValue)
     }
 
+    @Test fun segmentSportIsSentBeforeTheServerSelectsPopularLines() {
+        val all = SegmentTiles.query(ExploreSport.ALL)
+        assertFalse(all.contains("sport_types"))
+        assertTrue(all.contains("&top_10=false&"))
+        assertEquals(all.replace("intent=popular", "intent=popular&sport_types=Run"),
+            SegmentTiles.query(ExploreSport.RUN))
+        assertEquals(all.replace("intent=popular", "intent=popular&sport_types=Ride"),
+            SegmentTiles.query(ExploreSport.RIDE))
+        assertEquals(SegmentTiles.query(ExploreSport.RUN).replace("top_10=false", "top_10=true"),
+            SegmentTiles.query(ExploreSport.RUN, top10 = true))
+        assertThrows(IllegalArgumentException::class.java) { SegmentTiles.query(ExploreSport.WALK) }
+    }
+
     @Test fun segmentTileDecodesSignedPropertiesAndLineCommands() {
         // Tiny synthetic protobuf. All lengths and field numbers fit in a byte.
         fun field(tag: Int, bytes: ByteArray) = byteArrayOf(tag.toByte(), bytes.size.toByte()) + bytes
@@ -207,7 +220,9 @@ class ExploreTest {
             field(26, "segmentId".toByteArray()) + field(26, "activityType".toByteArray()) +
             field(26, "name".toByteArray()) + field(34, byteArrayOf(48, 42)) +
             field(34, byteArrayOf(48, 18)) + field(34, field(10, "Line".toByteArray())) + byteArrayOf(40, 100)
-        val item = SegmentTiles.read(MapTile(1, 1, 0), field(26, layer)).single()
+        val observed = mutableListOf<String>()
+        val item = SegmentTiles.read(MapTile(1, 1, 0), field(26, layer)) { observed.add(it) }.single()
+        assertEquals(listOf("21"), observed)
         assertEquals("21", item.id)
         assertEquals("Run", item.sport)
         assertEquals("Line", item.name)

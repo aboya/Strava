@@ -136,7 +136,7 @@ internal fun BoxScope.ExploreLayers(browser: MapBrowser, camera: Camera, width: 
     val side = if (camera.bearing == 0.0) 0 else hypot(width.toDouble(), height.toDouble()).toInt() + 2
     val shift = if (side == 0) IntOffset.Zero else IntOffset((width - side) / 2, (height - side) / 2)
     fun boxes(maxZoom: Int) = camera.tiles(if (side == 0) width else side, if (side == 0) height else side,
-        density, (camera.zoom.roundToInt() - 1).coerceIn(1, maxZoom))
+        density, overlayZoom(camera.zoom, maxZoom))
     val heat = if (browser.heat) boxes(14).map { box ->
         box to key(box.tile) {
             loadOverlay(box.tile, retry, 180, browser.expired) { Workouts.heatTile(box.tile) }
@@ -150,14 +150,14 @@ internal fun BoxScope.ExploreLayers(browser: MapBrowser, camera: Camera, width: 
         })
         else -> boxes(16).map { box ->
             key(box.tile) {
-                loadOverlay(box.tile to owner, retry, 220, browser.expired) {
-                    Workouts.segmentTile(box.tile, requireNotNull(owner))
+                loadOverlay(Triple(box.tile, owner, sport), retry, 220, browser.expired) {
+                    Workouts.segmentTile(box.tile, requireNotNull(owner), sport)
                 }
             }
         }
     }
     val lines = if (saved != null) {
-        val filtered = remember(saved, sport) { saved.filter { sport == ExploreSport.ALL || it.sport == sport.wire } }
+        val filtered = remember(saved, sport) { saved.filter(sport::matches) }
         LaunchedEffect(filtered, selected == null, width, height, density) {
             if (filtered.isNotEmpty() && selected == null) {
                 browser.home = Route(filtered.flatMap { it.lines }).fitSelection(viewport.width, viewport.height)
@@ -167,7 +167,7 @@ internal fun BoxScope.ExploreLayers(browser: MapBrowser, camera: Camera, width: 
         val radius = (hypot(viewport.width, viewport.height) / 2 + 20) / camera.scale
         val tracks = requireNotNull(browser.library).collection.tracks
         filtered.filter { tracks[it.id]?.route?.intersects(camera, radius) == true }
-    } else results.flatMap { it.data.orEmpty() }.filter { sport == ExploreSport.ALL || it.sport == sport.wire }
+    } else results.flatMap { it.data.orEmpty() }.filter(sport::matches)
     val tap = browser.tap
     LaunchedEffect(tap) {
         if (tap != null) {

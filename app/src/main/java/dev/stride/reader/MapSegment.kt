@@ -12,7 +12,8 @@ internal data class MapSegment(
     val route: Route?, val athletes: Int?, val attempts: Int?, val elevations: List<Point>,
     val starred: Boolean?, val leader: SegmentEffort?, val recordLabel: String,
     val meters: Double?, val grade: Double?, val gain: Double?,
-    val record: SegmentEffort?, val viewer: String?, val hasPersonalResult: Boolean
+    val record: SegmentEffort?, val viewer: String?, val hasPersonalResult: Boolean,
+    val sport: String? = null
 ) {
     companion object {
         private fun JsonObject.text(name: String) = get(name)?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
@@ -62,7 +63,8 @@ internal data class MapSegment(
                 points, p.text("isStarred").toBooleanStrictOrNull(), leader, if (kom != null) "KOM" else "Лидер",
                 meters, metrics?.number("avgGrade"), metrics?.number("elevGain"),
                 personal, viewer, personal != null || initial?.personalRank != null ||
-                    (p.text("athleteEffortCount").toIntOrNull() ?: 0) > 0)
+                    (p.text("athleteEffortCount").toIntOrNull() ?: 0) > 0,
+                p.obj("metadata")?.text("activityType"))
         }
     }
 }

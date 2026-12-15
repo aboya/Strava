@@ -6,14 +6,22 @@ import java.nio.ByteOrder
 // Only the LineString geometry and display attributes of the MVT segments layer are needed.
 // Geometry is clipped at tile boundaries. The selected segment uses the full page geometry.
 internal object SegmentTiles {
-    fun read(tile: MapTile, bytes: ByteArray): List<ExploreLine> = buildList {
+    // Strava selects a different set of segments for each sport before sending the tile.
+    fun query(sport: ExploreSport, top10: Boolean = false): String {
+        require(sport == ExploreSport.ALL || sport.segmentType != null)
+        val filter = if (sport == ExploreSport.ALL) "" else "&sport_types=${sport.wire}"
+        return "intent=popular$filter&elevation_filter=all&surface_types=0&distance_min=0" +
+            "&creator=false&starred=false&top_10=$top10&overall=false&verified=false"
+    }
+
+    fun read(tile: MapTile, bytes: ByteArray, onFeature: ((String) -> Unit)? = null): List<ExploreLine> = buildList {
         val input = Proto(ByteBuffer.wrap(bytes))
         input.fields { field ->
-            if (field == 3) addAll(layer(tile, input.message())) else input.skip()
+            if (field == 3) addAll(layer(tile, input.message(), onFeature)) else input.skip()
         }
     }
 
-    private fun layer(tile: MapTile, layer: Proto): List<ExploreLine> {
+    private fun layer(tile: MapTile, layer: Proto, onFeature: ((String) -> Unit)?): List<ExploreLine> {
         val features = mutableListOf<Proto>()
         val keys = mutableListOf<String>()
         val values = mutableListOf<Any?>()
@@ -45,6 +53,8 @@ internal object SegmentTiles {
                     else -> feature.skip()
                 }
             }
+            // Diagnostics count tagged features before rejecting unsupported or empty geometry.
+            if (onFeature != null) tags["segmentId"]?.let { onFeature(it.toString()) }
             if (type != 2) return@mapNotNull null
             fun number(key: String) = tags[key] as? Number
             val id = number("segmentId")?.toLong()?.takeIf { it > 0 } ?: return@mapNotNull null
