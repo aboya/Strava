@@ -249,9 +249,9 @@ internal fun WorkoutScreen(
                                     if (byLap) lapSelection else kmSelection) { showDeviceSplits = !showDeviceSplits }
                             }
                         }
-                        if (data.heart.isNotEmpty()) item(key = "heart") { Section { Graph(data, Channel.HEART) } }
-                        if (data.power.isNotEmpty()) item(key = "power") { Section { Graph(data, Channel.POWER) } }
-                        if (onFoot && data.pace.isNotEmpty()) item(key = "pace") { Section { Graph(data, Channel.PACE) } }
+                        if (data.heart.isNotEmpty()) item(key = "heart") { Section { Graph(data, Channel.HEART, deviceSplits) } }
+                        if (data.power.isNotEmpty()) item(key = "power") { Section { Graph(data, Channel.POWER, deviceSplits) } }
+                        if (onFoot && data.pace.isNotEmpty()) item(key = "pace") { Section { Graph(data, Channel.PACE, deviceSplits) } }
                     }
                     if (measured == null) {
                         item(key = "loading") {

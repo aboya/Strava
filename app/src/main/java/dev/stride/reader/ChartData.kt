@@ -21,10 +21,37 @@ internal fun chartAxis(values: List<Double>, average: Double?, scale: Scale): Ax
     return Axis(from, max(from + tick, to), tick)
 }
 
+internal enum class ChartView(val title: String) {
+    KILOMETERS("Столбцы по километрам"),
+    LAPS("Столбцы по кругам устройства"),
+    LINE("Непрерывный график")
+}
+
+internal data class ChartBar(val start: Double, val end: Double, val value: Double?)
+
+internal fun Profile.chartViews(channel: Channel, device: List<Split>): Map<ChartView, List<ChartBar>> {
+    fun value(split: Split) = when (channel) {
+        Channel.PACE -> split.pace.takeIf { it > 0 }
+        Channel.HEART -> split.pulse?.toDouble()
+        Channel.POWER -> split.power
+    }
+    val km = kilometers(channel == Channel.PACE, ::value)
+    // When streams are unavailable, the profile itself was built from device laps.
+    val laps = (if (byLap) splits else device).mapNotNull { lap ->
+        val end = min(distance, lap.start + lap.meters)
+        if (end > lap.start) ChartBar(lap.start, end, value(lap)) else null
+    }
+    return buildMap {
+        if (km.any { it.value != null }) put(ChartView.KILOMETERS, km)
+        if (laps.any { it.value != null }) put(ChartView.LAPS, laps)
+        put(ChartView.LINE, emptyList())
+    }
+}
+
 // Allocate laps that straddle kilometre boundaries proportionally to distance.
 // Pace is measured per unit distance, heart rate and power are averaged over moving time.
 internal fun Profile.kilometers(pace: Boolean,
-                                value: (Split) -> Double? = { if (pace) it.pace else it.pulse?.toDouble() }): List<Double?> {
+                                value: (Split) -> Double? = { if (pace) it.pace else it.pulse?.toDouble() }): List<ChartBar> {
     if (splits.isEmpty() || distance !in 0.1..10_000_000.0) return emptyList()
     val count = ceil(distance / 1000).toInt()
     val sums = DoubleArray(count)
@@ -41,11 +68,17 @@ internal fun Profile.kilometers(pace: Boolean,
             sums[i] += sample * weight
         }
     }
-    return List(count) { i -> if (weights[i] > 0) sums[i] / weights[i] else null }
+    return List(count) { i ->
+        ChartBar(i * 1000.0, min(distance, (i + 1) * 1000.0), if (weights[i] > 0) sums[i] / weights[i] else null)
+    }
 }
 
-internal fun List<Double?>.barAt(meters: Double): Double? =
-    if (isEmpty()) null else this[(meters / 1000).toInt().coerceIn(0, lastIndex)]
+internal fun List<ChartBar>.barAt(meters: Double): Double? {
+    // At a shared boundary select the next bar. Include the finish in the last bar.
+    val index = binarySearchBy(meters) { it.start }
+    val bar = getOrNull(if (index >= 0) index else -index - 2) ?: return null
+    return bar.value.takeIf { meters <= bar.end }
+}
 
 internal fun List<Point>.interpolate(meters: Double): Double? {
     if (isEmpty()) return null

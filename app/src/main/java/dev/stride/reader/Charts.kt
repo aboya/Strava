@@ -380,21 +380,30 @@ private fun CurveButton(curve: Curve, next: Curve, channel: Channel, byDistance:
     }
 }
 
-// Kilometre bars or the continuous line. During a curve the icon is dimmed and returns to distance.
+// During a curve the icon is dimmed and returns to the selected distance plot.
 @Composable
-private fun ViewButton(bars: Boolean, active: Boolean, channel: Channel, toggle: () -> Unit) {
-    val action = when {
-        !active -> "График по дистанции"
-        bars -> "Непрерывный график"
-        else -> "Столбцы по километрам"
-    }
+private fun ViewButton(view: ChartView, next: ChartView, active: Boolean, channel: Channel, toggle: () -> Unit) {
+    val action = if (active) next.title else "График по дистанции"
     IconButton(onClick = toggle) {
         Canvas(Modifier.size(24.dp).semantics { contentDescription = "${channel.title}. $action" }) {
             val ink = Color(0xFFE0E0DC).copy(alpha = if (active) 1f else .45f)
             val stroke = 2.dp.toPx()
             fun point(x: Float, y: Float) = Offset(size.width * x, size.height * y)
             drawLine(ink, point(.06f, .92f), point(.94f, .92f), stroke, StrokeCap.Round)
-            if (bars) {
+            if (view == ChartView.LAPS) {
+                // Stopwatch above three bars of different widths.
+                val center = point(.3f, .34f)
+                val thin = 1.6.dp.toPx()
+                drawCircle(ink, size.width * .21f, center, style = Stroke(thin))
+                drawLine(ink, point(.23f, .05f), point(.37f, .05f), thin, StrokeCap.Round)
+                drawLine(ink, point(.3f, .05f), point(.3f, .13f), thin, StrokeCap.Round)
+                drawLine(ink, center, point(.38f, .25f), thin, StrokeCap.Round)
+                fun bar(x: Float, top: Float, width: Float) =
+                    drawRect(ink, point(x, top), Size(size.width * width, size.height * (.84f - top)))
+                bar(.1f, .65f, .25f)
+                bar(.41f, .58f, .13f)
+                bar(.6f, .25f, .3f)
+            } else if (view == ChartView.KILOMETERS) {
                 listOf(.5f, .28f, .62f, .4f).forEachIndexed { i, top ->
                     val start = point(.1f + i * .215f, top)
                     drawRect(ink, start, Size(size.width * .16f, size.height * .84f - start.y))
@@ -413,7 +422,7 @@ private fun ViewButton(bars: Boolean, active: Boolean, channel: Channel, toggle:
 }
 
 @Composable
-internal fun Graph(profile: Profile, channel: Channel) {
+internal fun Graph(profile: Profile, channel: Channel, device: List<Split>) {
     val points = profile.points(channel)
     if (points.isEmpty()) return
     val pace = channel == Channel.PACE
@@ -440,20 +449,17 @@ internal fun Graph(profile: Profile, channel: Channel) {
         Channel.PACE -> profile.averagePace
         Channel.POWER -> profile.averagePower?.toDouble()
     }
-    // Distance plots show kilometre bars or the stream line. Without splits only the line remains.
-    val kilometers = remember(profile, channel) {
-        if (channel == Channel.POWER) profile.kilometers(false) { it.power } else profile.kilometers(pace)
-    }
-    val split = kilometers.any { it != null }
-    var columns by rememberSaveable(channel) { mutableStateOf(true) }
-    val bars = !byTime && split && columns
+    val views = remember(profile, channel, device) { profile.chartViews(channel, device) }
+    var preferred by rememberSaveable(channel) { mutableStateOf(ChartView.KILOMETERS) }
+    val view = preferred.takeIf { it in views } ?: views.keys.first()
+    val bars = if (byTime) emptyList() else views.getValue(view)
     val cursor = rememberSaveable(channel, saver = ChartCursor.Saver) { ChartCursor() }
     cursor.view = "$curve/$byDistance/$clocked/$logarithmic"
     val marker = cursor.marker
     val (from, to, tick) = remember(profile, channel, curve, bars, byDistance) {
         chartAxis(when {
             byTime -> efforts.map { it.value }
-            bars -> kilometers.filterNotNull()
+            bars.isNotEmpty() -> bars.mapNotNull { it.value }
             else -> points.map { it.value }
         }, average, channel.scale)
     }
@@ -482,7 +488,7 @@ internal fun Graph(profile: Profile, channel: Channel) {
     val value = selected?.let {
         when {
             byTime -> effort?.value
-            bars -> kilometers.barAt(it)
+            bars.isNotEmpty() -> bars.barAt(it)
             else -> points.interpolate(it)
         }
     }
@@ -529,7 +535,10 @@ internal fun Graph(profile: Profile, channel: Channel) {
             val next = backdrops[(backdrops.indexOf(behind) + 1) % backdrops.size]
             BackdropButton(behind, next) { shade = next }
         }
-        if (split) ViewButton(columns, !byTime, channel) { if (byTime) chosen = Curve.OFF else columns = !columns }
+        if (views.size > 1) {
+            val next = views.keys.elementAt((views.keys.indexOf(view) + 1) % views.size)
+            ViewButton(view, next, !byTime, channel) { if (byTime) chosen = Curve.OFF else preferred = next }
+        }
         if (modes.size > 1) {
             val next = modes[(modes.indexOf(curve) + 1) % modes.size]
             CurveButton(curve, next, channel, byDistance) { chosen = next }
@@ -538,6 +547,7 @@ internal fun Graph(profile: Profile, channel: Channel) {
     }
     // Under the row, so a long curve name does not squeeze the value label.
     val note = listOfNotNull(if (byTime) curveName(channel, curve, byDistance) else null,
+        "Круги устройства".takeIf { !byTime && view == ChartView.LAPS },
         "расчёт Strava".takeIf { channel == Channel.POWER && profile.estimatedPower })
     if (note.isNotEmpty()) Text(note.joinToString(" · "), Modifier.padding(bottom = 6.dp), fontSize = 12.sp,
         lineHeight = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -653,11 +663,12 @@ internal fun Graph(profile: Profile, channel: Channel) {
                 }
                 drawPath(terrain, Color(0xFF676765).copy(alpha = .44f))
             }
-            if (bars) {
-                kilometers.forEachIndexed { i, value ->
-                    if (value == null) return@forEachIndexed
-                    val startX = x(i * 1000.0)
-                    val width = x(min(distance, (i + 1) * 1000.0)) - startX
+            if (bars.isNotEmpty()) {
+                for (bar in bars) {
+                    val value = bar.value ?: continue
+                    val startX = x(bar.start)
+                    val width = x(bar.end) - startX
+                    if (width <= 0f) continue
                     val gap = min(2.dp.toPx(), width * .12f)
                     val topY = y(value)
                     drawRect(color, Offset(startX + gap / 2, topY), Size(width - gap, bottom - topY))

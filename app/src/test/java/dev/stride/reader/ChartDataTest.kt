@@ -163,4 +163,34 @@ class ChartDataTest {
         assertEquals(100, estimate.averagePower)
         assertTrue(parseProfile("""{"distance":[0,100],"time":[0,20]}""")!!.power.isEmpty())
     }
+
+    @Test fun deviceLapViewSitsBetweenKilometersAndLine() {
+        val profile = sampleProfile()!!
+        val laps = sampleLaps(profile)
+        val views = profile.chartViews(Channel.HEART, laps)
+        assertEquals(listOf(ChartView.KILOMETERS, ChartView.LAPS, ChartView.LINE), views.keys.toList())
+        val bars = views.getValue(ChartView.LAPS)
+        assertEquals(laps.size, bars.size)
+        assertEquals(laps.map { it.pulse!!.toDouble() }, bars.map { it.value })
+        // A shared boundary belongs to the next lap, the finish to the last one.
+        assertEquals(laps[1].pulse!!.toDouble(), bars.barAt(laps[1].start)!!, .001)
+        assertEquals(laps[0].pulse!!.toDouble(), bars.barAt(laps[1].start - .01)!!, .001)
+        assertEquals(laps.last().pulse!!.toDouble(), bars.barAt(bars.last().end)!!, .001)
+        assertNull(bars.barAt(-1.0))
+        assertEquals(listOf(ChartView.KILOMETERS, ChartView.LINE), profile.chartViews(Channel.HEART, emptyList()).keys.toList())
+        // Laps without pulse offer no lap view for the heart rate chart.
+        val silent = laps.map { it.copy(pulse = null) }
+        assertFalse(ChartView.LAPS in profile.chartViews(Channel.HEART, silent))
+        assertTrue(ChartView.LAPS in profile.chartViews(Channel.PACE, silent))
+    }
+
+    @Test fun profileFromLapsUsesItsOwnSplitsAsDeviceLaps() {
+        val laps = parseLaps("""[
+            {"distance":500,"moving_time":150,"avg_hr":125},
+            {"distance":1250,"moving_time":450,"avg_hr":140}
+        ]""")!!
+        val bars = laps.chartViews(Channel.PACE, emptyList()).getValue(ChartView.LAPS)
+        assertEquals(listOf(ChartBar(0.0, 500.0, 300.0), ChartBar(500.0, 1750.0, 360.0)), bars)
+        assertEquals(360.0, bars.barAt(laps.distance)!!, .001)
+    }
 }

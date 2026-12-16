@@ -31,6 +31,31 @@ class ProbesTest {
         assertFalse(Gson().toJson(data).contains("private"))
     }
 
+    @Test fun chartsReportBarsPerViewWithoutPrivateData() = runBlocking {
+        val item = Workout("7", "private", "private", "Велосипед", "", emptyList(), 0, 0, description = "private")
+        val profile = sampleProfile()!!
+        val data = chartsProbe(item, 1, object : DetailRequests {
+            override suspend fun details(item: Workout) = Details(item, false, showLaps = true)
+            override suspend fun profile(item: Workout, headers: StreamHeaders?, keepStreams: Boolean) = profile
+            override suspend fun lapData(details: Details) =
+                """[{"start_index":0,"end_index":250,"distance":4965,"moving_time":1100},
+                   {"start_index":251,"end_index":500,"distance":4965,"moving_time":1000}]"""
+            override suspend fun route(item: Workout, headers: StreamHeaders?) = error("unexpected")
+            override suspend fun bestEfforts(details: Details) = error("unexpected")
+        })
+        val charts = Gson().toJsonTree(data["charts"]).asJsonObject
+        // A ride has no pace chart.
+        assertEquals(setOf("heart", "power"), charts.keySet())
+        val laps = charts["heart"].asJsonObject["laps"].asJsonObject
+        assertEquals(2, laps["total"].asInt)
+        assertEquals(4965.0, laps["bars"].asJsonArray.single().asJsonObject["start"].asDouble, 1.0)
+        assertEquals(10, charts["power"].asJsonObject["kilometers"].asJsonObject["total"].asInt)
+        assertEquals(2, data["laps"])
+        assertFalse(Gson().toJson(data).contains("private"))
+        val unknown = mapOf("cmd" to "charts", "id" to "7", "sports" to "swim")
+        assertEquals("sports", assertThrows(BadProbe::class.java) { runBlocking { probe(unknown::get) } }.field)
+    }
+
     @Test fun weeklyFiltersRejectUnknownGroups() {
         val request = mapOf("cmd" to "week", "sports" to "run,unknown")
         val error = assertThrows(BadProbe::class.java) { runBlocking { probe(request::get) } }
