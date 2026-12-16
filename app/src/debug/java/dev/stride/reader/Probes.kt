@@ -63,19 +63,18 @@ internal suspend fun probe(arg: (String) -> String?): Map<String, Any?> {
                 "changed" to (before != after))
         }
         "layout" -> {
-            val sport = when (arg("sports")) {
-                "run" -> "Бег"
-                "walk" -> "Ходьба"
-                "ride" -> "Велосипед"
-                "other" -> "Тренировка"
-                else -> throw BadProbe("sports")
-            }
+            val sport = probeSport(arg("sports")) ?: throw BadProbe("sports")
             val knownRoute = when (arg("source")) {
                 null -> false
                 "map" -> true
                 else -> throw BadProbe("source")
             }
             layoutProbe(Workout(id, "", "", sport, "", emptyList(), 0, 0), knownRoute = knownRoute)
+        }
+        "charts" -> {
+            // The page has no sport. Without one every channel with data is reported, pace included.
+            val sport = arg("sports")?.let { probeSport(it) ?: throw BadProbe("sports") }
+            chartsProbe(Workout(id, "", "", sport.orEmpty(), "", emptyList(), 0, 0), offset())
         }
         "activity", "streams" -> {
             val streams = arg("cmd") == "streams"
@@ -114,6 +113,14 @@ internal suspend fun probe(arg: (String) -> String?): Map<String, Any?> {
         }
         else -> throw BadProbe("cmd")
     }
+}
+
+private fun probeSport(key: String?) = when (key) {
+    "run" -> "Бег"
+    "walk" -> "Ходьба"
+    "ride" -> "Велосипед"
+    "other" -> "Тренировка"
+    else -> null
 }
 
 internal fun storeRow(row: ActivityRecord?) = row?.let {
@@ -175,6 +182,29 @@ internal suspend fun layoutProbe(input: Workout, api: DetailRequests = ActivityA
         "knownRoute" to knownRoute, "requests" to timings.sortedBy { it.startMs }, "pageReady" to (page != null),
         "profileReady" to (measured.profile != null), "routeReady" to (load.route != null),
         "bestCount" to load.best?.getOrNull()?.size)
+}
+
+// Bars of every detail chart in each view, from the same loader and grouping as the screen.
+internal suspend fun chartsProbe(input: Workout, offset: Int, api: DetailRequests = ActivityApi): Map<String, Any?> {
+    val load = DetailLoad(api)
+    val page = api.details(input)
+    load.page = page
+    load.loadMeasurements(page.workout)
+    val measured = requireNotNull(load.measured)
+    val profile = measured.profile
+    // The pace chart is shown only for sports on foot. The sport comes from the request, as from the feed card.
+    val channels = Channel.entries.filter {
+        profile != null && profile.points(it).isNotEmpty() && (it != Channel.PACE || input.sport.isEmpty() || input.usesShoes)
+    }
+    return mapOf("showLaps" to page.showLaps, "profileReady" to (profile != null), "streamError" to measured.error,
+        "byLap" to profile?.byLap, "distance" to profile?.distance, "laps" to measured.device.size, "offset" to offset,
+        "charts" to channels.associate { channel ->
+            channel.name.lowercase() to requireNotNull(profile).chartViews(channel, measured.device).entries.associate { (view, bars) ->
+                view.name.lowercase() to mapOf("total" to bars.size, "bars" to bars.drop(offset).take(PAGE_SIZE).map {
+                    mapOf("start" to it.start, "end" to it.end, "value" to it.value)
+                })
+            }
+        })
 }
 
 // Keep the response schema explicit. Details, Workout and raw stream JSON contain private fields.

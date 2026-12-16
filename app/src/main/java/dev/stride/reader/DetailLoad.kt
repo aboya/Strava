@@ -113,8 +113,8 @@ internal class DetailLoad(private val requests: DetailRequests = ActivityApi) {
             result
         }
         val data = awaitPage()
-        // For sports without a splits table, laps are only a fallback for missing streams.
-        val laps = if (data?.showLaps == true && (item.usesShoes || samples.await().getOrNull() == null)) {
+        // Heart rate and power charts also use laps in sports without a splits table.
+        val laps = if (data?.showLaps == true) {
             async { sectionResult { requests.lapData(data) }.getOrNull() }
         } else null
         val result = samples.await()
