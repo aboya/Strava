@@ -78,7 +78,15 @@ internal fun Photo.captionPath(): String {
 
 internal fun captionBody(value: String) = JsonObject().apply { addProperty("caption", value) }.toString()
 
-internal class UploadTarget private constructor(val url: HttpUrl, val contentType: MediaType) {
+// The metadata response gives max_size, 1600 for photos. The site does not say whether it limits the edge
+// in pixels or the file in KB, and S3 accepts a larger file either way. Keep a photo within both readings.
+internal const val PHOTO_LIMIT = 1600
+
+internal class UploadTarget private constructor(val url: HttpUrl, val contentType: MediaType, val maxSize: Int?) {
+    // Longest photo edge in pixels and the largest JPEG in bytes.
+    val photoEdge get() = minOf(maxSize ?: PHOTO_LIMIT, PHOTO_LIMIT)
+    val photoBytes get() = photoEdge * 1024L
+
     companion object {
         fun parse(body: String, type: Int): UploadTarget {
             val data = JsonParser.parseString(body).asJsonObject
@@ -89,7 +97,11 @@ internal class UploadTarget private constructor(val url: HttpUrl, val contentTyp
                 url.host.matches(Regex("""strava-(?:photo|video)-uploads-prod\.s3(?:-accelerate)?\.amazonaws\.com""")))
             val mime = headers["Content-Type"].asString.toMediaType()
             require(mime.type == (if (type == 2) "video" else "image") || mime.toString() == "application/octet-stream")
-            return UploadTarget(url, mime)
+            val limit = data["max_size"]?.takeIf { it.isJsonPrimitive }?.asString?.toIntOrNull()?.takeIf { it >= 256 }
+            return UploadTarget(url, mime, limit)
         }
     }
 }
+
+// Lower the JPEG quality until the file fits. The edge is already within the limit.
+internal fun jpegQualities() = listOf(90, 84, 78, 70, 60)

@@ -31,6 +31,8 @@ internal suspend fun probe(arg: (String) -> String?): Map<String, Any?> {
         "star" -> starProbe(id, arg("peer")?.let { id("peer") })
         "media" -> mediaProbe(id)
         "effortgpx" -> effortGpxProbe(id, id("peer"), offset())
+        "activitygpx" -> activityGpxProbe(id)
+        "attempts" -> attemptsProbe(id, id("peer"), arg("time")?.let { probeClock(it) }, offset())
         "routegpx" -> {
             val file = Workouts.routeGpx(id)
             mapOf("points" to file.points, "bytes" to file.xml.toByteArray().size)
@@ -76,6 +78,8 @@ internal suspend fun probe(arg: (String) -> String?): Map<String, Any?> {
             val sport = arg("sports")?.let { probeSport(it) ?: throw BadProbe("sports") }
             chartsProbe(Workout(id, "", "", sport.orEmpty(), "", emptyList(), 0, 0), offset())
         }
+        "splits" -> splitsProbe(Workout(id, "", "", "", "", emptyList(), 0, 0), offset())
+        "matched" -> matchedProbe(id)
         "activity", "streams" -> {
             val streams = arg("cmd") == "streams"
             val start = offset()
@@ -207,13 +211,37 @@ internal suspend fun chartsProbe(input: Workout, offset: Int, api: DetailRequest
         })
 }
 
+// Every value the splits table can rotate through, from the same loader and formulas as the screen.
+internal suspend fun splitsProbe(input: Workout, offset: Int, api: DetailRequests = ActivityApi): Map<String, Any?> {
+    val load = DetailLoad(api)
+    val page = api.details(input)
+    load.page = page
+    load.loadMeasurements(page.workout)
+    val measured = requireNotNull(load.measured)
+    fun view(rows: List<Split>) = mapOf("total" to rows.size,
+        "columns" to SplitValue.columns(rows).map { it.name.lowercase() },
+        "available" to SplitValue.entries.filter { it.available(rows) }.map { it.name.lowercase() },
+        // Two views of nine values stay under the reply limit with 60 rows each.
+        "rows" to rows.withIndex().drop(offset).take(60).map { (i, split) ->
+            mapOf("number" to i + 1, "start" to split.start, "meters" to split.meters, "grade" to split.grade,
+                "factor" to split.grade?.let(HeartCost::factor),
+                "values" to SplitValue.entries.associate { it.name.lowercase() to it.number(split) })
+        })
+    return mapOf("profileReady" to (measured.profile != null), "streamError" to measured.error, "offset" to offset,
+        "kilometers" to measured.profile?.splits?.let(::view), "laps" to measured.device.takeIf { it.isNotEmpty() }?.let(::view),
+        "calibration" to HeartCost.calibration.map { (grade, factor) ->
+            mapOf("grade" to grade, "expected" to factor, "factor" to HeartCost.factor(grade), "loss" to HeartCost.loss(grade))
+        })
+}
+
 // Keep the response schema explicit. Details, Workout and raw stream JSON contain private fields.
 internal fun activityReport(page: Details): Map<String, Any?> = with(page.workout) {
     mapOf("metrics" to metrics, "mine" to mine, "editable" to page.editable,
         "hasDevice" to device.isNotBlank(), "hasGear" to gear.isNotBlank(), "hasRoute" to page.hasRoute,
         "hasMap" to (mapUrl != null), "hasAvatar" to (avatar != null), "hasStreams" to (page.streams != null),
         "showLaps" to page.showLaps, "segments" to page.segments.size, "companions" to page.companions.size,
-        "photos" to photos.size, "videos" to photos.count { it.video }, "comments" to comments, "kudos" to kudos)
+        "photos" to photos.size, "videos" to photos.count { it.video }, "comments" to comments, "kudos" to kudos,
+        "matchedCount" to page.matched?.count, "timeoutSeconds" to Workouts.timeoutSeconds)
 }
 
 internal fun streamPage(body: String, offset: Int): Map<String, Any?> {
@@ -234,3 +262,93 @@ internal fun streamPage(body: String, offset: Int): Map<String, Any?> {
     }
     return mapOf("lengths" to series.mapValues { it.value.size() }, "offset" to offset, "samples" to samples)
 }
+
+internal fun matchedReport(html: String): Map<String, Any?> {
+    val page = org.jsoup.Jsoup.parse(html)
+    val scripts = page.select("script").map { it.data() }
+    val premium = Regex("""\.isPremium\((true|false)\)""").find(html)?.groupValues?.get(1)?.toBooleanStrictOrNull()
+    val matched = MatchedRuns.parse(scripts)
+    return mapOf(
+        "isPremium" to premium,
+        "hasUpsell" to ("matched-activities-upsell" in html),
+        "hasData" to (matched != null),
+        "count" to matched?.count,
+        "trendDirection" to matched?.trendDirection,
+        "trendSpeeds" to matched?.trendSpeeds?.size,
+        "timeoutSeconds" to Workouts.timeoutSeconds,
+        "efforts" to matched?.efforts?.take(PAGE_SIZE)?.map { e ->
+            mapOf("id" to e.activityId, "epoch" to e.startEpoch, "seconds" to e.movingTime,
+                "paceSeconds" to e.paceSeconds, "relativeEffort" to e.relativeEffort)
+        }
+    )
+}
+
+internal suspend fun matchedProbe(id: String): Map<String, Any?> {
+    val base = matchedReport(ActivityApi.activityHtml(id)).toMutableMap()
+    base["mobileApi"] = probeMatchedMobileApi(id)
+    return base
+}
+
+private suspend fun probeMatchedMobileApi(id: String): List<Map<String, Any?>> =
+    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val cookies = android.webkit.CookieManager.getInstance()
+        val client = Workouts.profileHttp
+        val targets = listOf(
+            "cdn-1/api/v3/matches" to "https://cdn-1.strava.com/api/v3/activities/$id/matches?hl=en-US",
+            "www/api/v3/matches" to "https://www.strava.com/api/v3/activities/$id/matches?hl=en-US",
+            "www/matches" to "https://www.strava.com/activities/$id/matches",
+            "www/api/v3/activity" to "https://www.strava.com/api/v3/activities/$id"
+        )
+        targets.map { (label, url) ->
+            val session = cookies.getCookie(url)?.takeIf { it.isNotBlank() }
+            val hasCookie = session != null
+            val req = okhttp3.Request.Builder()
+                .url(url)
+                .header("Accept", "application/json")
+                .header("X-Requested-With", "XMLHttpRequest")
+                .apply { if (session != null) header("Cookie", session) }
+                .build()
+            try {
+                client.newCall(req).execute().use { res ->
+                    val contentType = res.header("Content-Type")?.substringBefore(';')?.trim()
+                    val location = res.header("Location")?.substringBefore('?')
+                    val body = res.body?.string().orEmpty()
+                    val parsed = runCatching {
+                        if (body.trimStart().startsWith("{") || body.trimStart().startsWith("["))
+                            JsonParser.parseString(body)
+                        else null
+                    }.getOrNull()
+                    val obj = parsed?.takeIf { it.isJsonObject }?.asJsonObject
+                    val sections = obj?.get("sections")?.takeIf { it.isJsonArray }?.asJsonArray
+                    val rowCount = sections?.sumOf { sec ->
+                        sec.takeIf { it.isJsonObject }?.asJsonObject
+                            ?.get("rows")?.takeIf { it.isJsonArray }?.asJsonArray?.size() ?: 0
+                    }
+                    val gp = (obj?.get("graph_properties") ?: obj?.get("graphProperties"))
+                        ?.takeIf { it.isJsonObject }?.asJsonObject
+                    val yAxis = (gp?.get("y_axis_titles") ?: gp?.get("yAxisTitles"))
+                        ?.takeIf { it.isJsonArray }?.asJsonArray?.size()
+                    val msg = obj?.get("message")?.takeIf { it.isJsonPrimitive }?.asString?.take(80)
+                    mapOf(
+                        "endpoint" to label,
+                        "hasCookie" to hasCookie,
+                        "status" to res.code,
+                        "contentType" to contentType,
+                        "redirectHost" to location?.substringAfter("://")?.substringBefore('/'),
+                        "jsonKeys" to obj?.keySet()?.sorted(),
+                        "sections" to sections?.size(),
+                        "rows" to rowCount,
+                        "hasGraphProperties" to (gp != null),
+                        "yAxisCount" to yAxis,
+                        "message" to msg
+                    )
+                }
+            } catch (e: Exception) {
+                mapOf(
+                    "endpoint" to label,
+                    "hasCookie" to hasCookie,
+                    "error" to e.javaClass.simpleName
+                )
+            }
+        }
+    }

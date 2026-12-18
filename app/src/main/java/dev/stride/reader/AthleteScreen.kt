@@ -181,7 +181,9 @@ internal fun AthleteScreen(layer: Layer.Athlete, state: TimelineState, expired: 
                     val workouts = state.store.tabs.flatMap { it.feed?.workouts.orEmpty() }.distinct().filter { it.athleteId == person.id }
                     LazyColumn {
                         item { ProfileNotice("Демонстрационные тренировки") }
-                        items(workouts) { workout -> TimelineCard(workout, state) { state.layers += Layer.Detail(workout) } }
+                        items(workouts) { workout ->
+                            TimelineCard(workout, state) { map -> state.layers += Layer.Detail(workout, mapFirst = map) }
+                        }
                     }
                 } else ProfileNotice("Войдите в Strava, чтобы увидеть этот раздел.")
                 return@Column

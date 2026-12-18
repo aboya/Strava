@@ -17,7 +17,7 @@ import androidx.compose.ui.unit.sp
 @Composable
 internal fun WorkoutCard(workout: Workout, demo: Boolean, busy: Boolean, like: () -> Unit,
                         likers: () -> Unit, comments: () -> Unit, photos: (Int) -> Unit, author: Person?,
-                        athlete: (Person) -> Unit, map: (() -> Unit)? = null, details: () -> Unit) {
+                        athlete: (Person) -> Unit, map: () -> Unit, details: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val openable = demo || workout.id != null
     val open = if (!openable) Modifier else Modifier.clickable(

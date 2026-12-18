@@ -58,7 +58,7 @@ internal class DetailLoad(private val requests: DetailRequests = ActivityApi) {
     fun demo(item: Workout) {
         page = Details(item, item.mine, segments = if (item.mine) sampleSegments() else emptyList(),
             companions = if (item.mine) demoPeople.map { CompanionAthlete(it.name, it.avatar, it.id) } else emptyList(),
-            hasRoute = item.mine)
+            hasRoute = item.mine, matched = if (item.mine && item.usesShoes) sampleMatchedRuns(item.id) else null)
         val data = if (item.mine) sampleProfile() else null
         measured = Measurements(data, data?.let { sampleLaps(it) }.orEmpty())
         best = Result.success(if (item.mine) listOf(ResultRow("1K", "2:44    2:45 /km", range = 442..492)) else emptyList())

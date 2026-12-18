@@ -32,8 +32,8 @@ class StravaLogin(private val minter: RecaptchaMinter) {
     private val client = OkHttpClient.Builder()
         .cookieJar(jar)
         .followRedirects(false)
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
+        .connectTimeout(Workouts.timeoutSeconds.toLong(), TimeUnit.SECONDS)
+        .readTimeout(Workouts.timeoutSeconds.toLong(), TimeUnit.SECONDS)
         .build()
 
     suspend fun signIn(account: Account): Result = withContext(Dispatchers.IO) {

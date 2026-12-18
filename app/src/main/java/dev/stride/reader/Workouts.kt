@@ -20,29 +20,69 @@ internal class LoginRequired : IOException()
 internal class HttpFailure(val status: Int) : IOException()
 
 internal object Workouts {
-    private val http = OkHttpClient.Builder()
-        .callTimeout(30, TimeUnit.SECONDS)
+    @Volatile internal var timeoutSeconds: Int = DEFAULT_TIMEOUT_SECONDS
+        private set
+
+    private fun baseClient(seconds: Int) = OkHttpClient.Builder()
+        .connectTimeout(seconds.toLong(), TimeUnit.SECONDS)
+        .readTimeout(seconds.toLong(), TimeUnit.SECONDS)
+        .writeTimeout(seconds.toLong(), TimeUnit.SECONDS)
+        .callTimeout(seconds.toLong(), TimeUnit.SECONDS)
         .followRedirects(false)
         .retryOnConnectionFailure(false)
         .build()
 
-    internal val profileHttp = http.newBuilder()
-        .readTimeout(40, TimeUnit.SECONDS)
-        .callTimeout(50, TimeUnit.SECONDS)
+    private fun profileClient(base: OkHttpClient, seconds: Int) = base.newBuilder()
+        .readTimeout(maxOf(40, seconds).toLong(), TimeUnit.SECONDS)
+        .callTimeout(maxOf(50, seconds + 10).toLong(), TimeUnit.SECONDS)
         .build()
 
     // Large collections are rendered server-side in one response. A tag filter over a long training
     // history takes Strava more than 30 seconds the first time; a repeated search answers at once.
-    internal val trophyHttp = profileHttp.newBuilder()
-        .readTimeout(90, TimeUnit.SECONDS)
-        .callTimeout(100, TimeUnit.SECONDS)
+    private fun trophyClient(base: OkHttpClient, seconds: Int) = base.newBuilder()
+        .readTimeout(maxOf(90, seconds).toLong(), TimeUnit.SECONDS)
+        .callTimeout(maxOf(100, seconds + 10).toLong(), TimeUnit.SECONDS)
         .build()
+
+    @Volatile private var http = baseClient(DEFAULT_TIMEOUT_SECONDS)
+    @Volatile internal var profileHttp = profileClient(http, DEFAULT_TIMEOUT_SECONDS)
+        private set
+    @Volatile internal var trophyHttp = trophyClient(http, DEFAULT_TIMEOUT_SECONDS)
+        private set
 
     private val uploadHttp = http.newBuilder()
         .writeTimeout(60, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .callTimeout(5, TimeUnit.MINUTES)
         .build()
+
+    @Synchronized fun setTimeout(seconds: Int) {
+        val clamped = seconds.coerceIn(MIN_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS)
+        if (clamped == timeoutSeconds) return
+        timeoutSeconds = clamped
+        val base = baseClient(clamped)
+        http = base
+        profileHttp = profileClient(base, clamped)
+        trophyHttp = trophyClient(base, clamped)
+        if (mediaCache != null) {
+            val sec = clamped.toLong()
+            media = media.newBuilder()
+                .connectTimeout(sec, TimeUnit.SECONDS)
+                .readTimeout(sec, TimeUnit.SECONDS)
+                .writeTimeout(sec, TimeUnit.SECONDS)
+                .callTimeout(sec, TimeUnit.SECONDS)
+                .build()
+            tileHttp = tileHttp.newBuilder()
+                .connectTimeout(sec, TimeUnit.SECONDS)
+                .readTimeout(sec, TimeUnit.SECONDS)
+                .writeTimeout(sec, TimeUnit.SECONDS)
+                .callTimeout(sec, TimeUnit.SECONDS)
+                .build()
+        } else {
+            media = base
+            tileHttp = base
+        }
+    }
 
     // The upload URL is issued for one file. Send no Strava headers or redirects.
     suspend fun upload(target: UploadTarget, body: okhttp3.RequestBody) = withContext(Dispatchers.IO) {
@@ -56,10 +96,10 @@ internal object Workouts {
     // whatever the CDN says, within 64 MB. This client never carries account cookies.
     @Volatile private var media = http
     private var mediaCache: okhttp3.Cache? = null
-    private var tileHttp = http
+    @Volatile private var tileHttp = http
     private val tileDownloads = Semaphore(3)
 
-    fun attach(cacheDir: java.io.File) {
+    @Synchronized fun attach(cacheDir: java.io.File) {
         if (mediaCache != null) return
         // Separate public client, with the tile server's own HTTP caching policy.
         tileHttp = http.newBuilder().cache(okhttp3.Cache(java.io.File(cacheDir, "tiles"), 48L * 1024 * 1024)).build()
@@ -86,8 +126,9 @@ internal object Workouts {
     }
 
     internal suspend fun request(url: String, edit: EditForm? = null, changes: Changes? = null,
-                                client: OkHttpClient = http, activityRedirect: Boolean = false,
+                                client: OkHttpClient? = null, activityRedirect: Boolean = false,
                                 configure: Request.Builder.() -> Unit = {}): String {
+        val httpClient = client ?: http
         val cookies = CookieManager.getInstance()
         val session = cookies.getCookie(url) ?: throw LoginRequired()
         val request = Request.Builder().url(url).header("Cookie", session).apply {
@@ -102,7 +143,7 @@ internal object Workouts {
             configure()
         }.build()
         val (body, updates) = withContext(Dispatchers.IO) {
-            client.newCall(request).execute().use { response ->
+            httpClient.newCall(request).execute().use { response ->
                 val target = response.header("Location")?.let { request.url.resolve(it) }
                 if (response.code == 401 || target?.let { Navigation.loginPage(it.toString()) || it.toString() == "$ORIGIN/" } == true)
                     throw LoginRequired()

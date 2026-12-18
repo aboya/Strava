@@ -25,6 +25,65 @@ internal suspend fun effortGpxProbe(activity: String, segment: String, index: In
         "relative" to (marks.first() == LocalDateTime.of(1970, 1, 1, 0, 0)))
 }
 
+// The same export as the GPX button in the activity details. Never returns coordinates or the start itself.
+internal suspend fun activityGpxProbe(activity: String): Map<String, Any?> {
+    val page = ActivityApi.details(Workout(activity, "", "", "", "", emptyList(), 0, 0))
+    val gpx = ActivityApi.activityGpx(page)
+    val xml = StringWriter().also { writeGpx(it, "Test", gpx.track) }.toString()
+    val marks = Regex("<time>([^<]+)</time>").findAll(xml).map { java.time.Instant.parse(it.groupValues[1]) }.toList()
+    val steps = marks.zipWithNext { a, b -> Duration.between(a, b).toMillis() }
+    // With an exact start from the page or a segment, compare it with the Flyby start used as a fallback.
+    val exact = page.start ?: segmentStart(page.segments.mapNotNull { it.segment?.effort },
+        streamTimes(ActivityApi.streams(page.workout, page.streams, listOf("time"))))
+    val flyby = if (exact == null) null else ActivityApi.flybyStart(activity)
+    return mapOf("hasRoute" to page.hasRoute, "clock" to gpx.clock.name.lowercase(), "pageStart" to (page.start != null),
+        "flybyDeltaMs" to flyby?.let { Duration.between(requireNotNull(exact), it).toMillis() },
+        "segmentsWithStart" to page.segments.count { it.segment?.effort?.startInstant != null },
+        "points" to RouteGpx(xml).points, "trackSegments" to gpx.track.lines.size, "timestamps" to marks.size,
+        "durationMs" to Duration.between(marks.first(), marks.last()).toMillis(),
+        "minStepMs" to steps.minOrNull(), "maxStepMs" to steps.maxOrNull(), "bytes" to xml.toByteArray().size)
+}
+
+// The Analyze Effort replay map: attempt N of segment S in activity A is the reference, followed by the first
+// page of own results, as in the side list. time is the replay clock from each start, HH:MM:SS.
+internal suspend fun attemptsProbe(activity: String, segmentId: String, clock: java.time.LocalTime?, index: Int): Map<String, Any?> {
+    val page = ActivityApi.details(Workout(activity, "", "", "", "", emptyList(), 0, 0))
+    val segments = page.segments.mapNotNull { it.segment }.filter { it.id == segmentId }
+    if (segments.isEmpty()) throw BadProbe("segment_not_found")
+    val segment = segments.getOrNull(index) ?: throw BadProbe("offset")
+    val current = segment.effort.copy(activityId = page.workout.id)
+    val overview = try {
+        Workouts.segmentOverview(segment)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
+    val history = Workouts.personalPage(page, segment, overview, 1).rows
+    val rows = (listOf(current) + history + listOfNotNull(overview?.record)).distinctBy { it.id }.take(6)
+    val paths = rows.map { row ->
+        try {
+            Result.success(ActivityApi.attemptPath(segmentId, row, page, page.workout.mine))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+    val second = clock?.toSecondOfDay()?.toDouble()
+    val reference = paths.first().getOrNull()
+    return mapOf("attempts" to rows.size, "historyRows" to history.size, "subscriber" to overview?.subscriber,
+        "second" to second, "rows" to rows.zip(paths).map { (row, result) ->
+            val path = result.getOrNull()
+            mapOf("effort" to row.id, "seconds" to row.seconds, "error" to result.exceptionOrNull()?.let(::detailError),
+                "points" to path?.track?.route?.segments?.sumOf { it.size }, "lines" to path?.track?.route?.segments?.size,
+                "trackSeconds" to path?.track?.let { it.end - it.start }, "meters" to path?.meters,
+                "fraction" to second?.let { path?.fraction(it) },
+                "aheadSeconds" to if (second == null || path == null || reference == null) null
+                    else if (path === reference) 0 else attemptGap(reference, path)(second))
+        })
+}
+
 internal suspend fun starProbe(id: String, activity: String?): Map<String, Any?> {
     val ids = Workouts.starredSegments(null)
     val segment = Workouts.mapSegment(id)
@@ -57,7 +116,8 @@ internal suspend fun mediaProbe(id: String): Map<String, Any?> {
             })
     }
     return mapOf("editable" to page.editable, "uploadReady" to (form?.uploader != null && form.headers != null),
-        "draft" to draft,
+        "draft" to draft, "photoLimit" to mapOf("edgePx" to PHOTO_LIMIT, "bytes" to PHOTO_LIMIT * 1024L,
+            "qualities" to jpegQualities()),
         "editorCount" to entries.size, "rankCount" to body?.let { fields ->
             (0 until fields.size).count { fields.name(it).endsWith("[rank]") }
         }, "total" to photos.size, "items" to photos.take(200).map { photo ->

@@ -152,7 +152,7 @@ internal fun OverviewTab(profile: AthleteOverview, layer: Layer.Athlete, state: 
             }
             itemsIndexed(graph.workouts, key = { index, item -> item.id ?: "card-$index" }) { _, workout ->
                 HorizontalDivider(thickness = 6.dp, color = Color.Black)
-                TimelineCard(workout, state) { state.layers += Layer.Detail(workout) }
+                TimelineCard(workout, state) { map -> state.layers += Layer.Detail(workout, mapFirst = map) }
             }
         }
         item { TextButton(onClick = external, modifier = Modifier.fillMaxWidth()) { Text("Открыть в Strava") } }

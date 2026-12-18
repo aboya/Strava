@@ -2,11 +2,9 @@ package dev.stride.reader
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
@@ -18,8 +16,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
@@ -31,74 +27,33 @@ import kotlin.math.*
 
 @Composable
 internal fun SegmentHistory(rows: List<SegmentEffort>, selected: String, best: String?,
-                            history: SegmentBoard, open: (SegmentEffort) -> Unit) {
-    val list = rememberLazyListState()
-    LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(bottom = 20.dp)) {
-        if (rows.isNotEmpty()) item {
-            HistoryPlot(rows, selected, best, open)
-        }
-        item { BoardStatus(history, rows.isEmpty(), rows.size) }
-        itemsIndexed(rows, key = { _, row -> row.id }) { _, row ->
-            Row(Modifier.fillMaxWidth().clickable { open(row) }.height(IntrinsicSize.Min),
-                verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.width(4.dp).fillMaxHeight().background(if (row.id == selected) Orange else Color.Transparent))
-                Row(Modifier.weight(1f).heightIn(min = 60.dp).padding(horizontal = 12.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Text(row.day.ifBlank { "—" }, Modifier.weight(1f), fontSize = 14.sp, lineHeight = 18.sp)
-                    if (row.id == best) Box(Modifier.padding(end = 10.dp).size(8.dp).background(recordGold, CircleShape))
-                    Column(horizontalAlignment = Alignment.End) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text(row.time, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                            Text(row.pace, fontSize = 14.sp)
-                        }
-                        val extra = listOfNotNull(row.watts?.let { "$it W" }, row.pulse?.let { "$it bpm" })
-                        if (extra.isNotEmpty()) Text(extra.joinToString("   ·   "), fontSize = 13.sp,
-                            color = Color.LightGray, lineHeight = 17.sp)
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    Chevron()
-                }
+                            history: SegmentBoard, open: (SegmentEffort) -> Unit,
+                            compare: ((List<SegmentEffort>) -> Unit)? = null) {
+    val source = remember(rows, selected, best, open, compare) {
+        object : EffortHistorySource<SegmentEffort> {
+            override val title = "Your Results"
+            override val items = rows
+            override fun entry(item: SegmentEffort) = EffortHistoryItem(
+                id = item.id,
+                year = item.start?.year,
+                dateLabel = item.start?.let(::formatDayMonth) ?: item.day.ifBlank { "—" },
+                chartValue = item.seconds,
+                primaryMetric = item.time,
+                secondaryMetric = item.pace,
+                detailLine = listOfNotNull(item.watts?.let { "$it W" }, item.pulse?.let { "$it bpm" })
+                    .joinToString("   ·   "),
+                isCurrent = item.id == selected,
+                isBest = item.id == best
+            )
+            override fun formatAxis(value: Double) = duration(value)
+            override fun onOpen(item: SegmentEffort) = open(item)
+            override fun onCompare(selected: List<SegmentEffort>) {
+                compare?.invoke(selected)
             }
         }
     }
-}
-
-@Composable
-private fun HistoryPlot(rows: List<SegmentEffort>, selected: String, best: String?, open: (SegmentEffort) -> Unit) {
-    val low = rows.minOf { it.seconds }
-    val high = rows.maxOf { it.seconds }
-    val span = max(high - low, 1.0)
-    Box(Modifier.fillMaxWidth().background(Color(0xFF0D0D0C)).padding(horizontal = 12.dp, vertical = 30.dp).height(168.dp)) {
-        Column(Modifier.fillMaxHeight(), verticalArrangement = Arrangement.SpaceBetween) {
-            for (value in listOf(low, (low + high) / 2, high).distinct()) {
-                Text(duration(value), fontSize = 11.sp, color = Color.LightGray)
-            }
-        }
-        Canvas(Modifier.fillMaxSize().padding(start = 54.dp, top = 12.dp, bottom = 12.dp, end = 8.dp)
-            .pointerInput(rows) {
-                detectTapGestures { point ->
-                    val i = ((1 - point.x / size.width) * rows.lastIndex).roundToInt().coerceIn(rows.indices)
-                    open(rows[i])
-                }
-            }) {
-            for (i in 0..2) drawLine(Color.DarkGray, Offset(0f, i * size.height / 2), Offset(size.width, i * size.height / 2))
-            rows.forEachIndexed { index, row ->
-                val x = size.width * (1f - index.toFloat() / rows.lastIndex.coerceAtLeast(1))
-                val y = size.height * ((row.seconds - low) / span).toFloat()
-                val color = when (row.id) {
-                    selected -> Orange
-                    best -> recordGold
-                    else -> Color.LightGray
-                }
-                drawLine(color.copy(alpha = if (row.id == selected) .5f else .12f),
-                    Offset(x, 0f), Offset(x, size.height), 1.dp.toPx())
-                val point = Offset(x, y)
-                if (row.id == selected) drawCircle(Orange.copy(alpha = .23f), 9.dp.toPx(), point)
-                val radius = (size.width / rows.size / 3).coerceIn(1.5.dp.toPx(), 4.dp.toPx())
-                drawCircle(color, radius, point, style = if (row.id == selected || row.id == best)
-                    androidx.compose.ui.graphics.drawscope.Fill else Stroke(1.4.dp.toPx()))
-            }
-        }
+    EffortHistoryView(source, allowCompare = compare != null) {
+        BoardStatus(history, rows.isEmpty(), rows.size)
     }
 }
 

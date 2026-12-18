@@ -29,7 +29,7 @@ internal val recordGold = Color(0xFFFFBC19)
 internal val boardFilters = listOf(BoardFilter.ALL, BoardFilter.MEN, BoardFilter.WOMEN)
 private enum class SegmentView(val title: String) {
     DETAIL("Segment"), ANALYSIS("Analyze Effort"), HISTORY("Your Results"), LEADERS("Leaderboards"), MAP("Segment"),
-    PICK("Выбор попытки")
+    PICK("Выбор попытки"), REPLAY("Analyze Effort")
 }
 
 internal class SegmentBoard {
@@ -91,6 +91,7 @@ internal fun SegmentScreens(segment: Segment, page: Details, profile: Profile?, 
                             expired: () -> Unit, comparison: Layer.Comparison? = null, close: () -> Unit) {
     val demo = timeline.demo
     var screen by remember { mutableStateOf(if (comparison == null) SegmentView.DETAIL else SegmentView.ANALYSIS) }
+    var analysisReturn by remember { mutableStateOf(SegmentView.DETAIL) }
     var filter by remember { mutableStateOf(BoardFilter.ALL) }
     val scroll = rememberScrollState()
     var overview by remember { mutableStateOf<SegmentOverview?>(null) }
@@ -210,12 +211,19 @@ internal fun SegmentScreens(segment: Segment, page: Details, profile: Profile?, 
     fun back() {
         when (screen) {
             SegmentView.DETAIL -> close()
-            SegmentView.ANALYSIS -> if (comparison != null) close() else screen = SegmentView.DETAIL
-            SegmentView.PICK -> screen = SegmentView.ANALYSIS
+            SegmentView.ANALYSIS -> if (comparison != null) close() else screen = analysisReturn
+            SegmentView.PICK, SegmentView.REPLAY -> screen = SegmentView.ANALYSIS
             else -> screen = SegmentView.DETAIL
         }
     }
     BackHandler { back() }
+    if (screen == SegmentView.REPLAY && path != null) {
+        // Own attempts from the history follow the compared ones in the side list.
+        val own = rows.filter { row -> attempt(row).mine }
+        AttemptReplay(segment.id, page, activity.sport, analysis, slots.map(::attempt), own.map(::attempt), tiles,
+            expired, ::back) { open(it.effort, it.mine) }
+        return
+    }
     Overlay {
         val context = LocalContext.current
         TopBar(screen.title, ::back) {
@@ -268,7 +276,10 @@ internal fun SegmentScreens(segment: Segment, page: Details, profile: Profile?, 
                     }
                     val estimate = trace?.watts?.takeIf { trace.estimated && selected.watts == null }
                     val stats = listOfNotNull(selected.stats().ifBlank { null }, estimate?.let { "≈ $it W" }).joinToString(", ")
-                    SegmentLink("Analyze Effort", stats, true) { screen = SegmentView.ANALYSIS }
+                    SegmentLink("Analyze Effort", stats, true) {
+                        analysisReturn = SegmentView.DETAIL
+                        screen = SegmentView.ANALYSIS
+                    }
                     val efforts = count?.coerceAtLeast(rows.size)?.toString() ?: "${rows.size}${if (history.more) "+" else ""}"
                     SegmentLink("Your Results", "$efforts Efforts", false) {
                         screen = SegmentView.HISTORY
@@ -305,7 +316,11 @@ internal fun SegmentScreens(segment: Segment, page: Details, profile: Profile?, 
                     },
                     reorder = { analysis.order = it },
                     remove = { row -> if (slots.size > 2) analysis.order = slots.filter { it.id != row.id } },
-                    open = { open(it.effort, it.mine) })
+                    open = { open(it.effort, it.mine) },
+                    expand = if (demo || path == null || tiles == null) null else ({
+                        needHistory = true
+                        screen = SegmentView.REPLAY
+                    }))
                 SegmentView.PICK -> Column(Modifier.fillMaxSize()) {
                     TabRow(pickTab) {
                         listOf("Мои попытки", "Лидеры").forEachIndexed { index, title ->
@@ -318,7 +333,13 @@ internal fun SegmentScreens(segment: Segment, page: Details, profile: Profile?, 
                     else Leaderboards(page, overview?.segment ?: segment, pickFilter, { pickFilter = it },
                         timeline, expired, ::pick, viewer, overview?.record ?: best?.takeIf { !history.more })
                 }
-                SegmentView.HISTORY -> SegmentHistory(rows, current.id, best?.id, history) { open(it) }
+                // The replay needs the segment path. Without it the analysis stays open.
+                SegmentView.REPLAY -> LaunchedEffect(Unit) { screen = SegmentView.ANALYSIS }
+                SegmentView.HISTORY -> SegmentHistory(rows, current.id, best?.id, history, { open(it) }) { chosen ->
+                    analysis.order = chosen
+                    analysisReturn = SegmentView.HISTORY
+                    screen = SegmentView.ANALYSIS
+                }
                 SegmentView.LEADERS -> Leaderboards(page, overview?.segment ?: segment, filter, { filter = it },
                     timeline, expired, { open(it, viewer != null && it.person?.id == viewer) }, viewer,
                     overview?.record ?: best?.takeIf { !history.more })
@@ -331,37 +352,11 @@ internal fun SegmentScreens(segment: Segment, page: Details, profile: Profile?, 
 @Composable
 private fun EffortExportButton(segment: Segment, slots: List<SegmentEffort>, page: Details, analysis: AnalysisState,
                                snackbar: SnackbarHostState, expired: () -> Unit) {
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var pending by remember { mutableStateOf<SegmentEffort?>(null) }
-    fun notify(message: String) {
-        scope.launch { snackbar.showSnackbar(message) }
-    }
-    val export = rememberGpxExport({ pending = null; notify(it) }) {
-        val first = pending ?: return@rememberGpxExport
-        scope.launch {
-            try {
-                val track = ActivityApi.effortGpx(segment.id, first, analysis.pages[first.id] ?: page)
-                notify(context.saveAndOpenGpx(segment.name, track))
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: LoginRequired) {
-                expired()
-            } catch (_: Exception) {
-                notify("Не удалось получить полный трек первой попытки с отметками времени")
-            } finally {
-                pending = null
-            }
-        }
-    }
-    TextButton(onClick = {
-        if (pending == null) {
-            pending = slots.first()
-            export()
-        }
-    }, enabled = pending == null && slots.isNotEmpty()) {
-        if (pending != null) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = Orange)
-        else Text("GPX", color = Orange, fontWeight = FontWeight.Bold)
+    GpxButton(segment.name, "Не удалось получить полный трек первой попытки с отметками времени",
+        { scope.launch { snackbar.showSnackbar(it) } }, expired, enabled = slots.isNotEmpty()) {
+        val first = slots.first()
+        ActivityApi.effortGpx(segment.id, first, analysis.pages[first.id] ?: page)
     }
 }
 

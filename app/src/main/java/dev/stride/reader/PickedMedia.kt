@@ -140,17 +140,24 @@ internal suspend fun Context.sendMedia(workout: Workout, form: EditForm, item: E
     val uri = Uri.parse(requireNotNull(item.local))
     val file = File.createTempFile("upload-", if (item.type == 1) ".jpg" else ".mp4", cacheDir)
     try {
-        if (item.type == 2) writeClip(uri, file)
-        else {
-            val bitmap = decodePhoto(uri, 2048)
-            try {
-                file.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.JPEG, 94, it)) }
-            } finally {
-                bitmap.recycle()
-            }
+        ActivityApi.uploadMedia(workout, form, item, file) { target ->
+            if (item.type == 2) writeClip(uri, file) else writePhoto(uri, file, target.photoEdge, target.photoBytes)
         }
-        ActivityApi.uploadMedia(workout, form, item, file)
     } finally {
         file.delete()
+    }
+}
+
+// S3 accepts a photo above the limit from the metadata response, but Strava may never attach it to the activity.
+internal fun Context.writePhoto(uri: Uri, file: File, edge: Int, bytes: Long) {
+    val bitmap = decodePhoto(uri, edge)
+    try {
+        for (quality in jpegQualities()) {
+            file.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.JPEG, quality, it)) }
+            if (file.length() <= bytes) return
+        }
+        error("Photo exceeds the upload limit")
+    } finally {
+        bitmap.recycle()
     }
 }

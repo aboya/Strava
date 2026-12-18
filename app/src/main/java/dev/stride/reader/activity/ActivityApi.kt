@@ -98,7 +98,9 @@ internal object ActivityApi : DetailRequests {
         remember(listOf(ActivityFacts(id, changes.race)))
     }
 
-    suspend fun uploadMedia(item: Workout, form: EditForm, media: EditMedia, file: java.io.File) {
+    // The file is encoded only after the metadata response, which sets the size limit.
+    suspend fun uploadMedia(item: Workout, form: EditForm, media: EditMedia, file: java.io.File,
+                            encode: suspend (UploadTarget) -> Unit) {
         require(item.mine)
         val url = Workouts.activity(requireNotNull(item.id))
         val json = media.metadata(requireNotNull(form.uploader).athlete)
@@ -111,6 +113,7 @@ internal object ActivityApi : DetailRequests {
             put(json.toRequestBody("application/json".toMediaType()))
         }
         val target = UploadTarget.parse(response, media.type)
+        encode(target)
         Workouts.upload(target, file.asRequestBody(target.contentType))
     }
 
@@ -166,7 +169,7 @@ internal object ActivityApi : DetailRequests {
     }
 
     fun streamTypes(item: Workout) = buildList {
-        addAll(listOf("resting", "altitude", "heartrate", "distance", "time", "watts"))
+        addAll(listOf("resting", "altitude", "heartrate", "distance", "time", "watts", "temp", "cadence"))
         if (item.sport in listOf("Бег", "Трейл", "VirtualRun")) add("grade_adjusted_distance")
         // The site requests the estimate for rides without a power meter.
         if (item.sport in listOf("Велосипед", "Велотренажёр") || item.sport.endsWith("Ride")) add("watts_calc")
@@ -175,6 +178,44 @@ internal object ActivityApi : DetailRequests {
     override suspend fun route(item: Workout, headers: StreamHeaders?): Route? {
         val body = streams(item, headers, listOf("latlng", "privacy"))
         return withContext(Dispatchers.Default) { Route.parse(body) }
+    }
+
+    // The exact start comes from the page, a segment effort or Flyby, in that order. Flyby is asked only
+    // when the page has neither. Without any of them the times count from 1970-01-01.
+    suspend fun activityGpx(page: Details): ActivityGpx {
+        val id = requireNotNull(page.workout.id)
+        val body = streams(page.workout, page.streams, listOf("latlng", "privacy", "time"))
+        val times = withContext(Dispatchers.Default) { streamTimes(body) }
+        val efforts = page.segments.mapNotNull { it.segment?.effort }
+        val (start, clock) = page.start?.let { it to GpxClock.PAGE }
+            ?: segmentStart(efforts, times)?.let { it to GpxClock.SEGMENT }
+            ?: flybyStart(id)?.let { it to GpxClock.FLYBY }
+            ?: (null to GpxClock.RELATIVE)
+        return withContext(Dispatchers.Default) { activityTrack(body, start, clock) }
+    }
+
+    internal suspend fun flybyStart(id: String) = try {
+        Workouts.flybyMatches(id).firstOrNull { it.id == id }?.start?.let(java.time.Instant::ofEpochSecond)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: LoginRequired) {
+        throw e
+    } catch (_: Exception) {
+        null // Activities without GPS or with Flyby turned off have no match list.
+    }
+
+    // An attempt for the replay map: its own positions with seconds and meters since its start.
+    suspend fun attemptPath(segmentId: String, reference: SegmentEffort, cached: Details?, mine: Boolean,
+                            loaded: (Details) -> Unit = {}): AttemptPath {
+        val page = cached?.takeIf { it.matchSegment(segmentId, reference) != null } ?: run {
+            val id = Workouts.segmentActivity(reference)
+            details(reference.workout(id, "Тренировка", mine))
+        }
+        Workouts.keepAvatar(page.workout)
+        loaded(page)
+        val range = requireNotNull(page.exportEffort(segmentId, reference)?.range)
+        val body = streams(page.workout, page.streams, listOf("latlng", "privacy", "time", "distance"))
+        return withContext(Dispatchers.Default) { attemptPath(body, range) }
     }
 
     suspend fun effortGpx(segmentId: String, reference: SegmentEffort, cached: Details? = null): GpxTrack {

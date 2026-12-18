@@ -81,7 +81,7 @@ private fun TimelineLayers(session: Session, state: TimelineState, current: Work
 @Composable
 private fun WorkoutDetail(session: Session, state: TimelineState, current: Workout, outside: Boolean,
                           detail: Layer.Detail?, back: () -> Unit) = key(current.id) {
-    WorkoutScreen(current, detail == null && state.mapFirst?.same(current) == true, state.demo, state.demoChanges, state.pending != null,
+    WorkoutScreen(current, detail?.mapFirst ?: (state.mapFirst?.same(current) == true), state.demo, state.demoChanges, state.pending != null,
         { state.submit(current, SocialAction.Kudos) }, { state.openLikers(current) },
         { state.openComments(current) }, session::expired, back, state,
         { page ->
@@ -104,11 +104,13 @@ private fun WorkoutDetail(session: Session, state: TimelineState, current: Worko
     }
 }
 
+// Every list shows the same block with the same actions. open(true) comes from the map and shows the
+// full-screen track first, open(false) from the rest of the card.
 @Composable
-internal fun TimelineCard(workout: Workout, state: TimelineState, map: (() -> Unit)? = null, details: () -> Unit) {
+internal fun TimelineCard(workout: Workout, state: TimelineState, open: (map: Boolean) -> Unit) {
     WorkoutCard(workout, state.demo, state.pending != null, { state.submit(workout, SocialAction.Kudos) },
         { state.openLikers(workout) }, { state.openComments(workout) }, { state.openPhotos(workout, it) },
-        state.author(workout), state::openAthlete, map, details)
+        state.author(workout), state::openAthlete, { open(true) }) { open(false) }
 }
 
 @Composable
@@ -282,13 +284,8 @@ private fun FeedList(session: Session, state: TimelineState) {
                 })
             }
             itemsIndexed(workouts, key = { index, workout -> workout.id ?: "index-$index" }) { _, workout ->
-                // In my own feed the map opens full screen. The rest of the card opens the details.
-                val map = if (tab.type == FeedType.MINE) ({
-                    state.mapFirst = workout
-                    state.selected = workout
-                }) else null
-                TimelineCard(workout, state, map) {
-                    state.mapFirst = null
+                TimelineCard(workout, state) { map ->
+                    state.mapFirst = workout.takeIf { map }
                     state.selected = workout
                 }
             }

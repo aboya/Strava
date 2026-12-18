@@ -11,7 +11,8 @@ internal data class CompanionAthlete(val name: String, val avatar: String?, val 
 internal data class Details(val workout: Workout, val editable: Boolean, val streams: StreamHeaders? = null,
                             val showLaps: Boolean = false, val segments: List<ResultRow> = emptyList(),
                             val companions: List<CompanionAthlete> = emptyList(),
-                            val hasRoute: Boolean = false)
+                            val hasRoute: Boolean = false, val start: java.time.Instant? = null,
+                            val matched: MatchedRuns? = null)
 
 internal class StreamHeaders(private val csrf: String) {
     fun applyTo(builder: okhttp3.Request.Builder) {
@@ -102,6 +103,16 @@ internal object WorkoutHtml {
 
     private val staticMap = Regex("""\.staticMapUrl\(\s*['"](https://d3o5xota0a1fcr\.cloudfront\.net/[^'"\s]+)['"]\s*\)""")
 
+    // Segment achievements embed the activity row: "activity":{"run":{"id":…,"start_date":"…Z",…}}.
+    // Absent on pages without achievements. The visible start time is rounded to the minute.
+    internal fun start(scripts: List<String>, id: String?): java.time.Instant? {
+        if (id == null) return null
+        val row = Regex(""""id":$id,"athlete_id":\d+[^{}]*?"start_date":"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)"""")
+        return scripts.firstNotNullOfOrNull { script ->
+            row.find(script)?.groupValues?.get(1)?.let { runCatching { java.time.Instant.parse(it) }.getOrNull() }
+        }
+    }
+
     fun details(source: String, item: Workout): Details {
         val page = Jsoup.parse(source)
         val title = page.selectFirst(".activity-summary .activity-name")?.text()
@@ -165,7 +176,8 @@ internal object WorkoutHtml {
             page.selectFirst("meta[name=csrf-token]")?.attr("content")?.takeIf { it.isNotBlank() }?.let(::StreamHeaders),
             Regex(""""showLaps"\s*:\s*true""").containsMatchIn(source),
             ResultParser.segments(scripts, page.selectFirst(".details time")?.text().orEmpty()),
-            companions, map != null || item.darkMapUrl != null || scripts.any { ".mbr([[" in it || """"has_latlng":true""" in it })
+            companions, map != null || item.darkMapUrl != null || scripts.any { ".mbr([[" in it || """"has_latlng":true""" in it },
+            start(scripts, item.id), MatchedRuns.parse(scripts))
     }
 
     // Only carry controls belonging to this activity's live edit form.

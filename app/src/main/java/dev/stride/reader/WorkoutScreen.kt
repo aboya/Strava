@@ -82,6 +82,7 @@ internal fun WorkoutScreen(
     var attempt by remember { mutableIntStateOf(0) }
     val load = remember(item.id, attempt) { DetailLoad() }
     val scope = rememberCoroutineScope()
+    val snackbar = remember { SnackbarHostState() }
     fun retrySection(block: suspend () -> Unit) {
         scope.launch {
             try {
@@ -92,6 +93,7 @@ internal fun WorkoutScreen(
         }
     }
     var editing by remember { mutableStateOf(false) }
+    var showingMatched by remember(item.id) { mutableStateOf(false) }
     var showingResults by remember { mutableStateOf(false) }
     val resultsScroll = rememberLazyListState()
     var segment by remember { mutableStateOf<Segment?>(null) }
@@ -170,6 +172,11 @@ internal fun WorkoutScreen(
         SegmentScreens(selected, page, profile, route, timeline, expired) { segment = null }
         return
     }
+    val matchedRuns = page?.matched
+    if (showingMatched && matchedRuns != null) {
+        MatchedRunsScreen(matchedRuns, page, profile, route, timeline, expired) { showingMatched = false }
+        return
+    }
     if (showingResults) {
         MaterialTheme(colorScheme = WorkoutColors) {
             ResultsScreen(results, retryBest, { segment = it }, resultsScroll) { showingResults = false }
@@ -197,89 +204,101 @@ internal fun WorkoutScreen(
     val dark = WorkoutColors
     MaterialTheme(colorScheme = dark) {
         Surface(Modifier.fillMaxSize()) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Row(Modifier.widthIn(max = 680.dp).fillMaxWidth().heightIn(min = 52.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    BackButton(back)
-                    Text(activity.sport, fontWeight = FontWeight.Bold, fontSize = 19.sp,
-                        modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (page?.editable == true) {
-                        IconButton(enabled = !busy, onClick = { editing = true }) { Icon(Icons.Default.Edit, "Редактировать") }
-                    }
-                }
-                Box(Modifier.fillMaxWidth().height(DETAIL_PROGRESS_HEIGHT.dp)) {
-                    if (page == null && !failed || busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
-                }
-                LazyColumn(Modifier.widthIn(max = 680.dp).fillMaxWidth(), state = scroll,
-                    contentPadding = PaddingValues(bottom = 24.dp)) {
-                    if (failed) item {
-                        TextButton(onClick = { attempt++ }, modifier = Modifier.fillMaxWidth()) {
-                            Text("Не удалось обновить детали. Повторить")
+            Box(contentAlignment = Alignment.BottomCenter) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Row(Modifier.widthIn(max = 680.dp).fillMaxWidth().heightIn(min = 52.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        BackButton(back)
+                        Text(activity.sport, fontWeight = FontWeight.Bold, fontSize = 19.sp,
+                            modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (page != null && page.hasRoute && !demo) {
+                            GpxButton(activity.title, "Не удалось получить трек тренировки с отметками времени",
+                                { scope.launch { snackbar.showSnackbar(it) } }, expired) { ActivityApi.activityGpx(page).track }
+                        }
+                        if (page?.editable == true) {
+                            IconButton(enabled = !busy, onClick = { editing = true }) { Icon(Icons.Default.Edit, "Редактировать") }
                         }
                     }
-                    item(key = "summary") {
-                        Summary(activity, profile, page == null && !failed, busy, like, likers, comments, timeline.author(activity), timeline::openAthlete,
-                            page?.companions.orEmpty(), { index ->
-                                timeline.layers += Layer.Photos(activity.photos, index, emptyMap())
-                            }, { showingFlyby = true }) { showingGroup = true }
+                    Box(Modifier.fillMaxWidth().height(DETAIL_PROGRESS_HEIGHT.dp)) {
+                        if (page == null && !failed || busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
                     }
-                    // Lap means replace the streams without a notice.
-                    val failure = measured?.error
-                    if (failure == "HTTP 403") item {
-                        Text("Strava не предоставила доступ к измерениям этой тренировки.",
-                            Modifier.padding(16.dp), fontSize = 14.sp, color = dark.onSurfaceVariant)
-                    } else if (failure != null) item {
-                        TextButton(onClick = {
-                            retry++
-                            retrySection { load.loadMeasurements(activity) }
-                        }, modifier = Modifier.fillMaxWidth()) {
-                            Text("Графики · $failure. Повторить")
-                        }
-                    }
-                    val data = profile
-                    if (data != null) {
-                        val onFoot = activity.usesShoes
-                        // Keep the table stable while device laps are still pending. Charts can render immediately.
-                        if (onFoot && !measured.splitsPending && (data.splits.isNotEmpty() || deviceSplits.isNotEmpty())) item(key = "splits") {
-                            val canSwitch = data.splits.isNotEmpty() && deviceSplits.isNotEmpty()
-                            val useDevice = deviceSplits.isNotEmpty() && (showDeviceSplits || data.splits.isEmpty())
-                            val byLap = data.byLap || useDevice
-                            Section {
-                                Splits(if (useDevice) deviceSplits else data.splits, byLap, canSwitch,
-                                    if (byLap) lapSelection else kmSelection) { showDeviceSplits = !showDeviceSplits }
+                    LazyColumn(Modifier.widthIn(max = 680.dp).fillMaxWidth(), state = scroll,
+                        contentPadding = PaddingValues(bottom = 24.dp)) {
+                        if (failed) item {
+                            TextButton(onClick = { attempt++ }, modifier = Modifier.fillMaxWidth()) {
+                                Text("Не удалось обновить детали. Повторить")
                             }
                         }
-                        if (data.heart.isNotEmpty()) item(key = "heart") { Section { Graph(data, Channel.HEART, deviceSplits) } }
-                        if (data.power.isNotEmpty()) item(key = "power") { Section { Graph(data, Channel.POWER, deviceSplits) } }
-                        if (onFoot && data.pace.isNotEmpty()) item(key = "pace") { Section { Graph(data, Channel.PACE, deviceSplits) } }
-                    }
-                    if (measured == null) {
-                        item(key = "loading") {
-                            Box(Modifier.fillMaxWidth().height(100.dp), contentAlignment = Alignment.Center) {
-                                CircularProgressIndicator(Modifier.size(24.dp), color = Orange, strokeWidth = 2.dp)
+                        item(key = "summary") {
+                            Summary(activity, profile, page == null && !failed, busy, like, likers, comments, timeline.author(activity), timeline::openAthlete,
+                                page?.companions.orEmpty(), { index ->
+                                    timeline.layers += Layer.Photos(activity.photos, index, emptyMap())
+                                }, { showingFlyby = true }) { showingGroup = true }
+                        }
+                        // Lap means replace the streams without a notice.
+                        val failure = measured?.error
+                        if (failure == "HTTP 403") item {
+                            Text("Strava не предоставила доступ к измерениям этой тренировки.",
+                                Modifier.padding(16.dp), fontSize = 14.sp, color = dark.onSurfaceVariant)
+                        } else if (failure != null) item {
+                            TextButton(onClick = {
+                                retry++
+                                retrySection { load.loadMeasurements(activity) }
+                            }, modifier = Modifier.fillMaxWidth()) {
+                                Text("Графики · $failure. Повторить")
                             }
                         }
-                    }
-                    if (page != null && (hasEfforts || results.segments.isNotEmpty() || results.challenges > 0)) {
-                        item(key = "results") {
-                            ResultsSummary(results, retryBest, { segment = it }) { showingResults = true }
-                        }
-                    }
-                    if (hasRoute) item(key = "route") {
-                        Box(Modifier.fillMaxWidth().height(DETAIL_MAP_HEIGHT.dp), contentAlignment = Alignment.Center) {
-                            when {
-                                demo || source != null -> RouteMap(route, source, { fullMap = true }, Modifier.fillMaxSize())
-                                load.routeFailed -> {
-                                    WorkoutMap(activity, demo)
-                                    Button(onClick = { retrySection { load.loadRoute(activity) } }, modifier = Modifier.align(Alignment.BottomCenter)) {
-                                        Text("Трек недоступен · Повторить")
-                                    }
+                        val data = profile
+                        if (data != null) {
+                            val onFoot = activity.usesShoes
+                            // Keep the table stable while device laps are still pending. Charts can render immediately.
+                            if (onFoot && !measured.splitsPending && (data.splits.isNotEmpty() || deviceSplits.isNotEmpty())) item(key = "splits") {
+                                val canSwitch = data.splits.isNotEmpty() && deviceSplits.isNotEmpty()
+                                val useDevice = deviceSplits.isNotEmpty() && (showDeviceSplits || data.splits.isEmpty())
+                                val byLap = data.byLap || useDevice
+                                Section {
+                                    Splits(if (useDevice) deviceSplits else data.splits, byLap, canSwitch,
+                                        if (byLap) lapSelection else kmSelection) { showDeviceSplits = !showDeviceSplits }
                                 }
-                                else -> LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
+                            }
+                            if (data.heart.isNotEmpty()) item(key = "heart") { Section { Graph(data, Channel.HEART, deviceSplits) } }
+                            if (data.power.isNotEmpty()) item(key = "power") { Section { Graph(data, Channel.POWER, deviceSplits) } }
+                            if (onFoot && data.pace.isNotEmpty()) item(key = "pace") { Section { Graph(data, Channel.PACE, deviceSplits) } }
+                        }
+                        if (measured == null) {
+                            item(key = "loading") {
+                                Box(Modifier.fillMaxWidth().height(100.dp), contentAlignment = Alignment.Center) {
+                                    CircularProgressIndicator(Modifier.size(24.dp), color = Orange, strokeWidth = 2.dp)
+                                }
+                            }
+                        }
+                        page?.matched?.let { matched ->
+                            item(key = "matched") {
+                                MatchedRunsSummary(matched, activity.id) { showingMatched = true }
+                            }
+                        }
+                        if (page != null && (hasEfforts || results.segments.isNotEmpty() || results.challenges > 0)) {
+                            item(key = "results") {
+                                ResultsSummary(results, retryBest, { segment = it }) { showingResults = true }
+                            }
+                        }
+                        if (hasRoute) item(key = "route") {
+                            Box(Modifier.fillMaxWidth().height(DETAIL_MAP_HEIGHT.dp), contentAlignment = Alignment.Center) {
+                                when {
+                                    demo || source != null -> RouteMap(route, source, { fullMap = true }, Modifier.fillMaxSize())
+                                    load.routeFailed -> {
+                                        WorkoutMap(activity, demo)
+                                        Button(onClick = { retrySection { load.loadRoute(activity) } }, modifier = Modifier.align(Alignment.BottomCenter)) {
+                                            Text("Трек недоступен · Повторить")
+                                        }
+                                    }
+                                    else -> LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
+                                }
                             }
                         }
                     }
                 }
+                SnackbarHost(snackbar)
             }
         }
     }
