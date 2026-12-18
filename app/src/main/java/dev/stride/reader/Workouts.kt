@@ -20,101 +20,26 @@ internal class LoginRequired : IOException()
 internal class HttpFailure(val status: Int) : IOException()
 
 internal object Workouts {
-    @Volatile internal var timeoutSeconds: Int = DEFAULT_TIMEOUT_SECONDS
-        private set
+    internal val timeoutSeconds: Int get() = HttpTransport.timeoutSeconds
+    internal val profileHttp: OkHttpClient get() = HttpTransport.profileHttp
+    internal val trophyHttp: OkHttpClient get() = HttpTransport.trophyHttp
 
-    private fun baseClient(seconds: Int) = OkHttpClient.Builder()
-        .connectTimeout(seconds.toLong(), TimeUnit.SECONDS)
-        .readTimeout(seconds.toLong(), TimeUnit.SECONDS)
-        .writeTimeout(seconds.toLong(), TimeUnit.SECONDS)
-        .callTimeout(seconds.toLong(), TimeUnit.SECONDS)
-        .followRedirects(false)
-        .retryOnConnectionFailure(false)
-        .build()
-
-    private fun profileClient(base: OkHttpClient, seconds: Int) = base.newBuilder()
-        .readTimeout(maxOf(40, seconds).toLong(), TimeUnit.SECONDS)
-        .callTimeout(maxOf(50, seconds + 10).toLong(), TimeUnit.SECONDS)
-        .build()
-
-    // Large collections are rendered server-side in one response. A tag filter over a long training
-    // history takes Strava more than 30 seconds the first time; a repeated search answers at once.
-    private fun trophyClient(base: OkHttpClient, seconds: Int) = base.newBuilder()
-        .readTimeout(maxOf(90, seconds).toLong(), TimeUnit.SECONDS)
-        .callTimeout(maxOf(100, seconds + 10).toLong(), TimeUnit.SECONDS)
-        .build()
-
-    @Volatile private var http = baseClient(DEFAULT_TIMEOUT_SECONDS)
-    @Volatile internal var profileHttp = profileClient(http, DEFAULT_TIMEOUT_SECONDS)
-        private set
-    @Volatile internal var trophyHttp = trophyClient(http, DEFAULT_TIMEOUT_SECONDS)
-        private set
-
-    private val uploadHttp = http.newBuilder()
-        .writeTimeout(60, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
-        .callTimeout(5, TimeUnit.MINUTES)
-        .build()
-
-    @Synchronized fun setTimeout(seconds: Int) {
-        val clamped = seconds.coerceIn(MIN_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS)
-        if (clamped == timeoutSeconds) return
-        timeoutSeconds = clamped
-        val base = baseClient(clamped)
-        http = base
-        profileHttp = profileClient(base, clamped)
-        trophyHttp = trophyClient(base, clamped)
-        if (mediaCache != null) {
-            val sec = clamped.toLong()
-            media = media.newBuilder()
-                .connectTimeout(sec, TimeUnit.SECONDS)
-                .readTimeout(sec, TimeUnit.SECONDS)
-                .writeTimeout(sec, TimeUnit.SECONDS)
-                .callTimeout(sec, TimeUnit.SECONDS)
-                .build()
-            tileHttp = tileHttp.newBuilder()
-                .connectTimeout(sec, TimeUnit.SECONDS)
-                .readTimeout(sec, TimeUnit.SECONDS)
-                .writeTimeout(sec, TimeUnit.SECONDS)
-                .callTimeout(sec, TimeUnit.SECONDS)
-                .build()
-        } else {
-            media = base
-            tileHttp = base
-        }
-    }
+    fun setTimeout(seconds: Int) = HttpTransport.setTimeout(seconds)
 
     // The upload URL is issued for one file. Send no Strava headers or redirects.
     suspend fun upload(target: UploadTarget, body: okhttp3.RequestBody) = withContext(Dispatchers.IO) {
         val request = Request.Builder().url(target.url).put(body).build()
-        uploadHttp.newCall(request).execute().use { response ->
+        HttpTransport.execute(request, HttpTransport.uploadHttp) { response ->
             if (!response.isSuccessful) throw HttpFailure(response.code)
         }
     }
 
-    // Public CDN pictures do not change under one address, so they stay on disk for a month
-    // whatever the CDN says, within 64 MB. This client never carries account cookies.
-    @Volatile private var media = http
-    private var mediaCache: okhttp3.Cache? = null
-    @Volatile private var tileHttp = http
     private val tileDownloads = Semaphore(3)
 
-    @Synchronized fun attach(cacheDir: java.io.File) {
-        if (mediaCache != null) return
-        // Separate public client, with the tile server's own HTTP caching policy.
-        tileHttp = http.newBuilder().cache(okhttp3.Cache(java.io.File(cacheDir, "tiles"), 48L * 1024 * 1024)).build()
-        val cache = okhttp3.Cache(java.io.File(cacheDir, "images"), 64L * 1024 * 1024)
-        mediaCache = cache
-        media = http.newBuilder().cache(cache).addNetworkInterceptor { chain ->
-            val response = chain.proceed(chain.request())
-            if (!response.isSuccessful) response
-            else response.newBuilder().header("Cache-Control", "public, max-age=2592000").removeHeader("Pragma").build()
-        }.build()
-    }
+    fun attach(cacheDir: java.io.File) = HttpTransport.attachCache(cacheDir)
 
     suspend fun clearImages() = withContext(Dispatchers.IO) {
-        runCatching { mediaCache?.evictAll() }
-        runCatching { tileHttp.cache?.evictAll() }
+        HttpTransport.evictCaches()
         thumbnails.clear()
         synchronized(photos) { photos.clear(); photos.bytes = 0 }
         synchronized(maps) { maps.clear() }
@@ -128,7 +53,7 @@ internal object Workouts {
     internal suspend fun request(url: String, edit: EditForm? = null, changes: Changes? = null,
                                 client: OkHttpClient? = null, activityRedirect: Boolean = false,
                                 configure: Request.Builder.() -> Unit = {}): String {
-        val httpClient = client ?: http
+        val httpClient = client ?: HttpTransport.http
         val cookies = CookieManager.getInstance()
         val session = cookies.getCookie(url) ?: throw LoginRequired()
         val request = Request.Builder().url(url).header("Cookie", session).apply {
@@ -143,7 +68,7 @@ internal object Workouts {
             configure()
         }.build()
         val (body, updates) = withContext(Dispatchers.IO) {
-            httpClient.newCall(request).execute().use { response ->
+            HttpTransport.execute(request, httpClient) { response ->
                 val target = response.header("Location")?.let { request.url.resolve(it) }
                 if (response.code == 401 || target?.let { Navigation.loginPage(it.toString()) || it.toString() == "$ORIGIN/" } == true)
                     throw LoginRequired()
@@ -335,9 +260,9 @@ internal object Workouts {
 
     suspend fun tile(tile: MapTile, source: TileSource) = tileDownloads.withPermit {
         withContext(Dispatchers.IO) {
-            tileHttp.newCall(source.request(tile)).execute().use { response ->
-                val body = response.body ?: return@use null
-                if (!response.isSuccessful || body.contentType()?.type != "image") return@use null
+            HttpTransport.execute(source.request(tile), HttpTransport.tileHttp) { response ->
+                val body = response.body ?: return@execute null
+                if (!response.isSuccessful || body.contentType()?.type != "image") return@execute null
                 BitmapFactory.decodeStream(body.byteStream())?.asImageBitmap()
             }
         }
@@ -440,7 +365,7 @@ internal object Workouts {
         val builder = Request.Builder().url(url).header("Referer", referer).header("Origin", ORIGIN)
         CookieManager.getInstance().getCookie(url)?.let { builder.header("Cookie", it) }
         withContext(Dispatchers.IO) {
-            http.newCall(builder.build()).execute().use { response ->
+            HttpTransport.execute(builder.build()) { response ->
                 if (!response.isSuccessful) throw HttpFailure(response.code)
                 decode(requireNotNull(response.body))
             }
@@ -471,7 +396,7 @@ internal object Workouts {
                 CookieManager.getInstance().getCookie(url)?.let { header("Cookie", it) }
             }.build()
             val picture = withContext(Dispatchers.IO) {
-                http.newCall(request).execute().use { it.header("Location")?.toHttpUrlOrNull() }
+                HttpTransport.execute(request) { it.header("Location")?.toHttpUrlOrNull() }
             }
             if (picture != null && picture.isHttps && picture.host in setOf(
                     "dgalywyr863hv.cloudfront.net", "d3nn82uaxijpm6.cloudfront.net")) avatars[id] = picture.toString()
@@ -544,12 +469,12 @@ internal object Workouts {
     }
 
     private fun image(address: okhttp3.HttpUrl, limit: Long, edge: Int) =
-        media.newCall(Request.Builder().url(address).build()).execute().use { response ->
-            val body = response.body ?: return@use null
+        HttpTransport.execute(Request.Builder().url(address).build(), HttpTransport.mediaHttp) { response ->
+            val body = response.body ?: return@execute null
             if (!response.isSuccessful || body.contentType()?.type?.let { it != "image" } == true || body.contentLength() > limit)
-                return@use null
+                return@execute null
             val input = body.source()
-            if (input.request(limit + 1)) return@use null
+            if (input.request(limit + 1)) return@execute null
             val bytes = input.readByteArray()
             val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
@@ -572,9 +497,9 @@ internal object Workouts {
         val address = url.toHttpUrlOrNull() ?: return@withContext null
         if (!address.isHttps || address.host != "d3o5xota0a1fcr.cloudfront.net" || address.port != 443)
             return@withContext null
-        media.newCall(Request.Builder().url(address).build()).execute().use { response ->
-            val body = response.body ?: return@use null
-            if (!response.isSuccessful || body.contentType()?.type != "image") return@use null
+        HttpTransport.execute(Request.Builder().url(address).build(), HttpTransport.mediaHttp) { response ->
+            val body = response.body ?: return@execute null
+            if (!response.isSuccessful || body.contentType()?.type != "image") return@execute null
             BitmapFactory.decodeStream(body.byteStream())?.asImageBitmap()
         }?.also { synchronized(maps) { maps[url] = it } }
     }

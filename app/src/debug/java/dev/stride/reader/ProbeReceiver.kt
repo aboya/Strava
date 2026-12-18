@@ -17,7 +17,7 @@ class ProbeReceiver : BroadcastReceiver() {
         if (!isOrderedBroadcast) return
         val reply = goAsync()
         // The broadcast can start the process without MainActivity.
-        Workouts.setTimeout(NetworkSettings(context).read())
+        HttpTransport.configure(NetworkSettings(context).readConfig())
         ActivityStore.attach(context)
         probeAppContext = context.applicationContext
         CoroutineScope(Dispatchers.IO).launch {
