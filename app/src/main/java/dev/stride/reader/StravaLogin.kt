@@ -29,12 +29,7 @@ class StravaLogin(private val minter: RecaptchaMinter) {
     }
 
     private val jar = SimpleCookieJar()
-    private val client = OkHttpClient.Builder()
-        .cookieJar(jar)
-        .followRedirects(false)
-        .connectTimeout(Workouts.timeoutSeconds.toLong(), TimeUnit.SECONDS)
-        .readTimeout(Workouts.timeoutSeconds.toLong(), TimeUnit.SECONDS)
-        .build()
+    private fun client() = HttpTransport.newBuilder { cookieJar(jar) }.build()
 
     suspend fun signIn(account: Account): Result = withContext(Dispatchers.IO) {
         if (account.email.isBlank() || account.password.isEmpty()) return@withContext Result.NEEDS_MANUAL
@@ -80,7 +75,7 @@ class StravaLogin(private val minter: RecaptchaMinter) {
             .header("Accept-Language", "en-US")
             .build()
         return runCatching {
-            client.newCall(request).execute().use { resp ->
+            HttpTransport.execute(request, client()) { resp ->
                 if (!resp.isSuccessful) return null
                 val body = resp.body?.string() ?: return null
                 CSRF_META.find(body)?.groupValues?.get(1)
@@ -101,7 +96,7 @@ class StravaLogin(private val minter: RecaptchaMinter) {
             .header("Referer", "$ORIGIN/login")
             .build()
         return runCatching {
-            client.newCall(request).execute().use { resp ->
+            HttpTransport.execute(request, client()) { resp ->
                 val text = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) return null
                 JSONObject(text)

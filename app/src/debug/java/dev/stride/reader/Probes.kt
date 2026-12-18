@@ -37,6 +37,18 @@ internal suspend fun probe(arg: (String) -> String?): Map<String, Any?> {
     if (arg("cmd") == "segments") return segmentListProbe(arg("tab"), offset(), arg("tracks"))
     if (arg("cmd") == "routes") return routeListProbe(arg("sports"), offset(), arg("query"))
     if (arg("cmd") == "record") return recordProbe(requireNotNull(probeAppContext))
+    if (arg("cmd") == "network") {
+        val cfg = HttpTransport.config
+        val vpn = VpnTransport.status
+        return mapOf(
+            "timeoutSeconds" to cfg.timeoutSeconds,
+            "vpnEnabled" to cfg.vpnEnabled,
+            "vpnSource" to cfg.vpnSource.id,
+            "vpnStage" to vpn.stage.name.lowercase(),
+            "vpnMessage" to vpn.message,
+            "vpnEndpoint" to vpn.endpoint
+        )
+    }
     val id = id("id")
     return when (arg("cmd")) {
         "mapsegment" -> mapSegmentProbe(id, arg("sports"), arg("source"))

@@ -7,6 +7,7 @@ plugins {
 android {
     namespace 'dev.stride.reader'
     compileSdk 36
+    ndkVersion '30.0.14904198'
     defaultConfig {
         applicationId 'dev.stride.reader'
         minSdk 26
@@ -23,6 +24,11 @@ android {
         buildTypes.release.signingConfig = signingConfigs.debug
     }
     buildFeatures { compose true }
+    packaging {
+        jniLibs {
+            useLegacyPackaging true
+        }
+    }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
@@ -52,5 +58,10 @@ dependencies {
     implementation 'com.google.code.gson:gson:2.10.1'
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'
     implementation 'org.jsoup:jsoup:1.18.3'
+    implementation 'com.vpncore:vpncore'
+    implementation 'com.vpncore:vpn-hysteria2'
+    implementation 'com.vpncore:vpn-fastnode'
+    implementation 'com.vpncore:vpn-vless'
+    implementation 'com.vpncore:vpn-vless-sub'
     testImplementation 'junit:junit:4.13.2'
 }
