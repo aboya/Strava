@@ -35,7 +35,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private enum class EditSubScreen { EDIT, CROP, MAP_VISIBILITY, CREATE_SEGMENT, ADJUST_ELEVATION }
+private enum class EditSubScreen { EDIT, CROP, MAP_VISIBILITY, CREATE_SEGMENT }
 
 internal val WorkoutColors = darkColorScheme(surface = Color(0xFF141412), onSurface = Color.White,
     onSurfaceVariant = Color(0xFFE0E0DF), outlineVariant = Color(0xFF333332),
@@ -100,6 +100,8 @@ internal fun WorkoutScreen(
     var editMenuOpen by remember { mutableStateOf(false) }
     var editSubScreen by remember { mutableStateOf<EditSubScreen?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var showAdjustElevation by remember { mutableStateOf(false) }
+    var demoElevationSource by remember(item.id) { mutableStateOf("device") }
     var actionBusy by remember { mutableStateOf(false) }
     val context = LocalContext.current
     var showingMatched by remember(item.id) { mutableStateOf(false) }
@@ -269,11 +271,64 @@ internal fun WorkoutScreen(
             }) { editSubScreen = null }
             return
         }
-        EditSubScreen.ADJUST_ELEVATION -> {
-            AdjustElevationScreen { editSubScreen = null }
-            return
-        }
         null -> Unit
+    }
+    if (showAdjustElevation) {
+        val currentSource = if (demo) demoElevationSource else page?.elevationSource
+        val isCorrected = currentSource == "lookup"
+        AlertDialog(
+            onDismissRequest = { if (!actionBusy) showAdjustElevation = false },
+            title = { Text("Коррекция высоты") },
+            text = {
+                Text(
+                    if (isCorrected) {
+                        "Высота скорректирована по карте высот. Можно вернуть исходные данные устройства."
+                    } else {
+                        "Пересчитать высоту по карте высот вместо данных устройства."
+                    }
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !actionBusy,
+                    onClick = {
+                        actionBusy = true
+                        scope.launch {
+                            try {
+                                if (demo) {
+                                    demoElevationSource = if (isCorrected) "device" else "lookup"
+                                } else {
+                                    val fromSource = if (isCorrected) "lookup" else "device"
+                                    ActivityApi.swapElevationStream(
+                                        requireNotNull(activity.id),
+                                        fromSource,
+                                        page?.streams?.token
+                                    )
+                                    attempt++
+                                }
+                                showAdjustElevation = false
+                                snackbar.showSnackbar(
+                                    if (isCorrected) "Коррекция высоты отменена" else "Высота скорректирована"
+                                )
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: LoginRequired) {
+                                showAdjustElevation = false
+                                expired()
+                            } catch (_: Exception) {
+                                showAdjustElevation = false
+                                snackbar.showSnackbar("Не удалось изменить коррекцию высоты.")
+                            } finally {
+                                actionBusy = false
+                            }
+                        }
+                    }
+                ) { Text(if (isCorrected) "Отменить коррекцию" else "Корректировать") }
+            },
+            dismissButton = {
+                TextButton(enabled = !actionBusy, onClick = { showAdjustElevation = false }) { Text("Отмена") }
+            }
+        )
     }
     if (confirmDelete) {
         AlertDialog(
@@ -372,9 +427,10 @@ internal fun WorkoutScreen(
                                     )
                                     DropdownMenuItem(
                                         text = { Text("Adjust Elevation") },
+                                        enabled = demo || page?.elevationSource != null,
                                         onClick = {
                                             editMenuOpen = false
-                                            editSubScreen = EditSubScreen.ADJUST_ELEVATION
+                                            showAdjustElevation = true
                                         }
                                     )
                                     DropdownMenuItem(

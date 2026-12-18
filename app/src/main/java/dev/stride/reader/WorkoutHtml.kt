@@ -27,7 +27,8 @@ internal data class Details(val workout: Workout, val editable: Boolean, val str
                             val showLaps: Boolean = false, val segments: List<ResultRow> = emptyList(),
                             val companions: List<CompanionAthlete> = emptyList(),
                             val hasRoute: Boolean = false, val start: java.time.Instant? = null,
-                            val matched: MatchedRuns? = null)
+                            val matched: MatchedRuns? = null,
+                            val elevationSource: String? = null)
 
 internal class StreamHeaders(private val csrf: String) {
     val token: String get() = csrf
@@ -168,6 +169,8 @@ internal object WorkoutHtml {
         fun text(key: String) = social?.get(key)?.takeIf { it.isJsonPrimitive }?.asString?.trim()
         val mine = text("ownedByCurrentAthlete")?.toBooleanStrictOrNull() ?: item.mine
         val media = page.selectFirst("[data-react-class=MediaThumbnailList]")?.reactProps()
+        val elevationSource = page.selectFirst("[data-react-class=CorrectElevation]")?.reactProps()
+            ?.get("activeSource")?.takeIf { it.isJsonPrimitive }?.asString?.trim()?.takeIf { it.isNotEmpty() }
         val canEdit = mine && item.id != null &&
             page.select("a[href]").any { it.attr("href") == "/activities/${item.id}/edit" }
         val workout = item.copy(mine = mine, title = title, description = description, gear = gear, mapUrl = map,
@@ -193,7 +196,7 @@ internal object WorkoutHtml {
             Regex(""""showLaps"\s*:\s*true""").containsMatchIn(source),
             ResultParser.segments(scripts, page.selectFirst(".details time")?.text().orEmpty()),
             companions, map != null || item.darkMapUrl != null || scripts.any { ".mbr([[" in it || """"has_latlng":true""" in it },
-            start(scripts, item.id), MatchedRuns.parse(scripts))
+            start(scripts, item.id), MatchedRuns.parse(scripts), elevationSource)
     }
 
     // Only carry controls belonging to this activity's live edit form.

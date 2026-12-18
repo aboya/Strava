@@ -303,6 +303,24 @@ internal object ActivityApi : DetailRequests {
         } ?: error("Missing CSRF token")
     }
 
+    suspend fun swapElevationStream(activityId: String, fromSource: String, existingCsrf: String? = null) {
+        val token = existingCsrf ?: activityCsrf(activityId)
+        val url = "${Workouts.activity(activityId)}/swap_elevation_stream".toHttpUrl().newBuilder()
+            .addQueryParameter("from_source", fromSource)
+            .build()
+            .toString()
+        val body = FormBody.Builder()
+            .add("authenticity_token", token)
+            .add("_method", "put")
+            .build()
+        Workouts.request(url, activityRedirect = true) {
+            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
+            header("Origin", ORIGIN)
+            header("Referer", Workouts.activity(activityId))
+            post(body)
+        }
+    }
+
     suspend fun refreshAchievements(activityId: String, existingCsrf: String? = null) {
         val token = existingCsrf ?: activityCsrf(activityId)
         val url = "${Workouts.activity(activityId)}/refresh_achievements"

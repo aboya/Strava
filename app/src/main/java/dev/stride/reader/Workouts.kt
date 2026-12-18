@@ -8,8 +8,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import com.google.gson.JsonArray
+import com.google.gson.JsonObject
+import okhttp3.FormBody
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -269,9 +274,12 @@ internal object Workouts {
     }
 
     private suspend fun galleryRequest(url: String, actions: FeedActions?, post: Boolean = false): String {
-        val form = actions ?: requireNotNull(FeedActions.fromPage(request("$ORIGIN/challenges")))
+        val form = actions ?: requireNotNull(FeedActions.fromPage(request("$ORIGIN/challenges") {
+            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
+        }))
         return request(url) {
             form.read(this)
+            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
             header("Referer", "$ORIGIN/challenges")
             if (post) {
                 header("Origin", ORIGIN)
@@ -287,6 +295,342 @@ internal object Workouts {
 
     suspend fun toggleChallenge(card: GalleryChallenge, actions: FeedActions?) {
         check(galleryRequest(card.actionUrl, actions, post = true).isBlank())
+    }
+
+    suspend fun challengeContext(challenge: GalleryChallenge): Pair<ChallengeContext, FeedActions?> {
+        val html = request(challenge.url) {
+            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
+            header("Referer", "$ORIGIN/challenges")
+        }
+        return withContext(Dispatchers.Default) {
+            ChallengeParser.parseContext(html) to FeedActions.fromPage(html)
+        }
+    }
+
+    suspend fun challengeLeaderboard(
+        challenge: GalleryChallenge,
+        filter: LeaderboardFilter,
+        gender: GenderFilter,
+        clubId: String?,
+        countryIso3: String?,
+        after: LeaderboardEntry?,
+        actions: FeedActions?
+    ): ChallengeLeaderboardPage {
+        val form = actions ?: requireNotNull(FeedActions.fromPage(request("$ORIGIN/challenges") {
+            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
+        }))
+        val base = "$ORIGIN/frontend/challenges/${challenge.id}/leaderboard"
+        val query = buildString {
+            when (filter) {
+                LeaderboardFilter.OVERALL -> append("?category=gender&sub_category=${gender.subCategory}")
+                LeaderboardFilter.FOLLOWING -> append("?category=following")
+                LeaderboardFilter.CLUB -> append("?category=club&sub_category=${requireNotNull(clubId)}")
+                LeaderboardFilter.COUNTRY -> append("?category=country&sub_category=${requireNotNull(countryIso3)}")
+            }
+            append("&limit=20")
+            if (after != null) {
+                append("&after_athlete_id=${after.athleteId}&after_rank=${after.place}&after_value=${after.value}")
+            }
+        }
+        val body = request(base + query) {
+            form.read(this)
+            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
+            header("Referer", challenge.url)
+            header("Accept", "application/json, text/plain, */*")
+            header("X-Requested-With", "XMLHttpRequest")
+        }
+        return withContext(Dispatchers.Default) {
+            ChallengeParser.parseLeaderboard(body)
+        }
+    }
+
+    suspend fun myClubs(): List<ClubSummary> {
+        val html = request("$ORIGIN/clubs/search") {
+            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
+        }
+        return withContext(Dispatchers.Default) { ClubParser.myClubs(html) }
+    }
+
+    suspend fun searchClubs(text: String, countryQuery: String, sport: ClubSport, page: Int = 1): ClubSearchPage {
+        val resolved = if (countryQuery.isNotBlank()) {
+            val mapUrl = "$ORIGIN/api/v3/map-search".toHttpUrl().newBuilder()
+                .addQueryParameter("q", countryQuery.trim())
+                .addQueryParameter("limit", "1")
+                .build().toString()
+            val mapJson = runCatching { request(mapUrl) }.getOrNull()
+            mapJson?.let { ClubParser.mapSearch(it) }
+        } else null
+        val url = "$ORIGIN/clubs/search".toHttpUrl().newBuilder().apply {
+            addQueryParameter("utf8", "✓")
+            addQueryParameter("text", text.trim())
+            if (countryQuery.isNotBlank()) {
+                val loc = resolved?.location?.ifBlank { countryQuery.trim() } ?: countryQuery.trim()
+                val country = resolved?.country?.ifBlank { countryQuery.trim() } ?: countryQuery.trim()
+                addQueryParameter("location", loc)
+                addQueryParameter("[country]", country)
+                addQueryParameter("[state]", resolved?.state.orEmpty())
+                addQueryParameter("[city]", resolved?.city.orEmpty())
+                addQueryParameter("[lat_lng]", resolved?.latLng.orEmpty())
+            }
+            addQueryParameter("sport_type", sport.code)
+            if (page > 1) addQueryParameter("page", page.toString())
+        }.build().toString()
+        val html = request(url) {
+            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
+            header("Referer", "$ORIGIN/clubs/search")
+        }
+        return withContext(Dispatchers.Default) { ClubParser.search(html) }
+    }
+
+    private suspend fun clubCsrf(clubId: String, actions: FeedActions?): String =
+        actions?.token ?: requireNotNull(FeedActions.fromPage(request("$ORIGIN/clubs/$clubId"))).token
+
+    suspend fun joinClub(clubId: String, actions: FeedActions?) {
+        val csrf = clubCsrf(clubId, actions)
+        val body = FormBody.Builder()
+            .add("_method", "create")
+            .add("authenticity_token", csrf)
+            .build()
+        request("$ORIGIN/clubs/$clubId/members", activityRedirect = true) {
+            header("Origin", ORIGIN)
+            header("Referer", "$ORIGIN/clubs/$clubId")
+            post(body)
+        }
+    }
+
+    suspend fun leaveClub(clubId: String, athleteId: String, actions: FeedActions?) {
+        val csrf = clubCsrf(clubId, actions)
+        val body = FormBody.Builder()
+            .add("_method", "delete")
+            .add("authenticity_token", csrf)
+            .build()
+        request("$ORIGIN/clubs/$clubId/members/$athleteId", activityRedirect = true) {
+            header("Origin", ORIGIN)
+            header("Referer", "$ORIGIN/clubs/$clubId")
+            post(body)
+        }
+    }
+
+    suspend fun clubDetail(clubPath: String, fallbackId: String = clubPath): ClubDetail {
+        val html = request("$ORIGIN/clubs/$clubPath") {
+            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
+        }
+        return withContext(Dispatchers.Default) { ClubParser.detail(html, fallbackId, clubPath) }
+    }
+
+    suspend fun clubLeaderboard(
+        clubId: String,
+        lastWeek: Boolean,
+        sortBy: String? = null,
+        perPage: Int? = null
+    ): List<ClubLeaderboardEntry> {
+        val url = "$ORIGIN/clubs/$clubId/leaderboard".toHttpUrl().newBuilder().apply {
+            if (lastWeek) addQueryParameter("week_offset", "1")
+            if (perPage != null) addQueryParameter("per_page", perPage.toString())
+            if (sortBy != null) addQueryParameter("sort_by", sortBy)
+        }.build().toString()
+        val json = request(url) {
+            header("Accept", "text/javascript, application/javascript, */*")
+            header("X-Requested-With", "XMLHttpRequest")
+            header("Referer", "$ORIGIN/clubs/$clubId")
+        }
+        return withContext(Dispatchers.Default) { ClubParser.leaderboard(json) }
+    }
+
+    suspend fun clubRecentActivities(clubId: String, cursor: Cursor? = null): Feed {
+        val url = if (cursor == null) {
+            "$ORIGIN/clubs/$clubId/recent_activity"
+        } else {
+            "$DASHBOARD/feed".toHttpUrl().newBuilder()
+                .addQueryParameter("feed_type", "club")
+                .addQueryParameter("athlete_id", cursor.athlete)
+                .addQueryParameter("before", cursor.before.toString())
+                .apply { cursor.rank?.let { addQueryParameter("cursor", it.toString()) } }
+                .build().toString()
+        }
+        val body = request(url) {
+            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
+            header("Referer", "$ORIGIN/clubs/$clubId/recent_activity")
+        }
+        return withContext(Dispatchers.Default) { ClubParser.recentActivities(body, clubId) }
+    }
+
+    suspend fun clubPosts(clubId: String, cursor: Cursor? = null, athleteId: String? = null): ClubPostsPage {
+        val url = if (cursor == null) {
+            "$ORIGIN/clubs/$clubId/discussion"
+        } else {
+            "$ORIGIN/clubs/$clubId/post_feed".toHttpUrl().newBuilder()
+                .addQueryParameter("feed_type", "club_posts")
+                .addQueryParameter("athlete_id", athleteId ?: cursor.athlete)
+                .addQueryParameter("club_id", clubId)
+                .addQueryParameter("before", cursor.before.toString())
+                .apply { cursor.rank?.let { addQueryParameter("cursor", it.toString()) } }
+                .build().toString()
+        }
+        val body = request(url) {
+            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
+            header("Referer", "$ORIGIN/clubs/$clubId/discussion")
+            if (cursor != null) {
+                header("Accept", "application/json, text/plain, */*")
+                header("X-Requested-With", "XMLHttpRequest")
+            }
+        }
+        return withContext(Dispatchers.Default) { ClubParser.posts(body, clubId) }
+    }
+
+    suspend fun clubAdminStatus(clubId: String, actions: FeedActions?): Boolean {
+        val form = actions ?: FeedActions.fromPage(request("$ORIGIN/clubs/$clubId"))
+        val body = JsonObject().apply { addProperty("clubId", clubId) }.toString()
+        val resp = request("$ORIGIN/api/next/data/clubs/waivers/check-admin-status") {
+            form?.read(this)
+            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
+            header("Origin", ORIGIN)
+            header("Referer", "$ORIGIN/clubs/$clubId/discussion")
+            post(body.toRequestBody("application/json".toMediaType()))
+        }
+        return withContext(Dispatchers.Default) { ClubParser.adminStatus(resp) }
+    }
+
+    suspend fun mentionableEntities(parentType: String? = null, parentId: String? = null): List<MentionEntity> {
+        val url = "$ORIGIN/athlete/mentionable_entities".toHttpUrl().newBuilder().apply {
+            if (parentType != null && parentId != null) {
+                addQueryParameter("parent_type", parentType)
+                addQueryParameter("parent_id", parentId)
+                addQueryParameter("surface_type", "comment")
+            }
+        }.build().toString()
+        val json = request(url) {
+            header("Accept", "application/json, text/plain, */*")
+            header("X-Requested-With", "XMLHttpRequest")
+        }
+        return withContext(Dispatchers.Default) { ClubParser.mentions(json) }
+    }
+
+    suspend fun clubPostDetail(clubId: String, post: ClubPost): ClubPost {
+        val html = request("$ORIGIN/clubs/$clubId/posts/${post.id}") {
+            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
+        }
+        return withContext(Dispatchers.Default) { ClubParser.postDetail(html, post) }
+    }
+
+    suspend fun createClubPost(
+        clubId: String,
+        clubName: String,
+        clubAvatar: String?,
+        title: String,
+        text: String,
+        photoFile: java.io.File? = null,
+        athleteId: String? = null,
+        actions: FeedActions? = null
+    ) {
+        val csrf = clubCsrf(clubId, actions)
+        val photoUuid = if (photoFile != null) {
+            val uid = java.util.UUID.randomUUID().toString().replace("-", "").take(11)
+            val aid = athleteId ?: clubDetail(clubId).athleteId ?: throw IllegalStateException("No athleteId")
+            val meta = JsonObject().apply {
+                addProperty("athlete_id", aid)
+                addProperty("uuid", uid)
+                addProperty("taken_at", System.currentTimeMillis())
+                addProperty("media_type", 1)
+            }.toString()
+            val metaResp = request("$ORIGIN/photos/metadata") {
+                header("Origin", ORIGIN)
+                header("Referer", "$ORIGIN/clubs/$clubId/posts/new")
+                header("X-Requested-With", "XMLHttpRequest")
+                header("Accept", "application/json")
+                header("X-CSRF-Token", csrf)
+                put(meta.toRequestBody("application/json".toMediaType()))
+            }
+            val target = UploadTarget.parse(metaResp, 1)
+            upload(target, photoFile.asRequestBody(target.contentType))
+            uid
+        } else null
+
+        val payload = JsonObject().apply {
+            addProperty("text", text.trim())
+            addProperty("title", title.trim())
+            add("author", JsonObject().apply {
+                addProperty("id", clubId)
+                addProperty("type", "Club")
+                addProperty("name", clubName)
+                addProperty("profileImageUrl", clubAvatar.orEmpty())
+            })
+            add("photos", JsonObject().apply {
+                if (photoUuid != null) {
+                    add(photoUuid, JsonObject().apply {
+                        addProperty("media_type", 1)
+                        addProperty("rank", 1)
+                        addProperty("caption", "")
+                    })
+                }
+            })
+            addProperty("allow_comments", true)
+            add("shared_contents", JsonArray())
+            if (photoUuid != null) addProperty("default_photo_id", photoUuid)
+            addProperty("announcement", true)
+        }.toString()
+
+        request("$ORIGIN/clubs/$clubId/posts") {
+            header("Origin", ORIGIN)
+            header("Referer", "$ORIGIN/clubs/$clubId/posts/new")
+            header("Accept", "application/json, text/plain, */*")
+            header("X-Requested-With", "XMLHttpRequest")
+            header("X-CSRF-Token", csrf)
+            post(payload.toRequestBody("application/json".toMediaType()))
+        }
+    }
+
+    suspend fun deleteClubPost(postId: String, clubId: String, actions: FeedActions?) {
+        val csrf = clubCsrf(clubId, actions)
+        request("$ORIGIN/posts/$postId") {
+            header("Origin", ORIGIN)
+            header("Referer", "$ORIGIN/clubs/$clubId/posts/$postId")
+            header("Accept", "application/json, text/plain, */*")
+            header("X-Requested-With", "XMLHttpRequest")
+            header("X-CSRF-Token", csrf)
+            delete()
+        }
+    }
+
+    suspend fun kudoClubPost(postId: String, clubId: String, actions: FeedActions?) {
+        val csrf = clubCsrf(clubId, actions)
+        request("$ORIGIN/feed/post/$postId/kudo") {
+            header("Origin", ORIGIN)
+            header("Referer", "$ORIGIN/clubs/$clubId/discussion")
+            header("Accept", "application/json, text/plain, */*")
+            header("X-Requested-With", "XMLHttpRequest")
+            header("X-CSRF-Token", csrf)
+            post(ByteArray(0).toRequestBody())
+        }
+    }
+
+    suspend fun commentClubPost(postId: String, clubId: String, text: String, actions: FeedActions?): Comment {
+        val csrf = clubCsrf(clubId, actions)
+        val body = JsonObject().apply { addProperty("comment", text) }.toString()
+        val resp = request("$ORIGIN/feed/post/$postId/comment") {
+            header("Origin", ORIGIN)
+            header("Referer", "$ORIGIN/clubs/$clubId/posts/$postId")
+            header("Accept", "application/json, text/plain, */*")
+            header("X-Requested-With", "XMLHttpRequest")
+            header("X-CSRF-Token", csrf)
+            post(body.toRequestBody("application/json".toMediaType()))
+        }
+        return withContext(Dispatchers.Default) {
+            requireNotNull(Comment.parse(com.google.gson.JsonParser.parseString(resp)))
+        }
+    }
+
+    suspend fun deleteFeedComment(commentId: String, clubId: String, actions: FeedActions?) {
+        val csrf = clubCsrf(clubId, actions)
+        val body = JsonObject().apply { addProperty("id", commentId.toLong()) }.toString()
+        request("$ORIGIN/feed/comment") {
+            header("Origin", ORIGIN)
+            header("Referer", "$ORIGIN/clubs/$clubId/discussion")
+            header("Accept", "application/json, text/plain, */*")
+            header("X-Requested-With", "XMLHttpRequest")
+            header("X-CSRF-Token", csrf)
+            delete(body.toRequestBody("application/json".toMediaType()))
+        }
     }
 
     private suspend fun segmentStars(actions: FeedActions?, json: String? = null): String {

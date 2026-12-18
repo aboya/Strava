@@ -1,5 +1,6 @@
 package dev.stride.reader
 
+import com.google.gson.JsonArray
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
@@ -12,7 +13,13 @@ data class Photo(val url: String, val width: Int?, val height: Int?, val video: 
                  val mediaId: String? = null, val caption: String = "", val editable: Boolean = false,
                  val activityId: String? = null) {
     companion object {
-        private val hosts = setOf("dgtzuqphqg23d.cloudfront.net", "d35tn3x5zm6xrc.cloudfront.net", "sport-image.strava.com")
+        private val hosts = setOf(
+            "dgtzuqphqg23d.cloudfront.net",
+            "d35tn3x5zm6xrc.cloudfront.net",
+            "sport-image.strava.com",
+            "dgalywyr863hv.cloudfront.net",
+            "d3nn82uaxijpm6.cloudfront.net"
+        )
 
         fun allowed(url: String) = url.startsWith("https://") && url.substringAfter("https://").substringBefore('/') in hosts
 
@@ -202,11 +209,17 @@ object FeedParser {
             data.string("activityCount").toIntOrNull()?.takeIf { it >= 0 }
         ).takeIf { it.streakWeeks != null || it.activityCount != null } else null
         val entries = root.getAsJsonArray("entries") ?: return null
+        val (workouts, next) = parseEntries(entries, athlete, type)
+        val actions = if (html) FeedActions.fromPage(body) else null
+        Feed(workouts, next, actions, athlete.ifBlank { null }, stats)
+    }.getOrNull()
+
+    internal fun parseEntries(entries: JsonArray, athlete: String, type: FeedType? = null): Pair<List<Workout>, Cursor?> {
         val positions = mutableListOf<Position>()
         val workouts = entries.mapNotNull { item ->
             if (!item.isJsonObject) return@mapNotNull null
             val row = item.asJsonObject
-            if (row.string("feedType").let { it.isNotEmpty() && it != type.wire }) return null
+            if (type != null && row.string("feedType").let { it.isNotEmpty() && it != type.wire }) return@mapNotNull null
             // Clubs, promos and other entries do not show, but still move the cursor.
             val position = position(row["cursorData"])?.also(positions::add)
             activities(row).mapNotNull { activity ->
@@ -214,11 +227,9 @@ object FeedParser {
                     ?.takeIf { type != FeedType.MINE || it.mine }
             }
         }.flatten()
-        val actions = if (html) FeedActions.fromPage(body) else null
         val seen = mutableSetOf<String>()
-        Feed(workouts.filter { it.id == null || seen.add(it.id) }, Cursor.below(athlete, positions), actions,
-            athlete.ifBlank { null }, stats)
-    }.getOrNull()
+        return workouts.filter { it.id == null || seen.add(it.id) } to Cursor.below(athlete, positions)
+    }
 
     // A joint workout comes as one GroupActivity entry with an activity per athlete.
     // Strava merges an activity into it when a companion uploads, so it leaves the plain entries.
@@ -253,7 +264,7 @@ object FeedParser {
     }
 
     // JSON pages send the rank as a double, "1797141186325.0". A long parse drops it.
-    private fun position(element: JsonElement?): Position? {
+    internal fun position(element: JsonElement?): Position? {
         val data = element?.takeIf { it.isJsonObject }?.asJsonObject ?: return null
         val updated = data.string("updated_at").toBigDecimalOrNull()?.toLong() ?: return null
         return Position(updated, data.string("rank").toBigDecimalOrNull()?.toLong())

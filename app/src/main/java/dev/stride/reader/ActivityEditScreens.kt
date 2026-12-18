@@ -43,32 +43,6 @@ private val AltitudeGreen = Color(0xFF2EA043)
 private val HeartRateRed = Color(0xFFEF7474)
 
 @Composable
-internal fun AdjustElevationScreen(onBack: () -> Unit) {
-    BackHandler(onBack = onBack)
-    MaterialTheme(colorScheme = WorkoutColors) {
-        Surface(Modifier.fillMaxSize()) {
-            Column(Modifier.fillMaxSize()) {
-                Row(
-                    Modifier.fillMaxWidth().heightIn(min = 56.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    BackButton(onBack)
-                    Text("Коррекция высоты", fontSize = 19.sp, fontWeight = FontWeight.Bold)
-                }
-                HorizontalDivider()
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(
-                        "Коррекция высоты пока недоступна",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 15.sp
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
 internal fun CropActivityScreen(
     item: Workout,
     demo: Boolean,
