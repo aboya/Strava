@@ -178,6 +178,13 @@ internal class TimelineState(
         }
     }
 
+    fun remove(item: Workout) {
+        store.remove(item)
+        training.results.remove(item)
+        if (selected?.same(item) == true) selected = null
+        layers.removeAll { it is Layer.Detail && it.workout.same(item) }
+    }
+
     private fun submitKudos(item: Workout) {
         if (!item.canLike || item.mine || item.liked) return
         val key: Any = item.id ?: item

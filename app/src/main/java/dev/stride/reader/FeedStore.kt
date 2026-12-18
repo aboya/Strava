@@ -251,6 +251,15 @@ internal class FeedStore(
         }
     }
 
+    fun remove(item: Workout) {
+        for (tab in tabs) {
+            val feed = tab.feed ?: continue
+            if (feed.workouts.none { it.same(item) }) continue
+            tab.feed = feed.copy(workouts = feed.workouts.filterNot { it.same(item) })
+            scope.launch { save(tab) }
+        }
+    }
+
     // Another account signed in: its tabs must not show the previous one's entries.
     private fun forget(athlete: String) {
         for (tab in tabs) {

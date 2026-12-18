@@ -2,6 +2,9 @@ package dev.stride.reader
 
 import dev.stride.reader.activity.ActivityApi
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -31,6 +34,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private enum class EditSubScreen { EDIT, CROP, MAP_VISIBILITY, CREATE_SEGMENT, ADJUST_ELEVATION }
 
 internal val WorkoutColors = darkColorScheme(surface = Color(0xFF141412), onSurface = Color.White,
     onSurfaceVariant = Color(0xFFE0E0DF), outlineVariant = Color(0xFF333332),
@@ -92,7 +97,11 @@ internal fun WorkoutScreen(
             }
         }
     }
-    var editing by remember { mutableStateOf(false) }
+    var editMenuOpen by remember { mutableStateOf(false) }
+    var editSubScreen by remember { mutableStateOf<EditSubScreen?>(null) }
+    var confirmDelete by remember { mutableStateOf(false) }
+    var actionBusy by remember { mutableStateOf(false) }
+    val context = LocalContext.current
     var showingMatched by remember(item.id) { mutableStateOf(false) }
     var showingResults by remember { mutableStateOf(false) }
     val resultsScroll = rememberLazyListState()
@@ -116,6 +125,39 @@ internal fun WorkoutScreen(
     val failed = load.failed
     val activity = page?.workout?.copy(kudos = item.kudos, comments = item.comments, liked = item.liked,
         canLike = item.canLike, thread = item.thread) ?: item
+    val mediaPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { uris ->
+        if (uris.isEmpty() || actionBusy) return@rememberLauncherForActivityResult
+        actionBusy = true
+        scope.launch {
+            try {
+                if (!demo) {
+                    val form = ActivityApi.editor(activity)
+                    val existing = form.initial.media
+                    val additions = uris.distinct()
+                        .filter { uri -> existing.none { it.local == uri.toString() } }
+                        .map { context.pickedMedia(it) }
+                    if (additions.isNotEmpty()) {
+                        val updatedMedia = existing + additions
+                        MediaUploads().prepare(updatedMedia) { media, index, total ->
+                            snackbar.showSnackbar("Загрузка $index из $total")
+                            context.sendMedia(activity, form, media)
+                        }
+                        ActivityApi.save(activity, form, form.initial.copy(media = updatedMedia))
+                        attempt++
+                    }
+                }
+                snackbar.showSnackbar("Медиа добавлено")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: LoginRequired) {
+                expired()
+            } catch (_: Exception) {
+                snackbar.showSnackbar("Не удалось добавить медиа.")
+            } finally {
+                actionBusy = false
+            }
+        }
+    }
     val hasEfforts = activity.hasEfforts
     val measured = load.measured
     val profile = measured?.profile
@@ -183,22 +225,91 @@ internal fun WorkoutScreen(
         }
         return
     }
-    if (editing) {
-        WorkoutEditor(activity, demo, demoChanges, expired, { editing = false }) { changes, shoe, mediaChanged ->
-            val updated = activity.copy(
-                title = changes.name.trim(), description = changes.description,
-                photos = if (!mediaChanged) activity.photos else activity.photos.filter { photo ->
-                    changes.media.any { it.id == photo.mediaId }
-                },
-                sport = FeedParser.sports[changes.sport] ?: changes.sport,
-                gear = if (changes.sport in shoeSports) shoe ?: activity.gear else if (activity.usesShoes) "" else activity.gear
-            )
-            load.page = page?.copy(workout = updated)
-            saved(updated.copy(metrics = item.metrics), changes)
-            editing = false
-            if (!demo) attempt++
+    when (editSubScreen) {
+        EditSubScreen.EDIT -> {
+            WorkoutEditor(activity, demo, demoChanges, expired, { editSubScreen = null }) { changes, shoe, mediaChanged ->
+                val updated = activity.copy(
+                    title = changes.name.trim(), description = changes.description,
+                    photos = if (!mediaChanged) activity.photos else activity.photos.filter { photo ->
+                        changes.media.any { it.id == photo.mediaId }
+                    },
+                    sport = FeedParser.sports[changes.sport] ?: changes.sport,
+                    gear = if (changes.sport in shoeSports) shoe ?: activity.gear else if (activity.usesShoes) "" else activity.gear
+                )
+                load.page = page?.copy(workout = updated)
+                saved(updated.copy(metrics = item.metrics), changes)
+                editSubScreen = null
+                if (!demo) attempt++
+            }
+            return
         }
-        return
+        EditSubScreen.CROP -> {
+            CropActivityScreen(activity, demo, expired, {
+                editSubScreen = null
+                if (!demo) attempt++
+                scope.launch { snackbar.showSnackbar("Тренировка обрезана") }
+            }) { editSubScreen = null }
+            return
+        }
+        EditSubScreen.MAP_VISIBILITY -> {
+            EditMapVisibilityScreen(activity, demo, expired, {
+                editSubScreen = null
+                if (!demo) attempt++
+                scope.launch { snackbar.showSnackbar("Видимость карты обновлена") }
+            }) { editSubScreen = null }
+            return
+        }
+        EditSubScreen.CREATE_SEGMENT -> {
+            CreateSegmentScreen(activity, page?.streams?.token, demo, expired, { segId ->
+                editSubScreen = null
+                if (!demo) attempt++
+                scope.launch {
+                    snackbar.showSnackbar(if (segId != null) "Сегмент создан (#$segId)" else "Сегмент создан")
+                }
+            }) { editSubScreen = null }
+            return
+        }
+        EditSubScreen.ADJUST_ELEVATION -> {
+            AdjustElevationScreen { editSubScreen = null }
+            return
+        }
+        null -> Unit
+    }
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { if (!actionBusy) confirmDelete = false },
+            title = { Text("Удалить тренировку?") },
+            text = { Text("Вы сможете восстановить её в Strava в течение 30 дней.") },
+            confirmButton = {
+                TextButton(
+                    enabled = !actionBusy,
+                    onClick = {
+                        actionBusy = true
+                        scope.launch {
+                            try {
+                                if (!demo) ActivityApi.deleteActivity(requireNotNull(activity.id), page?.streams?.token)
+                                confirmDelete = false
+                                timeline.remove(activity)
+                                back()
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: LoginRequired) {
+                                actionBusy = false
+                                confirmDelete = false
+                                expired()
+                            } catch (_: Exception) {
+                                actionBusy = false
+                                confirmDelete = false
+                                snackbar.showSnackbar("Не удалось удалить тренировку.")
+                            }
+                        }
+                    }
+                ) { Text("Удалить", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(enabled = !actionBusy, onClick = { confirmDelete = false }) { Text("Отмена") }
+            }
+        )
     }
     BackHandler(onBack = back)
     val dark = WorkoutColors
@@ -216,11 +327,91 @@ internal fun WorkoutScreen(
                                 { scope.launch { snackbar.showSnackbar(it) } }, expired) { ActivityApi.activityGpx(page).track }
                         }
                         if (page?.editable == true) {
-                            IconButton(enabled = !busy, onClick = { editing = true }) { Icon(Icons.Default.Edit, "Редактировать") }
+                            Box {
+                                IconButton(enabled = !busy && !actionBusy, onClick = { editMenuOpen = true }) {
+                                    Icon(Icons.Default.Edit, "Редактировать")
+                                }
+                                DropdownMenu(expanded = editMenuOpen, onDismissRequest = { editMenuOpen = false }) {
+                                    DropdownMenuItem(
+                                        text = { Text("Add Media") },
+                                        onClick = {
+                                            editMenuOpen = false
+                                            mediaPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Edit Activity") },
+                                        onClick = {
+                                            editMenuOpen = false
+                                            editSubScreen = EditSubScreen.EDIT
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Crop Activity") },
+                                        enabled = hasRoute,
+                                        onClick = {
+                                            editMenuOpen = false
+                                            editSubScreen = EditSubScreen.CROP
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Edit Map Visibility") },
+                                        enabled = hasRoute,
+                                        onClick = {
+                                            editMenuOpen = false
+                                            editSubScreen = EditSubScreen.MAP_VISIBILITY
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Create Segment") },
+                                        enabled = hasRoute,
+                                        onClick = {
+                                            editMenuOpen = false
+                                            editSubScreen = EditSubScreen.CREATE_SEGMENT
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Adjust Elevation") },
+                                        onClick = {
+                                            editMenuOpen = false
+                                            editSubScreen = EditSubScreen.ADJUST_ELEVATION
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Refresh") },
+                                        onClick = {
+                                            editMenuOpen = false
+                                            actionBusy = true
+                                            scope.launch {
+                                                try {
+                                                    if (!demo) ActivityApi.refreshAchievements(requireNotNull(activity.id), page?.streams?.token)
+                                                    attempt++
+                                                    snackbar.showSnackbar("Достижения обновлены")
+                                                } catch (e: CancellationException) {
+                                                    throw e
+                                                } catch (_: LoginRequired) {
+                                                    expired()
+                                                } catch (_: Exception) {
+                                                    snackbar.showSnackbar("Не удалось обновить достижения.")
+                                                } finally {
+                                                    actionBusy = false
+                                                }
+                                            }
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Delete Activity", color = MaterialTheme.colorScheme.error) },
+                                        onClick = {
+                                            editMenuOpen = false
+                                            confirmDelete = true
+                                        }
+                                    )
+                                }
+                            }
                         }
                     }
                     Box(Modifier.fillMaxWidth().height(DETAIL_PROGRESS_HEIGHT.dp)) {
-                        if (page == null && !failed || busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
+                        if (page == null && !failed || busy || actionBusy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
                     }
                     LazyColumn(Modifier.widthIn(max = 680.dp).fillMaxWidth(), state = scroll,
                         contentPadding = PaddingValues(bottom = 24.dp)) {

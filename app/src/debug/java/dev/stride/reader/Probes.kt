@@ -37,6 +37,7 @@ internal suspend fun probe(arg: (String) -> String?): Map<String, Any?> {
     if (arg("cmd") == "segments") return segmentListProbe(arg("tab"), offset(), arg("tracks"))
     if (arg("cmd") == "routes") return routeListProbe(arg("sports"), offset(), arg("query"))
     if (arg("cmd") == "record") return recordProbe(requireNotNull(probeAppContext))
+    if (arg("cmd") == "uploadtrack") return uploadTrackProbe(requireNotNull(probeAppContext), offset(), arg("source"))
     if (arg("cmd") == "network") {
         val cfg = HttpTransport.config
         val vpn = VpnTransport.status
@@ -56,6 +57,7 @@ internal suspend fun probe(arg: (String) -> String?): Map<String, Any?> {
         "media" -> mediaProbe(id)
         "effortgpx" -> effortGpxProbe(id, id("peer"), offset())
         "activitygpx" -> activityGpxProbe(id)
+        "editactions" -> editActionsProbe(id)
         "attempts" -> attemptsProbe(id, id("peer"), arg("time")?.let { probeClock(it) }, offset())
         "routegpx" -> {
             val file = Workouts.routeGpx(id)
@@ -401,3 +403,35 @@ private suspend fun probeMatchedMobileApi(id: String): List<Map<String, Any?>> =
             }
         }
     }
+
+private suspend fun editActionsProbe(id: String): Map<String, Any?> {
+    val item = Workout(id, "", "", "", "", emptyList(), 0, 0, mine = true)
+    val vis = runCatching { ActivityApi.loadMapVisibility(id) }
+    val trunc = runCatching { ActivityApi.loadTruncate(item) }
+    val seg = runCatching { ActivityApi.loadCreateSegment(item) }
+    return mapOf(
+        "id" to id,
+        "mapVisibility" to vis.fold(
+            onSuccess = { mapOf("ok" to true, "length" to it.length, "hiddenPoints" to it.privacy.count { p -> p != 0 }) },
+            onFailure = { mapOf("ok" to false, "error" to it.javaClass.simpleName) }
+        ),
+        "truncate" to trunc.fold(
+            onSuccess = { mapOf("ok" to true, "hasToken" to it.token.isNotBlank(), "points" to it.streams.points.size, "hasSpeed" to it.streams.speedKmh.any { s -> s > 0.0 }) },
+            onFailure = { mapOf("ok" to false, "error" to it.javaClass.simpleName, "status" to (it as? HttpFailure)?.status) }
+        ),
+        "createSegment" to seg.fold(
+            onSuccess = {
+                mapOf(
+                    "ok" to true,
+                    "hasAthleteId" to !it.athleteId.isNullOrBlank(),
+                    "startIndex" to it.initialStartIndex,
+                    "endIndex" to it.initialEndIndex,
+                    "points" to it.streams.points.size,
+                    "hasAltitude" to it.streams.altitude.any { a -> a != null },
+                    "hasHeartRate" to it.streams.heartrate.any { h -> h != null }
+                )
+            },
+            onFailure = { mapOf("ok" to false, "error" to it.javaClass.simpleName) }
+        )
+    )
+}
