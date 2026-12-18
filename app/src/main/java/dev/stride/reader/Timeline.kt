@@ -136,7 +136,14 @@ private fun Layers(session: Session, state: TimelineState) {
                 Layer.Segments -> SavedSegmentsScreen(state, session::expired)
                 Layer.Routes -> SavedRoutesScreen(state, session::expired)
                 is Layer.SegmentMap -> MapsScreen(state, session::expired, layer)
-                Layer.Challenges -> ChallengesScreen(state.store, state::pop, session::expired)
+                Layer.Challenges -> ChallengesScreen(state.store, state::pop, session::expired) { card ->
+                    state.layers += Layer.Challenge(card)
+                }
+                is Layer.Challenge -> ChallengeLeaderboardScreen(layer.challenge, state, state::pop, session::expired)
+                Layer.Clubs -> ClubsScreen(state.store, state::pop, session::expired) { club ->
+                    state.layers += Layer.Club(club)
+                }
+                is Layer.Club -> ClubDetailScreen(layer.club, state, state::pop, session::expired)
                 is Layer.Detail -> WorkoutDetail(session, state, layer.workout, false, layer, state::pop)
                 is Layer.LinkedSegment -> LinkedSegmentScreen(layer, state, session::expired)
                 is Layer.Discussion -> layer.workout.let { item ->
@@ -476,6 +483,9 @@ private fun FeedHeader(title: String, state: TimelineState, session: Session, se
                     DropdownMenuItem(text = { Text("Challenges") },
                         leadingIcon = { Icon(Icons.Default.Star, null) },
                         onClick = { menu = false; state.layers += Layer.Challenges })
+                    DropdownMenuItem(text = { Text("Clubs") },
+                        leadingIcon = { Icon(painterResource(R.drawable.ic_segments), null) },
+                        onClick = { menu = false; state.layers += Layer.Clubs })
                     DropdownMenuItem(text = { Text("Настройки") },
                         leadingIcon = { Icon(Icons.Default.Settings, null) },
                         onClick = { menu = false; settings() })

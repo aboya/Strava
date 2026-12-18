@@ -94,9 +94,11 @@ internal fun Workout.withComment(comment: Comment): Workout =
 
 // Form metadata belongs to the currently displayed dashboard and stays in memory.
 class FeedActions private constructor(private val csrf: String) {
+    internal val token get() = csrf
     companion object {
         internal fun fromPage(html: String): FeedActions? =
-            Jsoup.parse(html.substringBefore("</head>")).selectFirst("meta[name=csrf][content]")
+            Jsoup.parse(html.substringBefore("</head>"))
+                .selectFirst("meta[name=csrf][content], meta[name=csrf-token][content]")
                 ?.attr("content")?.takeIf { it.isNotBlank() }?.let { FeedActions(it) }
     }
 

@@ -1,6 +1,7 @@
 package dev.stride.reader
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -25,7 +26,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @Composable
-internal fun ChallengesScreen(store: FeedStore, back: () -> Unit, expired: () -> Unit) {
+internal fun ChallengesScreen(
+    store: FeedStore,
+    back: () -> Unit,
+    expired: () -> Unit,
+    openChallenge: (GalleryChallenge) -> Unit
+) {
     var sport by remember { mutableStateOf(ChallengeSport.ALL) }
     var refresh by remember { mutableIntStateOf(0) }
     var cards by remember(sport, refresh) { mutableStateOf<List<GalleryChallenge>?>(null) }
@@ -88,7 +94,7 @@ internal fun ChallengesScreen(store: FeedStore, back: () -> Unit, expired: () ->
                             contentPadding = PaddingValues(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             items(list, key = { it.id }) { card ->
-                                ChallengeTile(card, pending) { toggle(card) }
+                                ChallengeTile(card, pending, { openChallenge(card) }) { toggle(card) }
                             }
                         }
                     }
@@ -99,7 +105,7 @@ internal fun ChallengesScreen(store: FeedStore, back: () -> Unit, expired: () ->
 }
 
 @Composable
-private fun ChallengeTile(card: GalleryChallenge, pending: Long?, toggle: () -> Unit) {
+private fun ChallengeTile(card: GalleryChallenge, pending: Long?, open: () -> Unit, toggle: () -> Unit) {
     val bitmap by produceState<ImageBitmap?>(null, card.image) {
         try {
             value = Workouts.trophyIcon(card.image)
@@ -112,8 +118,10 @@ private fun ChallengeTile(card: GalleryChallenge, pending: Long?, toggle: () -> 
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            bitmap?.let { Image(it, null, Modifier.size(78.dp)) }
-                ?: Icon(Icons.Default.Star, null, Modifier.size(78.dp).padding(18.dp), tint = Orange)
+            Box(Modifier.size(78.dp).clickable(onClick = open), contentAlignment = Alignment.Center) {
+                bitmap?.let { Image(it, null, Modifier.fillMaxSize()) }
+                    ?: Icon(Icons.Default.Star, null, Modifier.fillMaxSize().padding(18.dp), tint = Orange)
+            }
             Text(card.name, Modifier.fillMaxWidth(), textAlign = TextAlign.Center,
                 fontWeight = FontWeight.Bold, fontSize = 15.sp, lineHeight = 18.sp)
             for (text in listOf(card.dates, card.goal, card.reward).filter { it.isNotBlank() }) {

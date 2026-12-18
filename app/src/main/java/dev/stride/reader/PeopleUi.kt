@@ -158,21 +158,115 @@ internal fun Discussion(
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
         if (error != null) Text(error, Modifier.widthIn(max = 680.dp).fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
             color = MaterialTheme.colorScheme.error)
-        if (item.commentsEnabled) Surface(color = Color(0xFF1E1E1C)) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                CompactTextField(draft, { draft = it }, "Добавить комментарий",
-                    Modifier.weight(1f), enabled = !busy, maxLines = 5)
-                val ready = !busy && draft.isNotBlank()
-                IconButton(enabled = ready, onClick = { submit(SocialAction.Write(draft)) }) {
-                    Icon(Icons.Default.Check, "Отправить", tint = if (ready) Orange else colors.outline)
-                }
-            }
+        if (item.commentsEnabled) {
+            MentionCommentBox(
+                draft = draft,
+                onDraftChange = { draft = it },
+                busy = busy,
+                demo = demo,
+                parentType = "activity",
+                parentId = item.id,
+                onSend = { encoded -> submit(SocialAction.Write(encoded)) }
+            )
         } else Text("Комментарии отключены", Modifier.padding(16.dp), color = colors.onSurfaceVariant)
     }
 }
 
 @Composable
-private fun CommentRow(message: Comment, busy: Boolean, likers: () -> Unit, athlete: (Person) -> Unit, delete: () -> Unit, react: () -> Unit) {
+internal fun MentionCommentBox(
+    draft: String,
+    onDraftChange: (String) -> Unit,
+    busy: Boolean,
+    demo: Boolean = false,
+    parentType: String? = null,
+    parentId: String? = null,
+    onSend: (String) -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    var entities by remember(parentType, parentId) { mutableStateOf<List<MentionEntity>?>(null) }
+    val selected = remember(parentType, parentId) { mutableStateMapOf<String, String>() }
+
+    val activeQuery = remember(draft) {
+        val at = draft.lastIndexOf('@')
+        if (at < 0) null
+        else if (at > 0 && !draft[at - 1].isWhitespace()) null
+        else {
+            val tail = draft.substring(at + 1)
+            if (tail.contains('\n')) null else tail
+        }
+    }
+
+    LaunchedEffect(activeQuery != null, demo, parentType, parentId) {
+        if (activeQuery == null || demo || entities != null) return@LaunchedEffect
+        try {
+            entities = Workouts.mentionableEntities(parentType, parentId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            entities = emptyList()
+        }
+    }
+
+    val matches = remember(entities, activeQuery) {
+        val q = activeQuery ?: return@remember emptyList()
+        val list = entities.orEmpty()
+        if (q.isEmpty()) list.take(6)
+        else list.filter { it.display.contains(q, ignoreCase = true) }.take(6)
+    }
+
+    Column(Modifier.widthIn(max = 680.dp).fillMaxWidth()) {
+        if (activeQuery != null && matches.isNotEmpty()) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                tonalElevation = 4.dp
+            ) {
+                Column(Modifier.fillMaxWidth().heightIn(max = 220.dp)) {
+                    matches.forEach { entity ->
+                        Row(
+                            Modifier.fillMaxWidth().clickable {
+                                val at = draft.lastIndexOf('@')
+                                if (at >= 0) {
+                                    selected[entity.display] = entity.id
+                                    onDraftChange(draft.substring(0, at) + "@${entity.display} ")
+                                }
+                            }.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Avatar(entity.display, entity.avatar, Modifier.size(30.dp).clip(CircleShape), fontSize = 12.sp)
+                            Column(Modifier.weight(1f)) {
+                                Text(entity.display, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (entity.location.isNotBlank()) {
+                                    Text(entity.location, fontSize = 11.sp, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                        HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.5f))
+                    }
+                }
+            }
+        }
+        Surface(color = Color(0xFF1E1E1C)) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                CompactTextField(draft, onDraftChange, "Добавить комментарий (@ для упоминания)",
+                    Modifier.weight(1f), enabled = !busy, maxLines = 5)
+                val ready = !busy && draft.isNotBlank()
+                IconButton(enabled = ready, onClick = {
+                    var encoded = draft
+                    selected.entries.sortedByDescending { it.key.length }.forEach { (display, id) ->
+                        encoded = encoded.replace("@$display", "[strava://$id]")
+                    }
+                    onSend(encoded)
+                }) {
+                    Icon(Icons.Default.Check, "Отправить", tint = if (ready) Orange else colors.outline)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun CommentRow(message: Comment, busy: Boolean, likers: () -> Unit, athlete: (Person) -> Unit, delete: () -> Unit, react: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val author = message.athlete
     val profile = if (author == null) Modifier else Modifier.clickable(onClickLabel = "Открыть профиль") { athlete(author) }

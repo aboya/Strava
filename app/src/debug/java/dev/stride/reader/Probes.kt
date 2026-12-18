@@ -36,6 +36,23 @@ internal suspend fun probe(arg: (String) -> String?): Map<String, Any?> {
     }
     if (arg("cmd") == "segments") return segmentListProbe(arg("tab"), offset(), arg("tracks"))
     if (arg("cmd") == "routes") return routeListProbe(arg("sports"), offset(), arg("query"))
+    if (arg("cmd") == "clubs") {
+        val query = arg("query")?.let { hex ->
+            String(hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray())
+        }
+        return if (query != null) {
+            val sport = arg("sports")?.let { code ->
+                ClubSport.entries.firstOrNull { it.code.equals(code, ignoreCase = true) }
+                    ?: throw BadProbe("sports")
+            } ?: ClubSport.ALL
+            val page = Workouts.searchClubs(query, "", sport, page = 1)
+            mapOf("query" to query, "sport" to sport.code, "count" to page.clubs.size,
+                "hasMore" to (page.nextPage != null), "ids" to page.clubs.map { it.id })
+        } else {
+            val clubs = Workouts.myClubs()
+            mapOf("count" to clubs.size, "ids" to clubs.map { it.id })
+        }
+    }
     if (arg("cmd") == "record") return recordProbe(requireNotNull(probeAppContext))
     if (arg("cmd") == "uploadtrack") return uploadTrackProbe(requireNotNull(probeAppContext), offset(), arg("source"))
     if (arg("cmd") == "network") {
@@ -58,6 +75,7 @@ internal suspend fun probe(arg: (String) -> String?): Map<String, Any?> {
         "effortgpx" -> effortGpxProbe(id, id("peer"), offset())
         "activitygpx" -> activityGpxProbe(id)
         "editactions" -> editActionsProbe(id)
+        "challenge" -> challengeProbe(id)
         "attempts" -> attemptsProbe(id, id("peer"), arg("time")?.let { probeClock(it) }, offset())
         "routegpx" -> {
             val file = Workouts.routeGpx(id)
@@ -114,6 +132,23 @@ internal suspend fun probe(arg: (String) -> String?): Map<String, Any?> {
                 val body = ActivityApi.streams(page.workout, page.streams, probeStreams)
                 streamPage(body, start)
             } else activityReport(page)
+        }
+        "club" -> {
+            val detail = Workouts.clubDetail(id)
+            val isAdmin = runCatching { Workouts.clubAdminStatus(detail.id, null) }.getOrDefault(false)
+            val coverLoaded = detail.coverUrl?.let { Workouts.photo(it, 1200) != null } ?: false
+            val thisWeek = Workouts.clubLeaderboard(detail.id, lastWeek = false)
+            val lastWeek = Workouts.clubLeaderboard(detail.id, lastWeek = true)
+            val recent = Workouts.clubRecentActivities(detail.id)
+            val posts = Workouts.clubPosts(detail.id)
+            mapOf("id" to detail.id, "hasCover" to (detail.coverUrl != null),
+                "coverLoaded" to coverLoaded, "isAdmin" to isAdmin,
+                "hasAvatar" to (detail.avatarUrl != null),
+                "hasDescription" to detail.description.isNotBlank(),
+                "joined" to detail.joined, "canJoin" to detail.canJoin,
+                "thisWeekCount" to thisWeek.size, "lastWeekCount" to lastWeek.size,
+                "recentCount" to recent.workouts.size, "recentHasMore" to (recent.next != null),
+                "postsCount" to posts.posts.size, "postsHasMore" to (posts.next != null))
         }
         "athlete" -> {
             val data = Workouts.athlete(Person(id, "", null))
@@ -292,7 +327,7 @@ internal fun activityReport(page: Details): Map<String, Any?> = with(page.workou
         "hasMap" to (mapUrl != null), "hasAvatar" to (avatar != null), "hasStreams" to (page.streams != null),
         "showLaps" to page.showLaps, "segments" to page.segments.size, "companions" to page.companions.size,
         "photos" to photos.size, "videos" to photos.count { it.video }, "comments" to comments, "kudos" to kudos,
-        "matchedCount" to page.matched?.count, "timeoutSeconds" to Workouts.timeoutSeconds)
+        "matchedCount" to page.matched?.count, "elevationSource" to page.elevationSource, "timeoutSeconds" to Workouts.timeoutSeconds)
 }
 
 internal fun streamPage(body: String, offset: Int): Map<String, Any?> {
@@ -433,5 +468,61 @@ private suspend fun editActionsProbe(id: String): Map<String, Any?> {
             },
             onFailure = { mapOf("ok" to false, "error" to it.javaClass.simpleName) }
         )
+    )
+}
+
+private suspend fun challengeProbe(id: String): Map<String, Any?> {
+    val challengeId = id.toLongOrNull() ?: throw BadProbe("id")
+    val gallery = runCatching { Workouts.challenges(ChallengeSport.ALL, null) }
+    val challenge = gallery.getOrNull()?.firstOrNull { it.id == challengeId }
+        ?: GalleryChallenge(challengeId, "", "", "", "", "", false)
+    val (ctx, acts) = Workouts.challengeContext(challenge)
+    val overall = Workouts.challengeLeaderboard(challenge, LeaderboardFilter.OVERALL, GenderFilter.ALL, null, null, null, acts)
+    val page2 = overall.entries.lastOrNull()?.let {
+        Workouts.challengeLeaderboard(challenge, LeaderboardFilter.OVERALL, GenderFilter.ALL, null, null, it, acts)
+    }
+    val men = runCatching {
+        Workouts.challengeLeaderboard(challenge, LeaderboardFilter.OVERALL, GenderFilter.MEN, null, null, null, acts)
+    }
+    val women = runCatching {
+        Workouts.challengeLeaderboard(challenge, LeaderboardFilter.OVERALL, GenderFilter.WOMEN, null, null, null, acts)
+    }
+    val following = runCatching {
+        Workouts.challengeLeaderboard(challenge, LeaderboardFilter.FOLLOWING, GenderFilter.ALL, null, null, null, acts)
+    }
+    val club = ctx.clubs.firstOrNull()?.let { c ->
+        runCatching {
+            Workouts.challengeLeaderboard(challenge, LeaderboardFilter.CLUB, GenderFilter.ALL, c.id, null, null, acts)
+        }
+    }
+    val country = ctx.countryIso3?.let { iso ->
+        runCatching {
+            Workouts.challengeLeaderboard(challenge, LeaderboardFilter.COUNTRY, GenderFilter.ALL, null, iso, null, acts)
+        }
+    }
+    fun summary(res: Result<ChallengeLeaderboardPage>?) = res?.fold(
+        onSuccess = { mapOf("ok" to true, "size" to it.size, "viewerPlace" to it.viewerPlace, "count" to it.entries.size, "hasMore" to it.hasMore) },
+        onFailure = { mapOf("ok" to false, "error" to it.javaClass.simpleName, "status" to (it as? HttpFailure)?.status) }
+    )
+    return mapOf(
+        "id" to challengeId,
+        "galleryCount" to gallery.getOrNull()?.size,
+        "galleryError" to gallery.exceptionOrNull()?.javaClass?.simpleName,
+        "clubsCount" to ctx.clubs.size,
+        "hasCountryIso3" to (ctx.countryIso3 != null),
+        "countryIso3" to ctx.countryIso3,
+        "overall" to mapOf(
+            "size" to overall.size,
+            "viewerPlace" to overall.viewerPlace,
+            "count" to overall.entries.size,
+            "hasMore" to overall.hasMore,
+            "page2Count" to (page2?.entries?.size ?: 0),
+            "page2FirstPlace" to page2?.entries?.firstOrNull()?.place
+        ),
+        "men" to summary(men),
+        "women" to summary(women),
+        "following" to summary(following),
+        "club" to summary(club),
+        "country" to summary(country)
     )
 }

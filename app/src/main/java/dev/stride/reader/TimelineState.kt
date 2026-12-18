@@ -19,6 +19,9 @@ internal sealed interface Layer {
         val rows get() = single?.let { listOf(it) } ?: collection.rows
     }
     data object Challenges : Layer
+    class Challenge(val challenge: GalleryChallenge) : Layer
+    data object Clubs : Layer
+    class Club(val club: ClubSummary) : Layer
     sealed interface LinkedSegment : Layer {
         val segmentId: String
         val sport: String
