@@ -204,6 +204,16 @@ internal object FitStorage {
         }
     }
 
+    fun readBytes(context: Context, ref: FitFileRef): ByteArray {
+        return if (ref.file != null) {
+            ref.file.readBytes()
+        } else {
+            val uri = requireNotNull(ref.uri) { "FIT-файл недоступен" }
+            context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                ?: error("Не удалось прочитать FIT-файл")
+        }
+    }
+
     fun share(context: Context, ref: FitFileRef) {
         val uri = ref.uri ?: return
         val intent = Intent(Intent.ACTION_SEND).apply {

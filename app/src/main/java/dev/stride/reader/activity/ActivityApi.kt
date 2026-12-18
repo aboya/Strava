@@ -1,9 +1,14 @@
 package dev.stride.reader.activity
 
 import dev.stride.reader.*
+import dev.stride.reader.record.TrackUploadException
+import dev.stride.reader.record.TrackUploadParser
+import dev.stride.reader.record.TrackUploadResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -226,5 +231,269 @@ internal object ActivityApi : DetailRequests {
         val effort = requireNotNull(page.exportEffort(segmentId, reference))
         val body = streams(page.workout, page.streams, listOf("latlng", "privacy", "time"))
         return withContext(Dispatchers.Default) { effortTrack(body, effort) }
+    }
+
+    suspend fun fetchUploadCsrf(): String {
+        val html = Workouts.request("$ORIGIN/upload/select") {
+            header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            header("Referer", "$ORIGIN/upload/device")
+        }
+        return withContext(Dispatchers.Default) {
+            TrackUploadParser.parseCsrfToken(html)
+        } ?: throw TrackUploadException("Не удалось получить CSRF-токен для загрузки")
+    }
+
+    suspend fun uploadFitTrack(
+        fileName: String,
+        bytes: ByteArray,
+        onProgress: (Int, String) -> Unit = { _, _ -> }
+    ): TrackUploadResult {
+        if (bytes.isEmpty()) throw TrackUploadException("Файл трека пустой")
+        val csrf = fetchUploadCsrf()
+        val body = TrackUploadParser.buildUploadBody(csrf, fileName, bytes)
+        val uploadResponse = Workouts.request("$ORIGIN/upload/files", client = HttpTransport.uploadHttp) {
+            header("Accept", "text/plain, */*; q=0.01")
+            header("Origin", ORIGIN)
+            header("Referer", "$ORIGIN/upload/select")
+            header("X-CSRF-Token", csrf)
+            header("X-Requested-With", "XMLHttpRequest")
+            post(body)
+        }
+        val initial = withContext(Dispatchers.Default) {
+            TrackUploadParser.parseUploadResponse(uploadResponse)
+        }
+        onProgress(initial.progress, initial.workflow)
+        if (initial.workflow == "error" || initial.workflow == "empty" || initial.error != null) {
+            throw TrackUploadException(TrackUploadParser.formatFailure(initial))
+        }
+        if (initial.workflow == "success" && initial.activity != null) {
+            return initial.activity
+        }
+
+        val progressUrl = "$ORIGIN/upload/progress.json".toHttpUrl().newBuilder()
+            .addQueryParameter("ids[]", initial.uploadId)
+            .build()
+            .toString()
+
+        repeat(45) {
+            delay(1000L)
+            val progressBody = Workouts.request(progressUrl) {
+                header("Accept", "application/json, text/javascript, */*; q=0.01")
+                header("Referer", "$ORIGIN/upload/select")
+                header("X-Requested-With", "XMLHttpRequest")
+            }
+            val entry = withContext(Dispatchers.Default) {
+                TrackUploadParser.parseProgressResponse(progressBody)
+            }
+            onProgress(entry.progress, entry.workflow)
+            if (entry.workflow == "success" && entry.activity != null) {
+                return entry.activity
+            }
+            if (entry.workflow == "error" || entry.workflow == "empty") {
+                throw TrackUploadException(TrackUploadParser.formatFailure(entry))
+            }
+        }
+        throw TrackUploadException("Превышено время ожидания обработки трека")
+    }
+
+    private suspend fun activityCsrf(activityId: String): String {
+        val html = Workouts.request(Workouts.activity(activityId))
+        return withContext(Dispatchers.Default) {
+            ActivityActionParser.parseCsrfToken(html)
+        } ?: error("Missing CSRF token")
+    }
+
+    suspend fun refreshAchievements(activityId: String, existingCsrf: String? = null) {
+        val token = existingCsrf ?: activityCsrf(activityId)
+        val url = "${Workouts.activity(activityId)}/refresh_achievements"
+        val body = FormBody.Builder()
+            .add("_method", "post")
+            .add("authenticity_token", token)
+            .build()
+        Workouts.request(url, activityRedirect = true) {
+            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
+            header("Origin", ORIGIN)
+            header("Referer", Workouts.activity(activityId))
+            post(body)
+        }
+    }
+
+    suspend fun deleteActivity(activityId: String, existingCsrf: String? = null) {
+        val token = existingCsrf ?: activityCsrf(activityId)
+        val url = Workouts.activity(activityId)
+        val body = FormBody.Builder()
+            .add("_method", "delete")
+            .add("authenticity_token", token)
+            .build()
+        Workouts.request(url, activityRedirect = true) {
+            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
+            header("Origin", ORIGIN)
+            header("Referer", url)
+            post(body)
+        }
+    }
+
+    suspend fun loadMapVisibility(activityId: String): MapVisibilityData {
+        val pageUrl = "${Workouts.activity(activityId)}/edit_map_visibility"
+        val html = Workouts.request(pageUrl)
+        val csrf = withContext(Dispatchers.Default) {
+            ActivityActionParser.parseCsrfToken(html)
+        } ?: error("Missing CSRF token")
+        val streamsUrl = "${Workouts.activity(activityId)}/streams".toHttpUrl().newBuilder()
+            .addQueryParameter("stream_types[]", "distance")
+            .addQueryParameter("stream_types[]", "privacy")
+            .addQueryParameter("stream_types[]", "latlng")
+            .build()
+            .toString()
+        val json = Workouts.activityData(streamsUrl, activityId, StreamHeaders(csrf))
+        return withContext(Dispatchers.Default) {
+            ActivityActionParser.parseMapVisibility(csrf, json)
+        }
+    }
+
+    suspend fun saveMapVisibility(activityId: String, csrf: String, subStreams: List<IntRange>, length: Int) {
+        val payload = ActivityActionParser.buildStreamPrivacyBody(subStreams, length)
+        Workouts.request("${Workouts.activity(activityId)}/stream_privacy") {
+            header("Accept", "application/json, text/plain, */*")
+            header("Origin", ORIGIN)
+            header("Referer", "${Workouts.activity(activityId)}/edit_map_visibility")
+            header("X-CSRF-Token", csrf)
+            header("X-Requested-With", "XMLHttpRequest")
+            put(payload.toRequestBody("application/json".toMediaType()))
+        }
+    }
+
+    suspend fun loadTruncate(item: Workout): TruncateLoadData {
+        val id = requireNotNull(item.id)
+        val html = Workouts.request("${Workouts.activity(id)}/truncate") {
+            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
+            header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            header("Referer", Workouts.activity(id))
+        }
+        val (token, csrf) = withContext(Dispatchers.Default) {
+            val formToken = ActivityActionParser.parseTruncateToken(html) ?: error("Missing truncate token")
+            val metaCsrf = ActivityActionParser.parseCsrfToken(html) ?: formToken
+            formToken to metaCsrf
+        }
+        val json = streams(
+            item,
+            StreamHeaders(csrf),
+            listOf("latlng", "time", "distance", "velocity_smooth", "altitude")
+        )
+        val parsed = withContext(Dispatchers.Default) {
+            ActivityActionParser.parseEditorStreams(json)
+        }
+        return TruncateLoadData(token = token, csrf = csrf, streams = parsed)
+    }
+
+    suspend fun truncateActivity(activityId: String, token: String, csrf: String, startIndex: Int, endIndex: Int) {
+        val url = "${Workouts.activity(activityId)}/truncate"
+        val body = FormBody.Builder()
+            .add("authenticity_token", token)
+            .add("start_index", startIndex.toString())
+            .add("end_index", endIndex.toString())
+            .build()
+        Workouts.request(url, activityRedirect = true) {
+            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
+            header("Origin", ORIGIN)
+            header("Referer", url)
+            post(body)
+        }
+        val statusUrl = "$ORIGIN/activities/truncate_status".toHttpUrl().newBuilder()
+            .addQueryParameter("activity_id", activityId)
+            .build()
+            .toString()
+        repeat(30) {
+            delay(500L)
+            val statusJson = Workouts.request(statusUrl) {
+                header("Accept", "application/json, text/javascript, */*; q=0.01")
+                header("Referer", url)
+                header("X-CSRF-Token", csrf)
+                header("X-Requested-With", "XMLHttpRequest")
+            }
+            val truncating = withContext(Dispatchers.Default) {
+                ActivityActionParser.parseTruncateStatus(statusJson)
+            }
+            if (!truncating) return
+        }
+    }
+
+    suspend fun loadCreateSegment(item: Workout, existingCsrf: String? = null): CreateSegmentData {
+        val id = requireNotNull(item.id)
+        val csrf = existingCsrf ?: activityCsrf(id)
+        val html = Workouts.request("$ORIGIN/segments/new?id=$id")
+        val initialRange = withContext(Dispatchers.Default) {
+            ActivityActionParser.parseNewSegmentRange(html)
+        }
+        val athleteId = try {
+            val athleteJson = Workouts.request("$ORIGIN/frontend/athletes/current") {
+                header("Accept", "application/json")
+                header("X-Requested-With", "XMLHttpRequest")
+            }
+            withContext(Dispatchers.Default) { ActivityActionParser.parseCurrentAthleteId(athleteJson) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        val json = streams(
+            item,
+            StreamHeaders(csrf),
+            listOf("latlng", "time", "distance", "velocity_smooth", "altitude", "heartrate")
+        )
+        val parsed = withContext(Dispatchers.Default) {
+            ActivityActionParser.parseEditorStreams(json)
+        }
+        val last = (parsed.points.size - 1).coerceAtLeast(1)
+        val start = (initialRange?.first ?: 0).coerceIn(0, last - 1)
+        val end = (initialRange?.second ?: (last / 2).coerceAtLeast(start + 1)).coerceIn(start + 1, last)
+        return CreateSegmentData(
+            csrf = csrf,
+            athleteId = athleteId,
+            initialStartIndex = start,
+            initialEndIndex = end,
+            streams = parsed
+        )
+    }
+
+    suspend fun checkSegments(activityId: String, csrf: String, startIndex: Int, endIndex: Int): SegmentCheckResult {
+        val payload = ActivityActionParser.buildCheckSegmentsBody(activityId, startIndex, endIndex)
+        val response = Workouts.request("$ORIGIN/api/next/data/segments/check-segments", client = Workouts.profileHttp) {
+            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
+            header("Accept", "application/json, text/plain, */*")
+            header("Origin", ORIGIN)
+            header("Referer", "$ORIGIN/segments/new?id=$activityId")
+            header("X-CSRF-Token", csrf)
+            header("X-Requested-With", "XMLHttpRequest")
+            post(payload.toRequestBody("application/json".toMediaType()))
+        }
+        return withContext(Dispatchers.Default) {
+            ActivityActionParser.parseCheckSegmentsResponse(response)
+        }
+    }
+
+    suspend fun createSegment(
+        activityId: String,
+        csrf: String,
+        name: String,
+        startIndex: Int,
+        endIndex: Int,
+        restrictedToAthleteId: String?
+    ): String? {
+        val payload = ActivityActionParser.buildCreateSegmentBody(
+            activityId, name, startIndex, endIndex, restrictedToAthleteId
+        )
+        val response = Workouts.request("$ORIGIN/api/next/data/segments/create-segment", client = Workouts.profileHttp) {
+            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
+            header("Accept", "application/json, text/plain, */*")
+            header("Origin", ORIGIN)
+            header("Referer", "$ORIGIN/segments/new?id=$activityId")
+            header("X-CSRF-Token", csrf)
+            header("X-Requested-With", "XMLHttpRequest")
+            post(payload.toRequestBody("application/json".toMediaType()))
+        }
+        return withContext(Dispatchers.Default) {
+            ActivityActionParser.parseCreateSegmentResponse(response)
+        }
     }
 }

@@ -63,6 +63,8 @@ private fun tileImage(tile: MapTile, source: TileSource, retry: Int): TileImage 
 internal fun RouteMap(route: Route?, source: TileSource?, expand: (() -> Unit)?, modifier: Modifier,
                       pins: List<MapPin> = emptyList(), cursor: MapPoint? = null, rotatable: Boolean = false,
                       browser: MapBrowser? = null,
+                      focusRoute: Route? = null,
+                      onCenter: (() -> Unit)? = null,
                       routeLayer: (@Composable BoxScope.((MapPoint) -> Offset) -> Unit)? = null,
                       controls: @Composable ColumnScope.() -> Unit = {}) {
     val density = LocalDensity.current.density
@@ -76,6 +78,11 @@ internal fun RouteMap(route: Route?, source: TileSource?, expand: (() -> Unit)?,
         }
         // The fit follows the viewport size until the user moves the map, so a resize keeps their view.
         var moved by (browser?.position ?: remember(route) { mutableStateOf<Camera?>(null) })
+        LaunchedEffect(focusRoute, width, height, density) {
+            if (focusRoute != null && width > 0 && height > 0) {
+                moved = focusRoute.fit(width.toDouble() / density, height.toDouble() / density)
+            }
+        }
         val camera = moved ?: initial
         val rotation: MutableState<Boolean> = browser?.freeRotation ?: remember { mutableStateOf(false) }
         var free by rotation
@@ -196,7 +203,10 @@ internal fun RouteMap(route: Route?, source: TileSource?, expand: (() -> Unit)?,
             }
             // Zoom is a pinch. Only the return to the whole route needs a button.
             MapButton(if (browser == null) "Показать весь маршрут" else "Центрировать карту",
-                onClick = { moved = null }) { Text("◎", fontSize = 22.sp) }
+                onClick = {
+                    moved = null
+                    onCenter?.invoke()
+                }) { Text("◎", fontSize = 22.sp) }
         }
     }
 }

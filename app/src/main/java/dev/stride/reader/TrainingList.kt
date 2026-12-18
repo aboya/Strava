@@ -61,6 +61,10 @@ internal class TrainingResults(val filter: TrainingFilter, val debounce: Boolean
         val index = rows.indexOfFirst { it.same(item) }
         if (index >= 0) rows[index] = change(rows[index])
     }
+
+    fun remove(item: Workout) {
+        rows.removeAll { it.same(item) }
+    }
 }
 
 internal class TrainingState {

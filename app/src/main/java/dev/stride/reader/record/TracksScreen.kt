@@ -18,14 +18,19 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.stride.reader.HttpFailure
+import dev.stride.reader.LoginRequired
 import dev.stride.reader.Orange
 import dev.stride.reader.R
 import dev.stride.reader.Route
 import dev.stride.reader.RouteMap
 import dev.stride.reader.TopBar
+import dev.stride.reader.activity.ActivityApi
 import dev.stride.reader.geoPoint
 import dev.stride.reader.rememberTileSource
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -63,14 +68,51 @@ internal fun computeRunSplits(records: List<FitRecord>, splitMeters: Double = 10
     return splits
 }
 
+private sealed interface UploadUiState {
+    data object Idle : UploadUiState
+    data class Uploading(val progress: Int) : UploadUiState
+    data class Uploaded(val activityId: String, val activityName: String?) : UploadUiState
+    data class Failed(val message: String) : UploadUiState
+}
+
 @Composable
 internal fun TracksScreen(onBack: () -> Unit) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
     var files by remember { mutableStateOf<List<FitFileRef>>(emptyList()) }
     var loadingList by remember { mutableStateOf(true) }
     var selectedRef by remember { mutableStateOf<FitFileRef?>(null) }
     var selectedSummary by remember { mutableStateOf<FitSummary?>(null) }
     var loadError by remember { mutableStateOf<String?>(null) }
+    var uploadStates by remember { mutableStateOf<Map<String, UploadUiState>>(emptyMap()) }
+
+    fun startUpload(ref: FitFileRef) {
+        if (uploadStates[ref.displayName] is UploadUiState.Uploading) return
+        uploadStates = uploadStates + (ref.displayName to UploadUiState.Uploading(0))
+        scope.launch {
+            runCatching {
+                val bytes = withContext(Dispatchers.IO) { FitStorage.readBytes(context, ref) }
+                ActivityApi.uploadFitTrack(ref.displayName, bytes) { progress, _ ->
+                    uploadStates = uploadStates + (ref.displayName to UploadUiState.Uploading(progress))
+                }
+            }.onSuccess { result ->
+                uploadStates = uploadStates + (ref.displayName to UploadUiState.Uploaded(result.activityId, result.activityName))
+                val label = result.activityName?.takeIf { it.isNotBlank() } ?: "#${result.activityId}"
+                snackbarHostState.showSnackbar("Трек загружен: $label")
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                val msg = when (err) {
+                    is LoginRequired -> "Требуется вход в Strava"
+                    is HttpFailure -> "Ошибка сервера (${err.status})"
+                    is TrackUploadException -> err.message ?: "Ошибка загрузки трека"
+                    else -> err.message ?: "Не удалось загрузить трек"
+                }
+                uploadStates = uploadStates + (ref.displayName to UploadUiState.Failed(msg))
+                snackbarHostState.showSnackbar(msg)
+            }
+        }
+    }
 
     LaunchedEffect(Unit) {
         loadingList = true
@@ -103,65 +145,91 @@ internal fun TracksScreen(onBack: () -> Unit) {
         if (selectedRef != null) selectedRef = null else onBack()
     }
 
-    Surface(Modifier.fillMaxSize()) {
-        val activeRef = selectedRef
-        if (activeRef != null) {
-            TrackDetailContent(
-                ref = activeRef,
-                summary = selectedSummary,
-                error = loadError,
-                onBack = { selectedRef = null },
-                onShare = { FitStorage.share(context, activeRef) }
-            )
-        } else {
-            Column(Modifier.fillMaxSize()) {
-                TopBar("Tracks", onBack) {}
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                when {
-                    loadingList -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = Orange)
-                    }
-                    files.isEmpty() -> Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-                        Text(
-                            "Записанных треков пока нет",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    else -> {
-                        val dateFmt = remember { SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault()) }
-                        LazyColumn(Modifier.fillMaxSize()) {
-                            items(files, key = { it.displayName }) { ref ->
-                                Row(
-                                    Modifier.fillMaxWidth()
-                                        .clickable { selectedRef = ref }
-                                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        painterResource(R.drawable.ic_folded_map),
-                                        contentDescription = null,
-                                        modifier = Modifier.size(24.dp),
-                                        tint = Orange
-                                    )
-                                    Spacer(Modifier.width(12.dp))
-                                    Column(Modifier.weight(1f)) {
-                                        Text(
-                                            ref.displayName,
-                                            fontWeight = FontWeight.Medium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
+    Scaffold(
+        modifier = Modifier.fillMaxSize(),
+        snackbarHost = { SnackbarHost(snackbarHostState) }
+    ) { innerPadding ->
+        Surface(Modifier.fillMaxSize().padding(innerPadding)) {
+            val activeRef = selectedRef
+            if (activeRef != null) {
+                TrackDetailContent(
+                    ref = activeRef,
+                    summary = selectedSummary,
+                    error = loadError,
+                    uploadState = uploadStates[activeRef.displayName] ?: UploadUiState.Idle,
+                    onBack = { selectedRef = null },
+                    onUpload = { startUpload(activeRef) },
+                    onShare = { FitStorage.share(context, activeRef) }
+                )
+            } else {
+                Column(Modifier.fillMaxSize()) {
+                    TopBar("Tracks", onBack) {}
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    when {
+                        loadingList -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(color = Orange)
+                        }
+                        files.isEmpty() -> Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                            Text(
+                                "Записанных треков пока нет",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        else -> {
+                            val dateFmt = remember { SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault()) }
+                            LazyColumn(Modifier.fillMaxSize()) {
+                                items(files, key = { it.displayName }) { ref ->
+                                    val upState = uploadStates[ref.displayName] ?: UploadUiState.Idle
+                                    Row(
+                                        Modifier.fillMaxWidth()
+                                            .clickable { selectedRef = ref }
+                                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            painterResource(R.drawable.ic_folded_map),
+                                            contentDescription = null,
+                                            modifier = Modifier.size(24.dp),
+                                            tint = Orange
                                         )
-                                        Text(
-                                            "${dateFmt.format(Date(ref.modifiedMs))} · ${(ref.sizeBytes / 1024).coerceAtLeast(1)} КБ",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
+                                        Spacer(Modifier.width(12.dp))
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                ref.displayName,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                "${dateFmt.format(Date(ref.modifiedMs))} · ${(ref.sizeBytes / 1024).coerceAtLeast(1)} КБ",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            when (upState) {
+                                                is UploadUiState.Uploaded -> Text(
+                                                    "Загружено · #${upState.activityId}",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = Orange,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                is UploadUiState.Failed -> Text(
+                                                    upState.message,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.error,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                else -> Unit
+                                            }
+                                        }
+                                        UploadIconButton(upState, onClick = { startUpload(ref) })
+                                        IconButton(onClick = { FitStorage.share(context, ref) }) {
+                                            Icon(Icons.Default.Share, contentDescription = "Поделиться .fit")
+                                        }
                                     }
-                                    IconButton(onClick = { FitStorage.share(context, ref) }) {
-                                        Icon(Icons.Default.Share, contentDescription = "Поделиться .fit")
-                                    }
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
                                 }
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
                             }
                         }
                     }
@@ -172,16 +240,41 @@ internal fun TracksScreen(onBack: () -> Unit) {
 }
 
 @Composable
+private fun UploadIconButton(state: UploadUiState, onClick: () -> Unit) {
+    IconButton(
+        onClick = onClick,
+        enabled = state !is UploadUiState.Uploading
+    ) {
+        if (state is UploadUiState.Uploading) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(20.dp),
+                strokeWidth = 2.dp,
+                color = Orange
+            )
+        } else {
+            Icon(
+                painterResource(R.drawable.ic_upload),
+                contentDescription = "Загрузить в Strava",
+                tint = if (state is UploadUiState.Uploaded) Orange else LocalContentColor.current
+            )
+        }
+    }
+}
+
+@Composable
 private fun TrackDetailContent(
     ref: FitFileRef,
     summary: FitSummary?,
     error: String?,
+    uploadState: UploadUiState,
     onBack: () -> Unit,
+    onUpload: () -> Unit,
     onShare: () -> Unit
 ) {
     val tileSource = rememberTileSource()
     Column(Modifier.fillMaxSize()) {
         TopBar(summary?.sport?.label ?: ref.displayName, onBack) {
+            UploadIconButton(uploadState, onClick = onUpload)
             IconButton(onClick = onShare) {
                 Icon(Icons.Default.Share, contentDescription = "Поделиться .fit")
             }

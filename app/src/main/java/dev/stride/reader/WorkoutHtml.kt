@@ -30,6 +30,7 @@ internal data class Details(val workout: Workout, val editable: Boolean, val str
                             val matched: MatchedRuns? = null)
 
 internal class StreamHeaders(private val csrf: String) {
+    val token: String get() = csrf
     fun applyTo(builder: okhttp3.Request.Builder) {
         builder.header("X-CSRF-Token", csrf)
     }
