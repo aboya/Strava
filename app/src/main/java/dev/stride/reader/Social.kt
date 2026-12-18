@@ -105,6 +105,11 @@ class FeedActions private constructor(private val csrf: String) {
             .header("X-Requested-With", "XMLHttpRequest").header("X-CSRF-Token", csrf)
     }
 
+    internal fun post(builder: Request.Builder) {
+        read(builder)
+        builder.header("Origin", ORIGIN).post(ByteArray(0).toRequestBody())
+    }
+
     internal fun prepare(builder: Request.Builder, action: SocialAction) {
         builder.header("Accept", "application/json, text/plain, */*").header("Origin", ORIGIN).header("Referer", DASHBOARD)
             .header("X-Requested-With", "XMLHttpRequest").header("X-CSRF-Token", csrf)

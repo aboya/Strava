@@ -366,7 +366,9 @@ private fun WorkoutEditor(
         confirmButton = { TextButton(onClick = close) { Text("Не сохранять") } },
         dismissButton = { TextButton(onClick = { discard = false }) { Text("Продолжить") } }
     )
-    Column(Modifier.widthIn(max = 680.dp).fillMaxSize()) {
+    Surface(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+            Column(Modifier.widthIn(max = 680.dp).fillMaxSize()) {
         Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
             BackButton(::leave)
             Text("Изменить", fontSize = 19.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
@@ -471,6 +473,8 @@ private fun WorkoutEditor(
                     enabled = !saving, minLines = 2, maxLines = Int.MAX_VALUE)
                 Text("Видна только вам", style = MaterialTheme.typography.bodySmall)
             }
+        }
+    }
         }
     }
 }

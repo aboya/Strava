@@ -169,7 +169,7 @@ internal data class TrainingPage(val rows: List<Workout>, val total: Int, val ne
             }
             return Workout(id, "Вы", value("name").ifBlank { "Тренировка" },
                 FeedParser.sports[sport] ?: value("activity_type_display_name").ifBlank { sport },
-                date, metrics, 0, 0, mine = true, description = value("description"),
+                date, metrics, 0, 0, mine = true, description = plainDescription(value("description")),
                 elapsedSeconds = value("elapsed_time_raw").toIntOrNull())
         }
     }

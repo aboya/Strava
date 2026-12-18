@@ -1,0 +1,692 @@
+package dev.stride.reader.record
+
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.channels.FileChannel
+import kotlin.math.roundToInt
+import kotlin.math.roundToLong
+
+internal enum class WorkoutSport(val label: String, val fitSport: Int) {
+    BIKE("Велосипед", 2),
+    RUN("Бег", 1),
+    WALK("Ходьба", 11);
+
+    fun next(): WorkoutSport = entries[(ordinal + 1) % entries.size]
+
+    companion object {
+        fun fromFitSport(sport: Int): WorkoutSport = entries.firstOrNull { it.fitSport == sport } ?: RUN
+    }
+}
+
+internal data class FitRecord(
+    val timestampMs: Long,
+    val lat: Double,
+    val lon: Double,
+    val altitudeMeters: Double?,
+    val distanceMeters: Double,
+    val speedMps: Double,
+    val heartRate: Int? = null,
+    val cadence: Int? = null,
+    val power: Int? = null,
+    val temperatureC: Int? = null,
+    val fileOffset: Long = -1L
+)
+
+internal data class FitSummary(
+    val sport: WorkoutSport,
+    val startTimeMs: Long,
+    val records: List<FitRecord>,
+    val totalDistanceMeters: Double,
+    val totalAscentMeters: Double,
+    val totalDescentMeters: Double,
+    val appendOffset: Long,
+    val wasFinalized: Boolean,
+    val crcValid: Boolean
+)
+
+internal object FitProtocol {
+    const val HEADER_SIZE = 14
+    const val PROTOCOL_VERSION = 0x20
+    const val PROFILE_VERSION = 2132
+    const val FIT_EPOCH_UNIX_SECONDS = 631065600L
+    const val RECORD_DATA_SIZE = 30
+
+    private val CRC_TABLE = intArrayOf(
+        0x0000, 0xCC01, 0xD801, 0x1400, 0xF001, 0x3C00, 0x2800, 0xE401,
+        0xA001, 0x6C00, 0x7800, 0xB401, 0x5000, 0x9C01, 0x8801, 0x4400
+    )
+
+    fun crc16(bytes: ByteArray, offset: Int = 0, length: Int = bytes.size - offset, initial: Int = 0): Int {
+        var crc = initial
+        for (i in offset until offset + length) {
+            val v = bytes[i].toInt() and 0xFF
+            var tmp = CRC_TABLE[crc and 0xF]
+            crc = (crc ushr 4) and 0x0FFF
+            crc = crc xor tmp xor CRC_TABLE[v and 0xF]
+            tmp = CRC_TABLE[crc and 0xF]
+            crc = (crc ushr 4) and 0x0FFF
+            crc = crc xor tmp xor CRC_TABLE[(v ushr 4) and 0xF]
+        }
+        return crc
+    }
+
+    fun toFitTimestamp(unixMs: Long): Long =
+        ((unixMs / 1000L) - FIT_EPOCH_UNIX_SECONDS).coerceAtLeast(0L)
+
+    fun fromFitTimestamp(fitSec: Long): Long =
+        (fitSec + FIT_EPOCH_UNIX_SECONDS) * 1000L
+
+    fun toSemicircles(degrees: Double): Int =
+        (degrees * (2147483648.0 / 180.0)).roundToInt()
+
+    fun fromSemicircles(semicircles: Int): Double =
+        semicircles * (180.0 / 2147483648.0)
+}
+
+private data class FitFieldDef(val num: Int, val size: Int, val baseType: Int)
+
+private val FILE_ID_FIELDS = listOf(
+    FitFieldDef(0, 1, 0x00),
+    FitFieldDef(1, 2, 0x84),
+    FitFieldDef(2, 2, 0x84),
+    FitFieldDef(3, 4, 0x8C),
+    FitFieldDef(4, 4, 0x86)
+)
+
+private val EVENT_FIELDS = listOf(
+    FitFieldDef(253, 4, 0x86),
+    FitFieldDef(0, 1, 0x00),
+    FitFieldDef(1, 1, 0x00)
+)
+
+private val RECORD_FIELDS = listOf(
+    FitFieldDef(253, 4, 0x86),
+    FitFieldDef(0, 4, 0x85),
+    FitFieldDef(1, 4, 0x85),
+    FitFieldDef(5, 4, 0x86),
+    FitFieldDef(78, 4, 0x86),
+    FitFieldDef(73, 4, 0x86),
+    FitFieldDef(7, 2, 0x84),
+    FitFieldDef(3, 1, 0x02),
+    FitFieldDef(4, 1, 0x02),
+    FitFieldDef(13, 1, 0x01)
+)
+
+private val LAP_FIELDS = listOf(
+    FitFieldDef(253, 4, 0x86),
+    FitFieldDef(2, 4, 0x86),
+    FitFieldDef(7, 4, 0x86),
+    FitFieldDef(8, 4, 0x86),
+    FitFieldDef(9, 4, 0x86),
+    FitFieldDef(110, 4, 0x86),
+    FitFieldDef(111, 4, 0x86),
+    FitFieldDef(19, 2, 0x84),
+    FitFieldDef(20, 2, 0x84),
+    FitFieldDef(21, 2, 0x84),
+    FitFieldDef(22, 2, 0x84),
+    FitFieldDef(0, 1, 0x00),
+    FitFieldDef(1, 1, 0x00),
+    FitFieldDef(15, 1, 0x02),
+    FitFieldDef(16, 1, 0x02),
+    FitFieldDef(17, 1, 0x02),
+    FitFieldDef(25, 1, 0x00)
+)
+
+private val SESSION_FIELDS = listOf(
+    FitFieldDef(253, 4, 0x86),
+    FitFieldDef(2, 4, 0x86),
+    FitFieldDef(7, 4, 0x86),
+    FitFieldDef(8, 4, 0x86),
+    FitFieldDef(9, 4, 0x86),
+    FitFieldDef(124, 4, 0x86),
+    FitFieldDef(125, 4, 0x86),
+    FitFieldDef(20, 2, 0x84),
+    FitFieldDef(21, 2, 0x84),
+    FitFieldDef(22, 2, 0x84),
+    FitFieldDef(23, 2, 0x84),
+    FitFieldDef(25, 2, 0x84),
+    FitFieldDef(26, 2, 0x84),
+    FitFieldDef(0, 1, 0x00),
+    FitFieldDef(1, 1, 0x00),
+    FitFieldDef(5, 1, 0x00),
+    FitFieldDef(6, 1, 0x00),
+    FitFieldDef(16, 1, 0x02),
+    FitFieldDef(17, 1, 0x02),
+    FitFieldDef(18, 1, 0x02),
+    FitFieldDef(57, 1, 0x01)
+)
+
+private val ACTIVITY_FIELDS = listOf(
+    FitFieldDef(253, 4, 0x86),
+    FitFieldDef(0, 4, 0x86),
+    FitFieldDef(1, 2, 0x84),
+    FitFieldDef(2, 1, 0x00),
+    FitFieldDef(3, 1, 0x00),
+    FitFieldDef(4, 1, 0x00)
+)
+
+/**
+ * Incremental, crash-safe FIT file writer backed by a FileChannel.
+ * Writes records immediately as they arrive and supports in-place coordinate updates
+ * (for spline smoothing) as well as resuming an interrupted or finalized FIT file.
+ */
+internal class FitWriter(
+    private val channel: FileChannel,
+    private var sport: WorkoutSport,
+    private var startTimeMs: Long,
+    resumeFrom: FitSummary? = null
+) {
+    private var dataEndOffset: Long = FitProtocol.HEADER_SIZE.toLong()
+    private val records = mutableListOf<FitRecord>()
+    private var totalAscent = 0.0
+    private var totalDescent = 0.0
+    private var lastAltitude: Double? = null
+    private var timerTimeMs = 0L
+
+    init {
+        if (resumeFrom != null) {
+            sport = resumeFrom.sport
+            startTimeMs = resumeFrom.startTimeMs
+            records.addAll(resumeFrom.records)
+            totalAscent = resumeFrom.totalAscentMeters
+            totalDescent = resumeFrom.totalDescentMeters
+            lastAltitude = records.lastOrNull()?.altitudeMeters
+            if (records.size >= 2) {
+                timerTimeMs = (records.last().timestampMs - records.first().timestampMs).coerceAtLeast(0L)
+            }
+            dataEndOffset = resumeFrom.appendOffset
+            channel.truncate(dataEndOffset)
+            channel.position(dataEndOffset)
+            // Re-declare event & record definitions so appended messages are self-contained.
+            writeDefinition(1, 21, EVENT_FIELDS)
+            writeEventData(System.currentTimeMillis(), eventType = 0)
+            writeDefinition(2, 20, RECORD_FIELDS)
+            syncHeaderAndTrailerCrc(flush = true)
+        } else {
+            channel.truncate(0)
+            channel.position(0)
+            writeHeader(0L)
+            writeDefinition(0, 0, FILE_ID_FIELDS)
+            writeFileIdData(startTimeMs)
+            writeDefinition(1, 21, EVENT_FIELDS)
+            writeEventData(startTimeMs, eventType = 0)
+            writeDefinition(2, 20, RECORD_FIELDS)
+            syncHeaderAndTrailerCrc(flush = true)
+        }
+    }
+
+    fun currentRecords(): List<FitRecord> = records.toList()
+
+    fun appendRecord(record: FitRecord): FitRecord {
+        val prev = records.lastOrNull()
+        if (prev != null) {
+            val dt = (record.timestampMs - prev.timestampMs).coerceIn(0L, 10_000L)
+            timerTimeMs += dt
+        }
+        record.altitudeMeters?.let { alt ->
+            lastAltitude?.let { prevAlt ->
+                val diff = alt - prevAlt
+                if (diff > 0.5) totalAscent += diff else if (diff < -0.5) totalDescent += -diff
+            }
+            lastAltitude = alt
+        }
+        val offset = dataEndOffset
+        val saved = record.copy(fileOffset = offset)
+        val bytes = encodeRecord(saved)
+        channel.position(offset)
+        writeFully(bytes)
+        dataEndOffset = offset + bytes.size
+        records.add(saved)
+        syncHeaderAndTrailerCrc(flush = false)
+        return saved
+    }
+
+    fun updateRecordInPlace(index: Int, updated: FitRecord) {
+        if (index !in records.indices) return
+        val existing = records[index]
+        if (existing.fileOffset < FitProtocol.HEADER_SIZE) return
+        val replacement = updated.copy(fileOffset = existing.fileOffset)
+        val bytes = encodeRecord(replacement)
+        channel.position(existing.fileOffset)
+        writeFully(bytes)
+        records[index] = replacement
+    }
+
+    fun flushHeaderAndCrc() {
+        syncHeaderAndTrailerCrc(flush = true)
+    }
+
+    fun writeTimerEvent(timestampMs: Long, start: Boolean) {
+        channel.position(dataEndOffset)
+        writeEventData(timestampMs, if (start) 0 else 1)
+        syncHeaderAndTrailerCrc(flush = true)
+    }
+
+    fun finalizeFile(endTimeMs: Long) {
+        channel.position(dataEndOffset)
+        writeEventData(endTimeMs, eventType = 4) // stop_all
+
+        val elapsedMs = (endTimeMs - startTimeMs).coerceAtLeast(timerTimeMs)
+        val totalDist = records.lastOrNull()?.distanceMeters ?: 0.0
+        val avgSpeed = if (timerTimeMs > 0) totalDist / (timerTimeMs / 1000.0) else 0.0
+        val maxSpeed = records.maxOfOrNull { it.speedMps } ?: 0.0
+        val hrs = records.mapNotNull { it.heartRate }
+        val cads = records.mapNotNull { it.cadence }
+        val pwrs = records.mapNotNull { it.power }
+        val temps = records.mapNotNull { it.temperatureC }
+
+        val avgHr = if (hrs.isNotEmpty()) hrs.average().roundToInt() else 0xFF
+        val maxHr = hrs.maxOrNull() ?: 0xFF
+        val avgCad = if (cads.isNotEmpty()) cads.average().roundToInt() else 0xFF
+        val avgPwr = if (pwrs.isNotEmpty()) pwrs.average().roundToInt() else 0xFFFF
+        val maxPwr = pwrs.maxOrNull() ?: 0xFFFF
+        val avgTemp = if (temps.isNotEmpty()) temps.average().roundToInt() else 0x7F
+
+        writeDefinition(3, 19, LAP_FIELDS)
+        writeLapData(
+            endTimeMs, startTimeMs, elapsedMs, timerTimeMs, totalDist,
+            avgSpeed, maxSpeed, avgPwr, maxPwr,
+            totalAscent.roundToInt().coerceIn(0, 65534),
+            totalDescent.roundToInt().coerceIn(0, 65534),
+            avgHr, maxHr, avgCad, sport.fitSport
+        )
+
+        writeDefinition(4, 18, SESSION_FIELDS)
+        writeSessionData(
+            endTimeMs, startTimeMs, elapsedMs, timerTimeMs, totalDist,
+            avgSpeed, maxSpeed, avgPwr, maxPwr,
+            totalAscent.roundToInt().coerceIn(0, 65534),
+            totalDescent.roundToInt().coerceIn(0, 65534),
+            sport.fitSport, avgHr, maxHr, avgCad, avgTemp
+        )
+
+        writeDefinition(5, 34, ACTIVITY_FIELDS)
+        writeActivityData(endTimeMs, timerTimeMs)
+
+        syncHeaderAndTrailerCrc(flush = true)
+    }
+
+    private fun writeHeader(dataSize: Long) {
+        val buf = ByteBuffer.allocate(FitProtocol.HEADER_SIZE).order(ByteOrder.LITTLE_ENDIAN)
+        buf.put(FitProtocol.HEADER_SIZE.toByte())
+        buf.put(FitProtocol.PROTOCOL_VERSION.toByte())
+        buf.putShort(FitProtocol.PROFILE_VERSION.toShort())
+        buf.putInt(dataSize.toInt())
+        buf.put('.'.code.toByte())
+        buf.put('F'.code.toByte())
+        buf.put('I'.code.toByte())
+        buf.put('T'.code.toByte())
+        val raw = buf.array()
+        val crc = FitProtocol.crc16(raw, 0, 12)
+        buf.putShort(crc.toShort())
+        channel.position(0)
+        writeFully(raw)
+    }
+
+    private fun syncHeaderAndTrailerCrc(flush: Boolean) {
+        val dataSize = (dataEndOffset - FitProtocol.HEADER_SIZE).coerceAtLeast(0L)
+        writeHeader(dataSize)
+        val fileCrc = computeChannelCrc(dataEndOffset)
+        val crcBuf = ByteBuffer.allocate(2).order(ByteOrder.LITTLE_ENDIAN).putShort(fileCrc.toShort()).array()
+        channel.position(dataEndOffset)
+        writeFully(crcBuf)
+        channel.truncate(dataEndOffset + 2)
+        if (flush) channel.force(false)
+    }
+
+    private fun computeChannelCrc(length: Long): Int {
+        var crc = 0
+        val buf = ByteBuffer.allocate(4096)
+        var pos = 0L
+        while (pos < length) {
+            buf.clear()
+            val toRead = minOf(4096L, length - pos).toInt()
+            buf.limit(toRead)
+            channel.position(pos)
+            val read = channel.read(buf)
+            if (read <= 0) break
+            crc = FitProtocol.crc16(buf.array(), 0, read, crc)
+            pos += read
+        }
+        return crc
+    }
+
+    private fun writeDefinition(localNum: Int, globalMesgNum: Int, fields: List<FitFieldDef>) {
+        val buf = ByteBuffer.allocate(6 + fields.size * 3).order(ByteOrder.LITTLE_ENDIAN)
+        buf.put((0x40 or (localNum and 0x0F)).toByte())
+        buf.put(0) // reserved
+        buf.put(0) // little-endian
+        buf.putShort(globalMesgNum.toShort())
+        buf.put(fields.size.toByte())
+        for (f in fields) {
+            buf.put(f.num.toByte())
+            buf.put(f.size.toByte())
+            buf.put(f.baseType.toByte())
+        }
+        val arr = buf.array()
+        writeFully(arr)
+        dataEndOffset += arr.size
+    }
+
+    private fun writeFileIdData(timeMs: Long) {
+        val buf = ByteBuffer.allocate(14).order(ByteOrder.LITTLE_ENDIAN)
+        buf.put(0x00.toByte()) // local 0
+        buf.put(4.toByte())    // activity
+        buf.putShort(255.toShort()) // development manufacturer
+        buf.putShort(1.toShort())   // product
+        buf.putInt(1)               // serial
+        buf.putInt(FitProtocol.toFitTimestamp(timeMs).toInt())
+        val arr = buf.array()
+        writeFully(arr)
+        dataEndOffset += arr.size
+    }
+
+    private fun writeEventData(timeMs: Long, eventType: Int) {
+        val buf = ByteBuffer.allocate(7).order(ByteOrder.LITTLE_ENDIAN)
+        buf.put(0x01.toByte()) // local 1
+        buf.putInt(FitProtocol.toFitTimestamp(timeMs).toInt())
+        buf.put(0.toByte()) // timer event
+        buf.put(eventType.toByte())
+        val arr = buf.array()
+        writeFully(arr)
+        dataEndOffset += arr.size
+    }
+
+    private fun encodeRecord(r: FitRecord): ByteArray {
+        val buf = ByteBuffer.allocate(FitProtocol.RECORD_DATA_SIZE).order(ByteOrder.LITTLE_ENDIAN)
+        buf.put(0x02.toByte()) // local 2
+        buf.putInt(FitProtocol.toFitTimestamp(r.timestampMs).toInt())
+        buf.putInt(FitProtocol.toSemicircles(r.lat))
+        buf.putInt(FitProtocol.toSemicircles(r.lon))
+        buf.putInt((r.distanceMeters * 100.0).roundToLong().coerceAtLeast(0L).toInt())
+        val altEncoded = r.altitudeMeters?.let { ((it + 500.0) * 5.0).roundToLong().coerceIn(0L, 0xFFFFFFFEL) }
+            ?: 0xFFFFFFFFL
+        buf.putInt(altEncoded.toInt())
+        buf.putInt((r.speedMps * 1000.0).roundToLong().coerceAtLeast(0L).toInt())
+        buf.putShort((r.power?.coerceIn(0, 65534) ?: 0xFFFF).toShort())
+        buf.put((r.heartRate?.coerceIn(0, 254) ?: 0xFF).toByte())
+        buf.put((r.cadence?.coerceIn(0, 254) ?: 0xFF).toByte())
+        buf.put((r.temperatureC?.coerceIn(-127, 126) ?: 0x7F).toByte())
+        return buf.array()
+    }
+
+    private fun writeLapData(
+        endMs: Long, startMs: Long, elapsedMs: Long, timerMs: Long, distM: Double,
+        avgSpd: Double, maxSpd: Double, avgPwr: Int, maxPwr: Int,
+        ascent: Int, descent: Int, avgHr: Int, maxHr: Int, avgCad: Int, fitSport: Int
+    ) {
+        val buf = ByteBuffer.allocate(43).order(ByteOrder.LITTLE_ENDIAN)
+        buf.put(0x03.toByte())
+        buf.putInt(FitProtocol.toFitTimestamp(endMs).toInt())
+        buf.putInt(FitProtocol.toFitTimestamp(startMs).toInt())
+        buf.putInt(elapsedMs.toInt())
+        buf.putInt(timerMs.toInt())
+        buf.putInt((distM * 100.0).roundToLong().toInt())
+        buf.putInt((avgSpd * 1000.0).roundToLong().toInt())
+        buf.putInt((maxSpd * 1000.0).roundToLong().toInt())
+        buf.putShort(avgPwr.toShort())
+        buf.putShort(maxPwr.toShort())
+        buf.putShort(ascent.toShort())
+        buf.putShort(descent.toShort())
+        buf.put(9.toByte()) // lap
+        buf.put(1.toByte()) // stop
+        buf.put(avgHr.toByte())
+        buf.put(maxHr.toByte())
+        buf.put(avgCad.toByte())
+        buf.put(fitSport.toByte())
+        val arr = buf.array()
+        writeFully(arr)
+        dataEndOffset += arr.size
+    }
+
+    private fun writeSessionData(
+        endMs: Long, startMs: Long, elapsedMs: Long, timerMs: Long, distM: Double,
+        avgSpd: Double, maxSpd: Double, avgPwr: Int, maxPwr: Int,
+        ascent: Int, descent: Int, fitSport: Int, avgHr: Int, maxHr: Int, avgCad: Int, avgTemp: Int
+    ) {
+        val buf = ByteBuffer.allocate(49).order(ByteOrder.LITTLE_ENDIAN)
+        buf.put(0x04.toByte())
+        buf.putInt(FitProtocol.toFitTimestamp(endMs).toInt())
+        buf.putInt(FitProtocol.toFitTimestamp(startMs).toInt())
+        buf.putInt(elapsedMs.toInt())
+        buf.putInt(timerMs.toInt())
+        buf.putInt((distM * 100.0).roundToLong().toInt())
+        buf.putInt((avgSpd * 1000.0).roundToLong().toInt())
+        buf.putInt((maxSpd * 1000.0).roundToLong().toInt())
+        buf.putShort(avgPwr.toShort())
+        buf.putShort(maxPwr.toShort())
+        buf.putShort(ascent.toShort())
+        buf.putShort(descent.toShort())
+        buf.putShort(0.toShort()) // first_lap_index
+        buf.putShort(1.toShort()) // num_laps
+        buf.put(9.toByte()) // lap
+        buf.put(1.toByte()) // stop
+        buf.put(fitSport.toByte())
+        buf.put(0.toByte()) // sub_sport
+        buf.put(avgHr.toByte())
+        buf.put(maxHr.toByte())
+        buf.put(avgCad.toByte())
+        buf.put(avgTemp.toByte())
+        val arr = buf.array()
+        writeFully(arr)
+        dataEndOffset += arr.size
+    }
+
+    private fun writeActivityData(endMs: Long, timerMs: Long) {
+        val buf = ByteBuffer.allocate(14).order(ByteOrder.LITTLE_ENDIAN)
+        buf.put(0x05.toByte())
+        buf.putInt(FitProtocol.toFitTimestamp(endMs).toInt())
+        buf.putInt(timerMs.toInt())
+        buf.putShort(1.toShort()) // num_sessions
+        buf.put(0.toByte()) // manual
+        buf.put(26.toByte()) // activity
+        buf.put(1.toByte()) // stop
+        val arr = buf.array()
+        writeFully(arr)
+        dataEndOffset += arr.size
+    }
+
+    private fun writeFully(bytes: ByteArray) {
+        val buf = ByteBuffer.wrap(bytes)
+        while (buf.hasRemaining()) {
+            channel.write(buf)
+        }
+    }
+}
+
+/**
+ * Parses an existing FIT file (either finalized or interrupted mid-recording)
+ * so we can resume appending to it or inspect its contents in tests/probes.
+ */
+internal object FitReader {
+    private data class Def(val globalMesg: Int, val arch: Int, val fields: List<FitFieldDef>) {
+        val dataSize get() = fields.sumOf { it.size }
+    }
+
+    fun read(channel: FileChannel): FitSummary {
+        val size = channel.size()
+        require(size >= FitProtocol.HEADER_SIZE) { "FIT file too small: $size" }
+        val all = ByteArray(size.toInt())
+        val buf = ByteBuffer.wrap(all)
+        channel.position(0)
+        while (buf.hasRemaining()) {
+            if (channel.read(buf) <= 0) break
+        }
+        val headerSize = all[0].toInt() and 0xFF
+        require(headerSize >= 12 && size >= headerSize) { "Invalid FIT headerSize=$headerSize" }
+        require(all[8] == '.'.code.toByte() && all[9] == 'F'.code.toByte() &&
+            all[10] == 'I'.code.toByte() && all[11] == 'T'.code.toByte()) { "Missing .FIT magic" }
+
+        val bb = ByteBuffer.wrap(all).order(ByteOrder.LITTLE_ENDIAN)
+        val declaredDataSize = bb.getInt(4).toLong() and 0xFFFFFFFFL
+        val expectedEnd = (headerSize + declaredDataSize).coerceAtMost(size)
+        val crcValid = if (size >= headerSize + declaredDataSize + 2) {
+            val expectedCrc = bb.getShort((headerSize + declaredDataSize).toInt()).toInt() and 0xFFFF
+            val actualCrc = FitProtocol.crc16(all, 0, (headerSize + declaredDataSize).toInt())
+            expectedCrc == actualCrc
+        } else false
+
+        val defs = HashMap<Int, Def>()
+        val records = mutableListOf<FitRecord>()
+        var sport = WorkoutSport.RUN
+        var startTimeMs = 0L
+        var appendOffset = headerSize.toLong()
+        var wasFinalized = false
+        var pos = headerSize
+
+        while (pos < expectedEnd) {
+            val msgStart = pos
+            val header = all[pos].toInt() and 0xFF
+            pos++
+            if ((header and 0x80) != 0) {
+                // Compressed timestamp header not emitted by FitWriter, stop gracefully.
+                break
+            }
+            val isDef = (header and 0x40) != 0
+            val hasDev = (header and 0x20) != 0
+            val local = header and 0x0F
+            if (isDef) {
+                if (pos + 5 > all.size) break
+                pos++ // reserved
+                val arch = all[pos++].toInt() and 0xFF
+                val gLo = all[pos++].toInt() and 0xFF
+                val gHi = all[pos++].toInt() and 0xFF
+                val global = if (arch == 0) (gHi shl 8) or gLo else (gLo shl 8) or gHi
+                val numFields = all[pos++].toInt() and 0xFF
+                if (pos + numFields * 3 > all.size) break
+                val fields = ArrayList<FitFieldDef>(numFields)
+                repeat(numFields) {
+                    val num = all[pos++].toInt() and 0xFF
+                    val fSize = all[pos++].toInt() and 0xFF
+                    val base = all[pos++].toInt() and 0xFF
+                    fields.add(FitFieldDef(num, fSize, base))
+                }
+                if (hasDev) {
+                    if (pos >= all.size) break
+                    val devCount = all[pos++].toInt() and 0xFF
+                    pos += devCount * 3
+                }
+                defs[local] = Def(global, arch, fields)
+                if (global in setOf(18, 19, 34)) {
+                    wasFinalized = true
+                } else if (!wasFinalized) {
+                    appendOffset = pos.toLong()
+                }
+            } else {
+                val def = defs[local] ?: break
+                if (pos + def.dataSize > all.size) break
+                val dataBuf = ByteBuffer.wrap(all, pos, def.dataSize).slice()
+                    .order(if (def.arch == 0) ByteOrder.LITTLE_ENDIAN else ByteOrder.BIG_ENDIAN)
+                when (def.globalMesg) {
+                    0 -> { // file_id
+                        var off = 0
+                        for (f in def.fields) {
+                            if (f.num == 4 && f.size == 4) {
+                                val ts = dataBuf.getInt(off).toLong() and 0xFFFFFFFFL
+                                if (startTimeMs == 0L) startTimeMs = FitProtocol.fromFitTimestamp(ts)
+                            }
+                            off += f.size
+                        }
+                    }
+                    20 -> { // record
+                        var ts = 0L
+                        var lat = Double.NaN
+                        var lon = Double.NaN
+                        var dist = 0.0
+                        var alt: Double? = null
+                        var spd = 0.0
+                        var pwr: Int? = null
+                        var hr: Int? = null
+                        var cad: Int? = null
+                        var temp: Int? = null
+                        var off = 0
+                        for (f in def.fields) {
+                            when (f.num) {
+                                253 -> if (f.size == 4) ts = FitProtocol.fromFitTimestamp(dataBuf.getInt(off).toLong() and 0xFFFFFFFFL)
+                                0 -> if (f.size == 4) {
+                                    val raw = dataBuf.getInt(off)
+                                    if (raw != 0x7FFFFFFF) lat = FitProtocol.fromSemicircles(raw)
+                                }
+                                1 -> if (f.size == 4) {
+                                    val raw = dataBuf.getInt(off)
+                                    if (raw != 0x7FFFFFFF) lon = FitProtocol.fromSemicircles(raw)
+                                }
+                                5 -> if (f.size == 4) {
+                                    val raw = dataBuf.getInt(off).toLong() and 0xFFFFFFFFL
+                                    if (raw != 0xFFFFFFFFL) dist = raw / 100.0
+                                }
+                                78 -> if (f.size == 4) {
+                                    val raw = dataBuf.getInt(off).toLong() and 0xFFFFFFFFL
+                                    if (raw != 0xFFFFFFFFL) alt = raw / 5.0 - 500.0
+                                }
+                                73 -> if (f.size == 4) {
+                                    val raw = dataBuf.getInt(off).toLong() and 0xFFFFFFFFL
+                                    if (raw != 0xFFFFFFFFL) spd = raw / 1000.0
+                                }
+                                7 -> if (f.size == 2) {
+                                    val raw = dataBuf.getShort(off).toInt() and 0xFFFF
+                                    if (raw != 0xFFFF) pwr = raw
+                                }
+                                3 -> if (f.size == 1) {
+                                    val raw = dataBuf.get(off).toInt() and 0xFF
+                                    if (raw != 0xFF) hr = raw
+                                }
+                                4 -> if (f.size == 1) {
+                                    val raw = dataBuf.get(off).toInt() and 0xFF
+                                    if (raw != 0xFF) cad = raw
+                                }
+                                13 -> if (f.size == 1) {
+                                    val raw = dataBuf.get(off).toInt()
+                                    if (raw != 0x7F) temp = raw
+                                }
+                            }
+                            off += f.size
+                        }
+                        if (!lat.isNaN() && !lon.isNaN()) {
+                            records.add(FitRecord(ts, lat, lon, alt, dist, spd, hr, cad, pwr, temp, msgStart.toLong()))
+                        }
+                    }
+                    18, 19 -> { // session or lap
+                        wasFinalized = true
+                        var off = 0
+                        for (f in def.fields) {
+                            if ((def.globalMesg == 18 && f.num == 5 || def.globalMesg == 19 && f.num == 25) && f.size == 1) {
+                                sport = WorkoutSport.fromFitSport(dataBuf.get(off).toInt() and 0xFF)
+                            }
+                            off += f.size
+                        }
+                    }
+                }
+                pos += def.dataSize
+                if (!wasFinalized) {
+                    appendOffset = pos.toLong()
+                }
+            }
+        }
+
+        var ascent = 0.0
+        var descent = 0.0
+        var prevAlt: Double? = null
+        for (r in records) {
+            val a = r.altitudeMeters ?: continue
+            prevAlt?.let { pa ->
+                val d = a - pa
+                if (d > 0.5) ascent += d else if (d < -0.5) descent += -d
+            }
+            prevAlt = a
+        }
+
+        if (startTimeMs == 0L) startTimeMs = records.firstOrNull()?.timestampMs ?: System.currentTimeMillis()
+        return FitSummary(
+            sport = sport,
+            startTimeMs = startTimeMs,
+            records = records,
+            totalDistanceMeters = records.lastOrNull()?.distanceMeters ?: 0.0,
+            totalAscentMeters = ascent,
+            totalDescentMeters = descent,
+            appendOffset = appendOffset,
+            wasFinalized = wasFinalized,
+            crcValid = crcValid
+        )
+    }
+}

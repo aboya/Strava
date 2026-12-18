@@ -197,7 +197,7 @@ internal fun CalendarPage(calendar: CalendarState, expired: () -> Unit, open: (C
             Text("Не удалось загрузить календарь. Повторить")
         }
         val entries = days.flatMap { (date, list) -> list.map { date to it } }
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 84.dp)) {
             item(key = "grid") { MonthGrid(month, days, open) }
             if (data != null && entries.isEmpty() && !calendar.loading) item(key = "empty") {
                 Text("В этом месяце тренировок нет.", Modifier.padding(16.dp), color = colors.onSurfaceVariant)

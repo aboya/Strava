@@ -1,0 +1,220 @@
+package dev.stride.reader.record
+
+import android.content.ContentUris
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.os.ParcelFileDescriptor
+import android.provider.MediaStore
+import androidx.core.content.FileProvider
+import java.io.Closeable
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.MappedByteBuffer
+import java.nio.channels.FileChannel
+import java.nio.channels.FileLock
+import java.nio.channels.ReadableByteChannel
+import java.nio.channels.WritableByteChannel
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private class DualFdChannel(private val pfd: ParcelFileDescriptor) : FileChannel() {
+    private val readCh = FileInputStream(pfd.fileDescriptor).channel
+    private val writeCh = FileOutputStream(pfd.fileDescriptor).channel
+
+    override fun read(dst: ByteBuffer): Int = readCh.read(dst)
+    override fun read(dsts: Array<out ByteBuffer>, offset: Int, length: Int): Long = readCh.read(dsts, offset, length)
+    override fun read(dst: ByteBuffer, position: Long): Int = readCh.read(dst, position)
+    override fun write(src: ByteBuffer): Int = writeCh.write(src)
+    override fun write(srcs: Array<out ByteBuffer>, offset: Int, length: Int): Long = writeCh.write(srcs, offset, length)
+    override fun write(src: ByteBuffer, position: Long): Int = writeCh.write(src, position)
+    override fun position(): Long = writeCh.position()
+    override fun position(newPosition: Long): FileChannel {
+        writeCh.position(newPosition)
+        return this
+    }
+    override fun size(): Long = writeCh.size()
+    override fun truncate(size: Long): FileChannel {
+        writeCh.truncate(size)
+        return this
+    }
+    override fun force(metaData: Boolean) = writeCh.force(metaData)
+    override fun transferTo(position: Long, count: Long, target: WritableByteChannel): Long =
+        readCh.transferTo(position, count, target)
+    override fun transferFrom(src: ReadableByteChannel, position: Long, count: Long): Long =
+        writeCh.transferFrom(src, position, count)
+    override fun map(mode: MapMode, position: Long, size: Long): MappedByteBuffer =
+        throw UnsupportedOperationException()
+    override fun lock(position: Long, size: Long, shared: Boolean): FileLock =
+        writeCh.lock(position, size, shared)
+    override fun tryLock(position: Long, size: Long, shared: Boolean): FileLock? =
+        writeCh.tryLock(position, size, shared)
+    override fun implCloseChannel() {
+        runCatching { readCh.close() }
+        runCatching { writeCh.close() }
+        runCatching { pfd.close() }
+    }
+}
+
+internal data class FitFileRef(
+    val displayName: String,
+    val uri: Uri?,
+    val file: File?,
+    val sizeBytes: Long,
+    val modifiedMs: Long
+)
+
+internal class FitFileHandle(
+    val ref: FitFileRef,
+    val channel: FileChannel,
+    private val closeable: Closeable
+) : Closeable {
+    override fun close() {
+        runCatching { channel.force(false) }
+        runCatching { closeable.close() }
+    }
+}
+
+internal object FitStorage {
+    private const val SUBFOLDER = "Stride"
+    private const val FIT_MIME = "application/octet-stream"
+
+    private fun buildFileName(sport: WorkoutSport, timeMs: Long): String {
+        val stamp = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US).format(Date(timeMs))
+        val tag = when (sport) {
+            WorkoutSport.BIKE -> "ride"
+            WorkoutSport.RUN -> "run"
+            WorkoutSport.WALK -> "walk"
+        }
+        return "Stride_${tag}_$stamp.fit"
+    }
+
+    fun createNew(context: Context, sport: WorkoutSport, startTimeMs: Long): FitFileHandle {
+        val name = buildFileName(sport, startTimeMs)
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, name)
+                put(MediaStore.Downloads.MIME_TYPE, FIT_MIME)
+                put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/$SUBFOLDER")
+            }
+            val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: error("Не удалось создать FIT-файл в Download/$SUBFOLDER")
+            val pfd = context.contentResolver.openFileDescriptor(uri, "rw")
+                ?: error("Не удалось открыть FIT-файл для записи")
+            val channel = DualFdChannel(pfd)
+            val ref = FitFileRef(name, uri, null, 0L, startTimeMs)
+            FitFileHandle(ref, channel, channel)
+        } else {
+            val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), SUBFOLDER)
+            if (!dir.exists()) dir.mkdirs()
+            val file = File(dir, name)
+            val raf = RandomAccessFile(file, "rw")
+            val shareUri = FileProvider.getUriForFile(context, "${context.packageName}.gpx", file)
+            val ref = FitFileRef(name, shareUri, file, 0L, startTimeMs)
+            FitFileHandle(ref, raf.channel, raf)
+        }
+    }
+
+    fun findLatest(context: Context): FitFileRef? {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val projection = arrayOf(
+                MediaStore.Downloads._ID,
+                MediaStore.Downloads.DISPLAY_NAME,
+                MediaStore.Downloads.SIZE,
+                MediaStore.Downloads.DATE_MODIFIED
+            )
+            val selection = "${MediaStore.Downloads.RELATIVE_PATH} LIKE ? AND ${MediaStore.Downloads.DISPLAY_NAME} LIKE ?"
+            val args = arrayOf("%$SUBFOLDER%", "%.fit")
+            val sort = "${MediaStore.Downloads.DATE_MODIFIED} DESC"
+            context.contentResolver.query(
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI, projection, selection, args, sort
+            )?.use { cursor ->
+                if (!cursor.moveToFirst()) return null
+                val id = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Downloads._ID))
+                val name = cursor.getString(cursor.getColumnIndexOrThrow(MediaStore.Downloads.DISPLAY_NAME))
+                val size = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Downloads.SIZE))
+                val modSec = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Downloads.DATE_MODIFIED))
+                if (size < FitProtocol.HEADER_SIZE) return null
+                val uri = ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, id)
+                FitFileRef(name, uri, null, size, modSec * 1000L)
+            }
+        } else {
+            val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), SUBFOLDER)
+            val latest = dir.listFiles { f -> f.isFile && f.name.endsWith(".fit", ignoreCase = true) && f.length() >= FitProtocol.HEADER_SIZE }
+                ?.maxByOrNull { it.lastModified() } ?: return null
+            val shareUri = FileProvider.getUriForFile(context, "${context.packageName}.gpx", latest)
+            FitFileRef(latest.name, shareUri, latest, latest.length(), latest.lastModified())
+        }
+    }
+
+    fun openForAppend(context: Context, ref: FitFileRef): FitFileHandle {
+        return if (ref.file != null) {
+            val raf = RandomAccessFile(ref.file, "rw")
+            FitFileHandle(ref, raf.channel, raf)
+        } else {
+            val uri = requireNotNull(ref.uri)
+            val pfd = context.contentResolver.openFileDescriptor(uri, "rw")
+                ?: error("Не удалось открыть последний FIT-файл")
+            val channel = DualFdChannel(pfd)
+            FitFileHandle(ref, channel, channel)
+        }
+    }
+
+    fun listFiles(context: Context, limit: Int = 20): List<FitFileRef> {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val out = mutableListOf<FitFileRef>()
+            val projection = arrayOf(
+                MediaStore.Downloads._ID,
+                MediaStore.Downloads.DISPLAY_NAME,
+                MediaStore.Downloads.SIZE,
+                MediaStore.Downloads.DATE_MODIFIED
+            )
+            val selection = "${MediaStore.Downloads.RELATIVE_PATH} LIKE ? AND ${MediaStore.Downloads.DISPLAY_NAME} LIKE ?"
+            val args = arrayOf("%$SUBFOLDER%", "%.fit")
+            val sort = "${MediaStore.Downloads.DATE_MODIFIED} DESC"
+            context.contentResolver.query(
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI, projection, selection, args, sort
+            )?.use { cursor ->
+                while (cursor.moveToNext() && out.size < limit) {
+                    val id = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Downloads._ID))
+                    val name = cursor.getString(cursor.getColumnIndexOrThrow(MediaStore.Downloads.DISPLAY_NAME))
+                    val size = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Downloads.SIZE))
+                    val modSec = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Downloads.DATE_MODIFIED))
+                    val uri = ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, id)
+                    out.add(FitFileRef(name, uri, null, size, modSec * 1000L))
+                }
+            }
+            out
+        } else {
+            val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), SUBFOLDER)
+            dir.listFiles { f -> f.isFile && f.name.endsWith(".fit", ignoreCase = true) }
+                ?.sortedByDescending { it.lastModified() }
+                ?.take(limit)
+                ?.map {
+                    val shareUri = FileProvider.getUriForFile(context, "${context.packageName}.gpx", it)
+                    FitFileRef(it.name, shareUri, it, it.length(), it.lastModified())
+                } ?: emptyList()
+        }
+    }
+
+    fun share(context: Context, ref: FitFileRef) {
+        val uri = ref.uri ?: return
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = FIT_MIME
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, ref.displayName)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = Intent.createChooser(intent, ref.displayName).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(chooser)
+    }
+}

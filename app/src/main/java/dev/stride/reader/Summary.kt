@@ -10,6 +10,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -56,7 +57,8 @@ internal fun Summary(item: Workout, profile: Profile?, pending: Boolean, busy: B
             letterSpacing = (-.3).sp, lineHeight = 27.sp, fontWeight = FontWeight.Bold)
         if (pending && item.photos.isNotEmpty()) Spacer(Modifier.height(88.dp))
         else if (item.photos.isNotEmpty()) WorkoutGallery(item.photos, openPhoto)
-        if (item.description.isNotBlank()) Text(item.description, Modifier.padding(bottom = 16.dp))
+        val description = remember(item.description) { plainDescription(item.description) }
+        if (description.isNotBlank()) Text(description, Modifier.padding(bottom = 16.dp))
         item.challenge?.let { challenge ->
             Row(Modifier.fillMaxWidth().background(Color(0xFF222220), ButtonShape).padding(10.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {

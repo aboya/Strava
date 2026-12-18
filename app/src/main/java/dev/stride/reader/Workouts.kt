@@ -179,6 +179,13 @@ internal object Workouts {
         return withContext(Dispatchers.Default) { parseNotifications(body) }
     }
 
+    suspend fun markNotificationsRead(actions: FeedActions?) {
+        if (actions == null) return
+        request("$ORIGIN/frontend/athlete/notifications/mark_all_read") {
+            actions.post(this)
+        }
+    }
+
     suspend fun likers(source: LikeSource, actions: FeedActions?): List<Person> {
         val body = socialData(source.path, actions)
         return withContext(Dispatchers.Default) { parseLikers(body) }
