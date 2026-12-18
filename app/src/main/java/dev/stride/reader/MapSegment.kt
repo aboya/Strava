@@ -95,3 +95,39 @@ internal fun effortTrack(body: String, effort: SegmentEffort): GpxTrack {
     }
     return GpxTrack(route.segments, dates)
 }
+
+// Where the start of a whole-activity GPX comes from. RELATIVE writes times from 1970-01-01T00:00:00Z.
+internal enum class GpxClock { PAGE, SEGMENT, FLYBY, RELATIVE }
+
+internal class ActivityGpx(val track: GpxTrack, val clock: GpxClock)
+
+internal fun streamTimes(body: String): List<Double> =
+    JsonParser.parseString(body).asJsonObject.getAsJsonArray("time").map { it.asDouble }
+
+// A segment effort with a UTC start fixes the activity start: subtract its first sample time.
+internal fun segmentStart(efforts: List<SegmentEffort>, times: List<Double>): Instant? = efforts.firstNotNullOfOrNull { e ->
+    val at = e.startInstant ?: return@firstNotNullOfOrNull null
+    val seconds = e.range?.first?.let(times::getOrNull)?.takeIf { it.isFinite() && it >= 0 } ?: return@firstNotNullOfOrNull null
+    at.minusMillis((seconds * 1000).roundToLong())
+}
+
+// The whole activity, like the Analyze Effort export: every visible location with its own sample time.
+// Privacy zones and invalid fixes split the track into separate trkseg elements.
+internal fun activityTrack(body: String, start: Instant?, clock: GpxClock): ActivityGpx {
+    val data = JsonParser.parseString(body).asJsonObject
+    val times = data.getAsJsonArray("time")
+    val coords = data.getAsJsonArray("latlng")
+    require(times.size() == coords.size())
+    val route = requireNotNull(Route.fromCoordinates(coords, data.getAsJsonArray("privacy")))
+    val origin = start ?: Instant.EPOCH
+    var previous = -1L
+    val dates = route.segments.flatten().associate { p ->
+        val seconds = times[p.index].asDouble
+        require(seconds.isFinite() && seconds >= 0)
+        val elapsed = (seconds * 1000).roundToLong()
+        require(elapsed >= previous)
+        previous = elapsed
+        p.index to origin.plusMillis(elapsed).toString()
+    }
+    return ActivityGpx(GpxTrack(route.segments, dates), if (start == null) GpxClock.RELATIVE else clock)
+}

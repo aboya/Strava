@@ -9,12 +9,20 @@ import android.os.Environment
 import android.provider.MediaStore
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.runtime.Composable
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.Writer
@@ -65,6 +73,40 @@ internal fun rememberGpxExport(denied: (String) -> Unit, save: () -> Unit): () -
             ContextCompat.checkSelfPermission(context, permission) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             launcher.launch(permission)
         } else save()
+    }
+}
+
+// The GPX action of a top bar. The track is built on tap, saved to Downloads and offered to other apps.
+@Composable
+internal fun GpxButton(title: String, failure: String, notify: (String) -> Unit, expired: () -> Unit,
+                       enabled: Boolean = true, track: suspend () -> GpxTrack) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    val build by rememberUpdatedState(track)
+    val export = rememberGpxExport({ busy = false; notify(it) }) {
+        scope.launch {
+            try {
+                notify(context.saveAndOpenGpx(title, build()))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: LoginRequired) {
+                expired()
+            } catch (_: Exception) {
+                notify(failure)
+            } finally {
+                busy = false
+            }
+        }
+    }
+    TextButton(onClick = {
+        if (!busy) {
+            busy = true
+            export()
+        }
+    }, enabled = enabled && !busy) {
+        if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = Orange)
+        else Text("GPX", color = Orange, fontWeight = FontWeight.Bold)
     }
 }
 

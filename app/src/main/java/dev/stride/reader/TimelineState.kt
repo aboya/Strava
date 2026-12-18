@@ -35,7 +35,8 @@ internal sealed interface Layer {
         var workout by mutableStateOf(item)
         var error by mutableStateOf<String?>(null)
     }
-    class Detail(item: Workout, val fromLink: Boolean = false) : Layer {
+    // mapFirst: opened from the map of a card, straight to the full-screen track.
+    class Detail(item: Workout, val fromLink: Boolean = false, val mapFirst: Boolean = false) : Layer {
         var workout by mutableStateOf(item)
     }
     data class Likers(val source: LikeSource?, val reply: Boolean) : Layer
@@ -46,9 +47,15 @@ internal sealed interface Layer {
 }
 
 // What is open above the feed and the social actions on it. The feed itself lives in FeedStore.
-internal class TimelineState(val store: FeedStore, val demo: Boolean, private val scope: CoroutineScope) {
+internal class TimelineState(
+    val store: FeedStore, val demo: Boolean, private val scope: CoroutineScope,
+    private val send: suspend (Workout, FeedActions?, SocialAction) -> Workout = { item, actions, action ->
+        Workouts.submit(item, requireNotNull(actions), action)
+    }
+) {
     val snackbar = SnackbarHostState()
     val captions = mutableStateMapOf<String, String>()
+    private val liking = mutableSetOf<Any>()
 
     fun captionSaved(photo: Photo, value: String) {
         captions[requireNotNull(photo.mediaId)] = value
@@ -147,7 +154,48 @@ internal class TimelineState(val store: FeedStore, val demo: Boolean, private va
         }
     }
 
+    private fun submitKudos(item: Workout) {
+        if (!item.canLike || item.mine || item.liked) return
+        val key: Any = item.id ?: item
+        if (!liking.add(key)) return
+        replace(item) {
+            if (it.liked) it else it.copy(kudos = it.kudos + 1, liked = true, canLike = false)
+        }
+        if (demo) {
+            liking.remove(key)
+            return
+        }
+        val actions = store.actions
+        scope.launch {
+            try {
+                send(item, actions, SocialAction.Kudos)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                replace(item) {
+                    if (!it.liked) it else it.copy(kudos = (it.kudos - 1).coerceAtLeast(0), liked = false, canLike = true)
+                }
+                Debug.log("Kudos ${item.id}: ${Debug.failure(failure)}")
+                val message = socialError(failure)
+                val thread = (layers.lastOrNull() as? Layer.Discussion)?.takeIf { it.workout.same(item) }
+                if (thread != null && thread in layers) thread.error = message else scope.launch { snackbar.showSnackbar(message) }
+            } finally {
+                liking.remove(key)
+            }
+        }
+    }
+
+    private fun socialError(failure: Exception) = when (failure) {
+        is LoginRequired -> "Сессия истекла. Войдите снова."
+        is HttpFailure -> "Strava отклонила запрос (HTTP ${failure.status}). Обновите ленту перед повтором."
+        else -> "Нет подтверждения от Strava. Обновите ленту перед повтором."
+    }
+
     fun submit(item: Workout, action: SocialAction) {
+        if (action == SocialAction.Kudos) {
+            submitKudos(item)
+            return
+        }
         if (pending != null) return
         pending = item
         val thread = (layers.lastOrNull() as? Layer.Discussion)?.takeIf { it.workout.same(item) }
@@ -156,7 +204,7 @@ internal class TimelineState(val store: FeedStore, val demo: Boolean, private va
         scope.launch {
             try {
                 val result = when {
-                    !demo -> Workouts.submit(item, requireNotNull(actions), action)
+                    !demo -> send(item, actions, action)
                     action is SocialAction.Write -> item.withComment(Comment(System.nanoTime().toString(),
                         "Вы", null, action.text.trim(), java.time.Instant.now(), 0, false, demoPeople.last(), deletable = true))
                     action is SocialAction.Delete -> action.removeFrom(item)
@@ -174,11 +222,7 @@ internal class TimelineState(val store: FeedStore, val demo: Boolean, private va
                 throw cancelled
             } catch (failure: Exception) {
                 Debug.log("${action.javaClass.simpleName} ${item.id}: ${Debug.failure(failure)}")
-                val message = when (failure) {
-                    is LoginRequired -> "Сессия истекла. Войдите снова."
-                    is HttpFailure -> "Strava отклонила запрос (HTTP ${failure.status}). Обновите ленту перед повтором."
-                    else -> "Нет подтверждения от Strava. Обновите ленту перед повтором."
-                }
+                val message = socialError(failure)
                 if (thread != null && thread in layers) thread.error = message else scope.launch { snackbar.showSnackbar(message) }
             } finally {
                 pending = null

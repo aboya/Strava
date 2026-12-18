@@ -34,7 +34,8 @@ def probe(cmd, entity=None, *, peer=None, time=None, offset=None, sports=None, s
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cmd", choices=["activity", "streams", "athlete", "flyby", "labels", "week", "calendar",
-                                        "layout", "charts", "store", "segments", "mapsegment", "routes", "star", "media", "routegpx", "effortgpx"])
+                                        "layout", "charts", "store", "segments", "mapsegment", "routes", "star", "media", "routegpx", "effortgpx",
+                                        "activitygpx", "splits", "attempts", "matched"])
     parser.add_argument("entity", nargs="?", help="activity, athlete, segment or route ID, year for calendar")
     parser.add_argument("--sports", help="week filter (run,ride,walk) or one sport for layout, charts, routes or mapsegment")
     parser.add_argument("--tab", choices=["starred", "created", "hidden"], help="segments tab")
@@ -42,8 +43,8 @@ if __name__ == "__main__":
     parser.add_argument("--query", help="routes: filter by name")
     parser.add_argument("--source", choices=["page", "edit", "map", "top10"],
                         help="store: page or edit. layout: map for a known route. mapsegment: top10 for personal top 10")
-    parser.add_argument("--peer", help="segment ID for effortgpx, activity ID for star or Flyby")
-    parser.add_argument("--time", help="Flyby clock on the phone, HH:MM:SS")
+    parser.add_argument("--peer", help="segment ID for effortgpx or attempts, activity ID for star or Flyby")
+    parser.add_argument("--time", help="Flyby clock on the phone, or seconds from each start for attempts, HH:MM:SS")
     parser.add_argument("--viewport", help="labels: map width x height in dp (default 400x700)")
     parser.add_argument("--offset", type=int, help="first sample, participant or effort index (zero-based)")
     options = vars(parser.parse_args())

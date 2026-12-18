@@ -15,6 +15,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -38,13 +39,17 @@ internal fun AccountSettings(session: Session, window: Window, close: () -> Unit
         onDispose { if (!secure) window.clearFlags(FLAG_SECURE) }
     }
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val mapStore = rememberMapStore()
+    val networkStore = remember(context) { NetworkSettings(context) }
     var maps by remember { mutableStateOf(MapSettings()) }
     var useMapy by remember { mutableStateOf(false) }
     var mapKey by remember { mutableStateOf("") }
     var removeKey by remember { mutableStateOf(false) }
     var mapReadFailed by remember { mutableStateOf(false) }
     var accountReadFailed by remember { mutableStateOf(false) }
+    var savedTimeout by remember { mutableIntStateOf(DEFAULT_TIMEOUT_SECONDS) }
+    var timeoutText by remember { mutableStateOf(DEFAULT_TIMEOUT_SECONDS.toString()) }
     var email by remember { mutableStateOf("") }
     var savedEmail by remember { mutableStateOf("") }
     var savedPassword by remember { mutableStateOf(false) }
@@ -68,12 +73,19 @@ internal fun AccountSettings(session: Session, window: Window, close: () -> Unit
                 useMapy = it.enabled
             }
             .onFailure { mapReadFailed = true }
+        runCatching { withContext(Dispatchers.IO) { networkStore.read() } }
+            .onSuccess {
+                savedTimeout = it
+                timeoutText = it.toString()
+            }
         busy = false
     }
 
     fun applyChanges() {
         val changeAccount = !reset && (email.trim() != savedEmail || password.isNotEmpty())
         val changeMap = !reset && (removeKey || mapKey.isNotEmpty() || useMapy != maps.enabled)
+        val parsedTimeout = parseTimeoutSeconds(timeoutText)
+        val changeTimeout = !reset && timeoutText.trim() != savedTimeout.toString()
         if (changeAccount && !Patterns.EMAIL_ADDRESS.matcher(email.trim()).matches()) {
             error = "Проверьте адрес электронной почты."
             return
@@ -90,6 +102,10 @@ internal fun AccountSettings(session: Session, window: Window, close: () -> Unit
             error = "Проверьте API-ключ Mapy.com. В нём не должно быть пробелов и кириллицы."
             return
         }
+        if (changeTimeout && parsedTimeout == null) {
+            error = "Введите таймаут от $MIN_TIMEOUT_SECONDS до $MAX_TIMEOUT_SECONDS секунд."
+            return
+        }
         busy = true
         scope.launch {
             runCatching {
@@ -102,6 +118,10 @@ internal fun AccountSettings(session: Session, window: Window, close: () -> Unit
                     if (changeMap) {
                         val record = maps.updated(useMapy, mapKey, removeKey).record
                         if (record == null) mapStore.delete() else mapStore.save(record)
+                    }
+                    if (changeTimeout && parsedTimeout != null) {
+                        networkStore.save(parsedTimeout)
+                        Workouts.setTimeout(parsedTimeout)
                     }
                 }
             }.onSuccess {
@@ -194,6 +214,15 @@ internal fun AccountSettings(session: Session, window: Window, close: () -> Unit
                         Text(if (removeKey) "Вернуть ключ" else "Удалить ключ Mapy.com")
                     }
                 }
+                HorizontalDivider(Modifier.padding(top = 8.dp), color = colors.outlineVariant)
+                Text("Таймаут запросов", Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleMedium)
+                CompactTextField(timeoutText, { timeoutText = it.filter(Char::isDigit).take(3); error = "" },
+                    "Таймаут (секунды)", enabled = !busy,
+                    isError = timeoutText.isNotEmpty() && parseTimeoutSeconds(timeoutText) == null,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done))
+                Text("От $MIN_TIMEOUT_SECONDS до $MAX_TIMEOUT_SECONDS сек (по умолчанию $DEFAULT_TIMEOUT_SECONDS). " +
+                    "Увеличьте, если детали сегмента или тренировки не успевают загрузиться.",
+                    style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             }
         }
     }

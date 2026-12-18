@@ -41,11 +41,14 @@ internal class SegmentTrace(
 internal class SegmentStreams(
     private val distance: List<Double?>, private val time: List<Double?>, private val altitude: List<Double?>,
     private val heart: List<Double?>, private val watts: List<Double?>, val estimated: Boolean,
-    private val level: List<Double?> = emptyList(), private val resting: BooleanArray = booleanArrayOf()
+    private val level: List<Double?> = emptyList(), private val resting: BooleanArray = booleanArrayOf(),
+    private val temp: List<Double?> = emptyList(), private val cadence: List<Double?> = emptyList()
 ) {
     fun meters(index: Int) = distance.getOrNull(index)
 
-    fun interval(range: IntRange) = intervalStats(range, time, watts, heart, level, resting)
+    fun interval(range: IntRange) = intervalStats(range, time, watts, heart, level, resting, temp, cadence)
+
+    fun full(): SegmentTrace? = if (distance.size < 2) null else section(0 until distance.size)
 
     fun section(range: IntRange?): SegmentTrace? {
         if (range == null || range.first < 0 || range.last !in distance.indices || range.first >= range.last) return null

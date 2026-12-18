@@ -5,11 +5,17 @@ import java.util.Locale
 import kotlin.math.*
 
 internal data class Point(val meters: Double, val value: Double)
+// temperature in °C and cadence in revolutions or strides per minute, as the streams give them.
 internal data class Split(
     val meters: Double, val pace: Double, val elevation: Int?, val pulse: Int?, val start: Double = 0.0,
     val power: Double? = null, val climb: Int? = null, val descent: Int? = null,
-    val seconds: Double = pace * meters / 1000
-)
+    val seconds: Double = pace * meters / 1000, val temperature: Double? = null, val cadence: Double? = null
+) {
+    // Net grade as a fraction. Lap grade or the end-to-start height, else the measured climb minus descent.
+    val grade get() = meters.takeIf { it >= 50 }?.let { length ->
+        (elevation?.toDouble() ?: climb?.let { up -> descent?.let { down -> (up - down).toDouble() } })?.div(length)
+    }
+}
 // The best window of a given moving time or length, with the distance and time it covered.
 internal data class Effort(val seconds: Double, val value: Double, val meters: Double = 0.0)
 internal data class Curves(val pace: List<Effort>, val heartHigh: List<Effort>, val heartLow: List<Effort>,
@@ -103,7 +109,7 @@ internal fun parseLaps(body: String, streams: SegmentStreams? = null): Profile? 
             heights += Point(distance + meters, heights.last().value + delta)
         }
         splits += Split(meters, value, delta?.roundToInt(), hr?.roundToInt(), distance, watts,
-            stats?.climbMeters, stats?.descentMeters, seconds)
+            stats?.climbMeters, stats?.descentMeters, seconds, stats?.temperature, stats?.cadence)
         val midpoint = distance + meters / 2
         if (meters > 0) pace += Point(midpoint, value)
         if (watts != null) {
@@ -153,7 +159,7 @@ internal fun sampleLaps(profile: Profile): List<Split> {
         val start = requireNotNull(streams.meters(first))
         val meters = requireNotNull(streams.meters(last)) - start
         Split(meters, stats.seconds * 1000 / meters, null, stats.pulse, start, stats.power,
-            stats.climbMeters, stats.descentMeters)
+            stats.climbMeters, stats.descentMeters, temperature = stats.temperature, cadence = stats.cadence)
     }
 }
 
@@ -168,12 +174,19 @@ internal class SplitBucket {
     private var climb = 0.0
     private var descent = 0.0
     private var heights = false
+    private var warmth = 0.0
+    private var warmed = 0.0
+    private var steps = 0.0
+    private var stepping = 0.0
     val pulse get() = if (measured > 0) (beats / measured).roundToInt() else null
     val power get() = if (powered > 0) joules / powered else null
     val climbMeters get() = climb.takeIf { heights }?.roundToInt()
     val descentMeters get() = descent.takeIf { heights }?.roundToInt()
+    val temperature get() = if (warmed > 0) warmth / warmed else null
+    // Stops record zero cadence. Average only the time with steps or pedal strokes.
+    val cadence get() = if (stepping > 0) steps / stepping else null
 
-    fun add(dt: Double, hr: Double?, watts: Double?, rise: Double?) {
+    fun add(dt: Double, hr: Double?, watts: Double?, rise: Double?, temp: Double? = null, rate: Double? = null) {
         seconds += dt
         if (hr != null && hr > 0) {
             beats += hr * dt
@@ -187,20 +200,29 @@ internal class SplitBucket {
             heights = true
             if (rise > 0) climb += rise else descent -= rise
         }
+        if (temp != null && temp.isFinite() && temp in -60.0..70.0) {
+            warmth += temp * dt
+            warmed += dt
+        }
+        if (rate != null && rate.isFinite() && rate > 0) {
+            steps += rate * dt
+            stepping += dt
+        }
     }
 }
 
 // Each measurement describes the interval ending at its sample, including zero watts.
 internal fun intervalStats(range: IntRange, time: List<Double?>, watts: List<Double?>,
                            heart: List<Double?> = emptyList(), level: List<Double?> = emptyList(),
-                           resting: BooleanArray = booleanArrayOf()): SplitBucket? {
+                           resting: BooleanArray = booleanArrayOf(), temp: List<Double?> = emptyList(),
+                           cadence: List<Double?> = emptyList()): SplitBucket? {
     if (range.first < 0 || range.last !in time.indices || range.first >= range.last) return null
     val bucket = SplitBucket()
     for (i in range.first + 1..range.last) {
         val dt = if (resting.getOrNull(i) == true) 0.0 else
             ((time[i] ?: continue) - (time[i - 1] ?: continue)).takeIf { it.isFinite() && it >= 0 } ?: continue
         val rise = level.getOrNull(i)?.let { h -> level.getOrNull(i - 1)?.let { h - it } }
-        bucket.add(dt, heart.getOrNull(i), watts.getOrNull(i), rise)
+        bucket.add(dt, heart.getOrNull(i), watts.getOrNull(i), rise, temp.getOrNull(i), cadence.getOrNull(i))
     }
     return bucket
 }
@@ -224,6 +246,8 @@ internal fun parseProfile(body: String, movingSeconds: Int? = null, elapsedSecon
     // Measured power is preferred. Strava estimates watts_calc for some rides.
     val estimated = stream("watts") == null && stream("watts_calc") != null
     val watts = samples(if (estimated) "watts_calc" else "watts").map { it?.takeIf { v -> v >= 0 } }
+    val temp = samples("temp")
+    val cadence = samples("cadence")
     val resting = stream("resting")?.let { values ->
         BooleanArray(values.size()) { i -> values[i].let { it.isJsonPrimitive && it.asBoolean } }
     } ?: booleanArrayOf()
@@ -276,7 +300,7 @@ internal fun parseProfile(body: String, movingSeconds: Int? = null, elapsedSecon
                 val b = if (delta == 0.0) 1.0 else (((index + 1) * width - start) / delta).coerceIn(0.0, 1.0)
                 val seconds = dt * (b - a)
                 val bucket = buckets[index]
-                bucket.add(seconds, hr, w, rise?.times(b - a))
+                bucket.add(seconds, hr, w, rise?.times(b - a), temp.getOrNull(i), cadence.getOrNull(i))
                 if (bucket.startHeight == null) bucket.startHeight = height(a)
                 bucket.endHeight = height(b)
             }
@@ -294,7 +318,7 @@ internal fun parseProfile(body: String, movingSeconds: Int? = null, elapsedSecon
         if (bucket.seconds <= 0 || length < 0.1) return@mapIndexedNotNull null
         val elevation = bucket.startHeight?.let { start -> bucket.endHeight?.let { (it - start).roundToInt() } }
         Split(length, bucket.seconds * 1000 / length, elevation, bucket.pulse, i * 1000.0, bucket.power,
-            bucket.climbMeters, bucket.descentMeters)
+            bucket.climbMeters, bucket.descentMeters, temperature = bucket.temperature, cadence = bucket.cadence)
     }
     val pace = bins.mapIndexedNotNull { i, bin ->
         if (bin.seconds > 0) Point((i + .5) * binWidth, bin.seconds * 1000 / binWidth) else null
@@ -307,7 +331,8 @@ internal fun parseProfile(body: String, movingSeconds: Int? = null, elapsedSecon
         binned(hearts) { it.pulse?.toDouble() }, pace, power = binned(powers) { it.power },
         averagePower = if (powered > 0) (km.sumOf { it.joules } / powered).roundToInt() else null,
         maxPower = powers.maxOfOrNull { it.value }?.roundToInt(), estimatedPower = estimated && powers.isNotEmpty(),
-        streams = if (keepStreams) SegmentStreams(meters, time, altitude, heart, watts, estimated, level, resting) else null,
+        streams = if (keepStreams) SegmentStreams(meters, time, altitude, heart, watts, estimated, level, resting,
+            temp, cadence) else null,
         curves = effortCurves(time, meters, heart, watts) { i -> resting.getOrNull(i) == true },
         clock = bins.runningFold(0.0) { sum, bin -> sum + bin.seconds }.mapIndexed { i, s -> Point(i * binWidth, s) })
 }

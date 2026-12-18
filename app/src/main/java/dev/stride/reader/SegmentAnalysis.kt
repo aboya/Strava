@@ -72,6 +72,8 @@ internal class AnalysisState {
     val traces = mutableStateMapOf<String, SegmentTrace?>()
     // The workout page that the trace is loaded from names the workout and its athlete.
     val pages = mutableStateMapOf<String, Details>()
+    // Replay tracks of attempts, kept while the map is closed and opened again.
+    val paths = mutableStateMapOf<String, AttemptPath>()
 
     fun attempts(selected: SegmentEffort, previous: SegmentEffort?) = order ?: listOfNotNull(selected, previous)
 
@@ -94,12 +96,17 @@ private fun gapSeconds(delta: Double): String {
 
 internal suspend fun previousTrace(previous: SegmentEffort, page: Details, profile: Profile?, mine: Boolean = true,
                                    segmentId: String? = null,
+                                   wholeActivity: Boolean = false,
                                    loaded: (Details) -> Unit = {}): SegmentTrace? {
     val id = Workouts.segmentActivity(previous)
     val same = id == page.workout.id
     val details = if (same) page else ActivityApi.details(previous.workout(id, page.workout.sport, mine))
     Workouts.keepAvatar(details.workout)
     loaded(details)
+    if (wholeActivity) {
+        val source = if (same) profile else ActivityApi.profile(details.workout, details.streams, keepStreams = true)
+        return source?.streams?.full()
+    }
     val match = if (segmentId != null) details.matchSegment(segmentId, previous)
         else details.segments.firstOrNull { it.segment?.effort?.id == previous.id }?.segment
     val range = previous.range ?: match?.effort?.range ?: return null
@@ -109,10 +116,10 @@ internal suspend fun previousTrace(previous: SegmentEffort, page: Details, profi
 
 @Composable
 internal fun SegmentAnalysis(state: AnalysisState, attempts: List<Attempt>, current: SegmentEffort, trace: SegmentTrace?,
-                             complete: Boolean, history: SegmentBoard, page: Details, profile: Profile?,
-                             route: Route?, tiles: TileSource?, demo: Boolean, expired: () -> Unit, segmentId: String,
+                             complete: Boolean, history: SegmentBoard?, page: Details, profile: Profile?,
+                             route: Route?, tiles: TileSource?, demo: Boolean, expired: () -> Unit, segmentId: String?,
                              replace: (Int) -> Unit, reorder: (List<SegmentEffort>) -> Unit,
-                             remove: (SegmentEffort) -> Unit, open: (Attempt) -> Unit) {
+                             remove: (SegmentEffort) -> Unit, open: (Attempt) -> Unit, expand: (() -> Unit)? = null) {
     var loading by remember { mutableStateOf(false) }
     var details by remember { mutableStateOf<Attempt?>(null) }
     // While a row is dragged the list is only previewed. The new order applies on release.
@@ -153,7 +160,9 @@ internal fun SegmentAnalysis(state: AnalysisState, attempts: List<Attempt>, curr
                 }
                 loading = true
                 state.traces[row.id] = try {
-                    previousTrace(row, page, profile, attempt.mine, segmentId) { state.pages[row.id] = it }
+                    previousTrace(row, page, profile, attempt.mine, segmentId, wholeActivity = segmentId == null) {
+                        state.pages[row.id] = it
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: LoginRequired) {
@@ -185,7 +194,7 @@ internal fun SegmentAnalysis(state: AnalysisState, attempts: List<Attempt>, curr
         }
     }
     val map: (@Composable () -> Unit)? = if (route != null && tiles != null || demo) ({
-        RouteMap(route, tiles, null, Modifier.fillMaxWidth().aspectRatio(2f), pins)
+        RouteMap(route, tiles, expand, Modifier.fillMaxWidth().aspectRatio(2f), pins)
     }) else null
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         if (base != null) {
@@ -193,7 +202,7 @@ internal fun SegmentAnalysis(state: AnalysisState, attempts: List<Attempt>, curr
         } else {
             Text("Нет доступных измерений на этом отрезке.", Modifier.padding(16.dp), color = Color.LightGray)
         }
-        if (!history.incomplete) BoardStatus(history, false)
+        if (history != null && !history.incomplete) BoardStatus(history, false)
         if (loading) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
         val shown = preview ?: attempts
         val ids = attempts.map { it.effort.id }
@@ -229,7 +238,7 @@ internal fun SegmentAnalysis(state: AnalysisState, attempts: List<Attempt>, curr
         if (attempts.size < 2 && (complete || state.order != null)) Text(when {
             state.order != null -> "Добавьте попытку для сравнения."
             current.start == null -> "Для сравнения не хватает даты прохождения."
-            history.incomplete -> "В доступной истории нет более раннего результата."
+            history?.incomplete == true -> "В доступной истории нет более раннего результата."
             else -> "Более ранних личных результатов нет."
         }, Modifier.padding(horizontal = 16.dp, vertical = 6.dp), fontSize = 13.sp, lineHeight = 17.sp, color = Color.LightGray)
         if (attempts.size > 1) {
@@ -242,7 +251,8 @@ internal fun SegmentAnalysis(state: AnalysisState, attempts: List<Attempt>, curr
         Spacer(Modifier.height(20.dp))
     }
     details?.let { attempt ->
-        AttemptDialog(attempt, page.workout.sport, demo, expired, { details = null }) { open(attempt) }
+        AttemptDialog(attempt, page.workout.sport, demo, expired, { details = null },
+            heading = if (segmentId == null) "На забеге" else "На сегменте") { open(attempt) }
     }
 }
 
@@ -375,8 +385,8 @@ private fun ComparisonLine(attempt: Attempt, first: Boolean, time: Double?, trac
 private fun gapAmount(delta: Double) = if (abs(delta) < 60) gapSeconds(delta) + " с" else duration(abs(delta))
 
 @Composable
-private fun AttemptDialog(attempt: Attempt, sport: String, demo: Boolean, expired: () -> Unit,
-                          dismiss: () -> Unit, open: () -> Unit) {
+internal fun AttemptDialog(attempt: Attempt, sport: String, demo: Boolean, expired: () -> Unit,
+                          dismiss: () -> Unit, heading: String = "На сегменте", open: () -> Unit) {
     val row = attempt.effort
     var workout by remember(row.id) { mutableStateOf<Workout?>(null) }
     var failed by remember(row.id) { mutableStateOf(false) }
@@ -426,7 +436,7 @@ private fun AttemptDialog(attempt: Attempt, sport: String, demo: Boolean, expire
                     !demo -> LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
                 }
                 HorizontalDivider(Modifier.padding(vertical = 10.dp))
-                Text("На сегменте", fontSize = 13.sp, color = Color.LightGray)
+                Text(heading, fontSize = 13.sp, color = Color.LightGray)
                 DialogValue("Дата", row.day)
                 DialogValue("Время", row.time)
                 DialogValue("Темп", row.pace)

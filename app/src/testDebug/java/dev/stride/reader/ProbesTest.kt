@@ -83,6 +83,27 @@ class ProbesTest {
         assertEquals(3, data["kudos"])
         assertEquals(true, data["hasDevice"])
         assertEquals(w.metrics, data["metrics"])
+        assertEquals(Workouts.timeoutSeconds, data["timeoutSeconds"])
+        assertFalse(Gson().toJson(data).contains("private"))
+    }
+
+    @Test fun matchedReportExcludesPrivateTitlesAndReportsMatchedRuns() {
+        val html = """<html><script>
+            pageView.isPremium(true).similarActivitiesData({
+              "summary":{"effort_count":2,"average_speed":3.0,"min_average_speed":2.8,"max_average_speed":3.2},
+              "trend":{"direction":1,"speeds":[2.8,3.2],"current_activity_index":1},
+              "efforts":[
+                {"activity_id":102,"activity_name":"private run","start_date_local":1797571830,"moving_time":3837,"average_speed":3.2,"trend_speed":3.1,"activity_values":{"values":{"relative_effort":13}}},
+                {"activity_id":101,"activity_name":"private older","start_date_local":1796965041,"moving_time":3982,"average_speed":2.8,"trend_speed":2.9,"activity_values":{"values":{"relative_effort":15}}}
+              ]
+            });
+        </script></html>"""
+        val data = matchedReport(html)
+        assertEquals(true, data["isPremium"])
+        assertEquals(true, data["hasData"])
+        assertEquals(2, data["count"])
+        assertEquals(1, data["trendDirection"])
+        assertEquals(Workouts.timeoutSeconds, data["timeoutSeconds"])
         assertFalse(Gson().toJson(data).contains("private"))
     }
 

@@ -88,6 +88,22 @@ class MediaAndStarsTest {
         assertThrows(IllegalArgumentException::class.java) { UploadTarget.parse(body.replace("https:", "http:"), 1) }
     }
 
+    // A photo used to go out at 2048 px and q94 whatever the metadata response allowed.
+    @Test fun photoStaysWithinTheMetadataLimit() {
+        val host = "strava-photo-uploads-prod.s3-accelerate.amazonaws.com"
+        fun target(limit: String) = UploadTarget.parse(
+            """{"uri":"https://$host/x.jpg","method":"PUT","max_size":$limit,"header":{"Host":"$host","Content-Type":"image/jpeg"}}""", 1)
+        assertEquals(1600, target("1600").photoEdge)
+        assertEquals(1600 * 1024L, target("1600").photoBytes)
+        assertEquals(1200, target("1200").photoEdge)
+        assertEquals(1600, target("4000").photoEdge)
+        // Missing or nonsense values fall back to the value the site sends.
+        assertEquals(1600, target("\"x\"").photoEdge)
+        assertEquals(1600, target("10").photoEdge)
+        assertTrue(jpegQualities().zipWithNext().all { (a, b) -> a > b })
+        assertTrue(jpegQualities().first() < 94)
+    }
+
     @Test fun starChangesAreSharedAndFailureRollsBack() = runBlocking {
         val ack = CompletableDeferred<Unit>()
         var requests = 0

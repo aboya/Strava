@@ -52,6 +52,7 @@ class Session(private val owner: ComponentActivity) {
     private var autoAttempted = false
 
     init {
+        Workouts.setTimeout(NetworkSettings(owner).read())
         Workouts.attach(owner.cacheDir)
         ActivityStore.attach(owner)
     }
