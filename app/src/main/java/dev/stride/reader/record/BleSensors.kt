@@ -14,6 +14,8 @@ import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.Context
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -78,11 +80,12 @@ internal object BlePacketParser {
     fun parseHeartRate(data: ByteArray): Int? {
         if (data.size < 2) return null
         val flags = data[0].toInt() and 0xFF
-        return if ((flags and 0x01) == 0) {
+        val hr = if ((flags and 0x01) == 0) {
             data[1].toInt() and 0xFF
         } else if (data.size >= 3) {
             u16(data, 1)
         } else null
+        return hr?.takeIf { it in 1..250 }
     }
 
     fun parseCsc(data: ByteArray): CscParsed? {
@@ -170,6 +173,10 @@ internal class BleSensorManager(private val context: Context) {
     private val adapter: BluetoothAdapter? get() = manager?.adapter
 
     private val gatts = HashMap<SensorRole, BluetoothGatt>()
+    private val reconnectRunnables = HashMap<SensorRole, Runnable>()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    @Volatile
+    private var keepConnected = false
     private val _info = MutableStateFlow(BleConnectionInfo())
     val info: StateFlow<BleConnectionInfo> = _info.asStateFlow()
 
@@ -189,20 +196,47 @@ internal class BleSensorManager(private val context: Context) {
 
     private var scanCallback: ScanCallback? = null
 
+    fun refreshFreshness() {
+        val now = System.currentTimeMillis()
+        synchronized(lock) {
+            pruneStaleLocked(now)
+        }
+    }
+
+    private fun pruneStaleLocked(now: Long) {
+        fun <T> fresh(pair: Pair<T, Long>?): Pair<T, Long>? = pair?.takeIf { now - it.second <= 5_000L }
+        hrValue = fresh(hrValue)
+        cadValue = fresh(cadValue)
+        pwrValue = fresh(pwrValue)
+        tempValue = fresh(tempValue)
+        bikeSpeedValue = fresh(bikeSpeedValue)
+        runSpeedValue = fresh(runSpeedValue)
+        val cur = _info.value
+        val next = cur.copy(
+            heartRate = hrValue?.first,
+            cadence = cadValue?.first,
+            power = pwrValue?.first,
+            temperatureC = tempValue?.first,
+            bikeSpeedMps = bikeSpeedValue?.first,
+            runSpeedMps = runSpeedValue?.first
+        )
+        if (next != cur) _info.value = next
+    }
+
     fun snapshotAndConsumeBikeDistance(): SensorSnapshot {
         val now = System.currentTimeMillis()
-        fun <T> fresh(pair: Pair<T, Long>?): T? = pair?.takeIf { now - it.second <= 5_000L }?.first
         synchronized(lock) {
+            pruneStaleLocked(now)
             val delta = pendingBikeDistanceDelta
             pendingBikeDistanceDelta = 0.0
             return SensorSnapshot(
-                heartRate = fresh(hrValue),
-                cadence = fresh(cadValue),
-                power = fresh(pwrValue),
-                temperatureC = fresh(tempValue),
-                bikeSpeedMps = fresh(bikeSpeedValue),
+                heartRate = hrValue?.first,
+                cadence = cadValue?.first,
+                power = pwrValue?.first,
+                temperatureC = tempValue?.first,
+                bikeSpeedMps = bikeSpeedValue?.first,
                 bikeDistanceDeltaM = delta.takeIf { it > 0.0 },
-                runSpeedMps = fresh(runSpeedValue)
+                runSpeedMps = runSpeedValue?.first
             )
         }
     }
@@ -212,6 +246,7 @@ internal class BleSensorManager(private val context: Context) {
         val bt = adapter ?: return
         if (!bt.isEnabled) return
         disconnectAll()
+        keepConnected = true
         for (saved in store.all()) {
             val device = runCatching { bt.getRemoteDevice(saved.address) }.getOrNull() ?: continue
             connectDevice(saved.role, device)
@@ -219,7 +254,36 @@ internal class BleSensorManager(private val context: Context) {
     }
 
     @SuppressLint("MissingPermission")
+    private fun scheduleReconnect(role: SensorRole, address: String) {
+        mainHandler.post {
+            synchronized(reconnectRunnables) {
+                reconnectRunnables.remove(role)?.let { mainHandler.removeCallbacks(it) }
+                if (!keepConnected) return@post
+                val runnable = Runnable {
+                    synchronized(reconnectRunnables) { reconnectRunnables.remove(role) }
+                    if (!keepConnected) return@Runnable
+                    val bt = adapter ?: return@Runnable
+                    if (!bt.isEnabled) return@Runnable
+                    val saved = store.get(role) ?: return@Runnable
+                    if (saved.address != address) return@Runnable
+                    val device = runCatching { bt.getRemoteDevice(address) }.getOrNull() ?: return@Runnable
+                    connectDevice(role, device)
+                }
+                reconnectRunnables[role] = runnable
+                mainHandler.postDelayed(runnable, 2_500L)
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
     private fun connectDevice(role: SensorRole, device: BluetoothDevice) {
+        synchronized(reconnectRunnables) {
+            reconnectRunnables.remove(role)?.let { mainHandler.removeCallbacks(it) }
+        }
+        gatts.remove(role)?.let { old ->
+            runCatching { old.disconnect() }
+            runCatching { old.close() }
+        }
         val pendingDescriptors = ArrayDeque<BluetoothGattCharacteristic>()
         val gatt = device.connectGatt(context, false, object : BluetoothGattCallback() {
             override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
@@ -230,7 +294,32 @@ internal class BleSensorManager(private val context: Context) {
                     gatt.discoverServices()
                 } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                     synchronized(lock) {
-                        _info.value = _info.value.copy(connectedRoles = _info.value.connectedRoles - role)
+                        if (gatts[role] === gatt) gatts.remove(role)
+                        if (role == SensorRole.HEART_RATE) hrValue = null
+                        if (role == SensorRole.TEMPERATURE) tempValue = null
+                        if (role == SensorRole.BIKE_SPEED) bikeSpeedValue = null
+                        if (role == SensorRole.STRYD) {
+                            runSpeedValue = null
+                            pwrValue = null
+                            cadValue = null
+                        }
+                        if (role == SensorRole.BIKE_POWER_CADENCE) {
+                            pwrValue = null
+                            cadValue = null
+                        }
+                        _info.value = _info.value.copy(
+                            connectedRoles = _info.value.connectedRoles - role,
+                            heartRate = hrValue?.first,
+                            cadence = cadValue?.first,
+                            power = pwrValue?.first,
+                            temperatureC = tempValue?.first,
+                            bikeSpeedMps = bikeSpeedValue?.first,
+                            runSpeedMps = runSpeedValue?.first
+                        )
+                    }
+                    runCatching { gatt.close() }
+                    if (keepConnected) {
+                        scheduleReconnect(role, device.address)
                     }
                 }
             }
@@ -251,25 +340,24 @@ internal class BleSensorManager(private val context: Context) {
             }
 
             private fun enableNextNotification(gatt: BluetoothGatt) {
-                val ch = pendingDescriptors.removeFirstOrNull() ?: return
-                gatt.setCharacteristicNotification(ch, true)
-                val desc = ch.getDescriptor(BleUuids.CCCD)
-                if (desc != null) {
+                while (true) {
+                    val ch = pendingDescriptors.removeFirstOrNull() ?: return
+                    gatt.setCharacteristicNotification(ch, true)
+                    val desc = ch.getDescriptor(BleUuids.CCCD) ?: continue
                     val value = if ((ch.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0) {
                         BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
                     } else {
                         BluetoothGattDescriptor.ENABLE_INDICATION_VALUE
                     }
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        gatt.writeDescriptor(desc, value)
+                    val started = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        gatt.writeDescriptor(desc, value) == android.bluetooth.BluetoothStatusCodes.SUCCESS
                     } else {
                         @Suppress("DEPRECATION")
                         desc.value = value
                         @Suppress("DEPRECATION")
                         gatt.writeDescriptor(desc)
                     }
-                } else {
-                    enableNextNotification(gatt)
+                    if (started) return
                 }
             }
 
@@ -377,12 +465,28 @@ internal class BleSensorManager(private val context: Context) {
 
     @SuppressLint("MissingPermission")
     fun disconnectAll() {
+        keepConnected = false
+        mainHandler.removeCallbacksAndMessages(null)
+        synchronized(reconnectRunnables) {
+            reconnectRunnables.clear()
+        }
         gatts.values.forEach { gatt ->
             runCatching { gatt.disconnect() }
             runCatching { gatt.close() }
         }
         gatts.clear()
         synchronized(lock) {
+            hrValue = null
+            cadValue = null
+            pwrValue = null
+            tempValue = null
+            bikeSpeedValue = null
+            runSpeedValue = null
+            pendingBikeDistanceDelta = 0.0
+            prevWheelRevs = null
+            prevWheelTime = null
+            prevCrankRevs = null
+            prevCrankTime = null
             _info.value = BleConnectionInfo()
         }
     }

@@ -2,6 +2,13 @@ package dev.stride.reader.record
 
 import android.content.Context
 
+internal const val DEFAULT_GPS_POLL_SECONDS = 1
+internal const val MIN_GPS_POLL_SECONDS = 1
+internal const val MAX_GPS_POLL_SECONDS = 60
+
+internal fun parseGpsPollSeconds(raw: String): Int? =
+    raw.trim().toIntOrNull()?.takeIf { it in MIN_GPS_POLL_SECONDS..MAX_GPS_POLL_SECONDS }
+
 internal enum class SensorRole(val label: String, val primaryServiceUuid: String) {
     HEART_RATE("Пульсометр", "0000180d-0000-1000-8000-00805f9b34fb"),
     BIKE_SPEED("Датчик скорости (вело)", "00001816-0000-1000-8000-00805f9b34fb"),
@@ -47,4 +54,16 @@ internal class SensorStore(context: Context) {
     fun setWheelCircumferenceMm(mm: Int) {
         prefs.edit().putInt("wheel_circumference_mm", mm.coerceIn(500, 3500)).apply()
     }
+
+    fun gpsPollSeconds(): Int =
+        prefs.getInt("gps_poll_seconds", DEFAULT_GPS_POLL_SECONDS)
+            .coerceIn(MIN_GPS_POLL_SECONDS, MAX_GPS_POLL_SECONDS)
+
+    fun setGpsPollSeconds(seconds: Int) {
+        prefs.edit()
+            .putInt("gps_poll_seconds", seconds.coerceIn(MIN_GPS_POLL_SECONDS, MAX_GPS_POLL_SECONDS))
+            .apply()
+    }
+
+    fun gpsPollIntervalMs(): Long = gpsPollSeconds() * 1_000L
 }

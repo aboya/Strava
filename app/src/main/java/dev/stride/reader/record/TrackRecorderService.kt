@@ -16,13 +16,16 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.location.Location
-import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Build
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import androidx.core.location.LocationListenerCompat
+import androidx.core.location.LocationManagerCompat
+import androidx.core.location.LocationRequestCompat
 import dev.stride.reader.MainActivity
 import dev.stride.reader.MapPoint
 import dev.stride.reader.R
@@ -37,7 +40,83 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.util.Locale
 import kotlin.math.sqrt
+
+internal data class RecordingNotificationContent(
+    val title: String,
+    val summaryText: String,
+    val expandedText: String
+)
+
+internal fun formatRecordingClock(ms: Long): String {
+    val totalSec = (ms / 1000L).coerceAtLeast(0L)
+    val h = totalSec / 3600L
+    val m = (totalSec % 3600L) / 60L
+    val s = totalSec % 60L
+    return String.format(Locale.US, "%02d:%02d:%02d", h, m, s)
+}
+
+internal fun buildRecordingNotificationContent(
+    phase: RecordingPhase,
+    sport: WorkoutSport,
+    elapsedMs: Long,
+    distanceMeters: Double,
+    heartRate: Int?,
+    cadence: Int?,
+    power: Int?,
+    temperatureC: Int?,
+    connectedSensors: Set<SensorRole>,
+    configuredSensors: Set<SensorRole>
+): RecordingNotificationContent {
+    val title = when (phase) {
+        RecordingPhase.RECORDING -> "Запись · ${sport.label}"
+        RecordingPhase.PAUSED -> "Пауза · ${sport.label}"
+        RecordingPhase.IDLE -> "Stride"
+    }
+    val clock = formatRecordingClock(elapsedMs)
+    val dist = String.format(Locale.US, "%.2f км", distanceMeters / 1000.0)
+    val hrChip = when {
+        heartRate != null -> "♥ $heartRate"
+        SensorRole.HEART_RATE in connectedSensors || SensorRole.HEART_RATE in configuredSensors -> "♥ —"
+        else -> null
+    }
+    val roles = (configuredSensors + connectedSensors).toList()
+    val summaryParts = buildList {
+        add(clock)
+        add(dist)
+        if (hrChip != null) add(hrChip)
+        if (roles.isNotEmpty()) add("датч. ${connectedSensors.size}/${roles.size}")
+    }
+    val sensorDetails = if (roles.isEmpty()) {
+        "Датчики: нет"
+    } else {
+        val items = roles.map { role ->
+            val connected = role in connectedSensors
+            when (role) {
+                SensorRole.HEART_RATE -> if (connected) "Пульс ${heartRate?.toString() ?: "—"}" else "Пульс (поиск)"
+                SensorRole.BIKE_POWER_CADENCE -> if (connected) {
+                    val p = power?.let { "$it Вт" } ?: "—"
+                    val c = cadence?.let { " / $it об" } ?: ""
+                    "Мощность $p$c"
+                } else "Мощность (поиск)"
+                SensorRole.STRYD -> if (connected) {
+                    val p = power?.let { "$it Вт" } ?: "ожидание"
+                    "Stryd $p"
+                } else "Stryd (поиск)"
+                SensorRole.BIKE_SPEED -> if (connected) "Велоскорость" else "Велоскорость (поиск)"
+                SensorRole.TEMPERATURE -> if (connected) "Темп. ${temperatureC?.let { "$it°C" } ?: "—"}" else "Темп. (поиск)"
+            }
+        }
+        "Датчики: ${items.joinToString(", ")}"
+    }
+    val expandedLine1 = listOfNotNull(clock, dist, hrChip?.let { "Пульс: ${heartRate?.toString() ?: "—"}" }).joinToString(" · ")
+    return RecordingNotificationContent(
+        title = title,
+        summaryText = summaryParts.joinToString(" · "),
+        expandedText = "$expandedLine1\n$sensorDetails"
+    )
+}
 
 internal enum class RecordingPhase { IDLE, RECORDING, PAUSED }
 
@@ -65,6 +144,19 @@ internal data class RecordingState(
 internal object TrackRecorder {
     private val _state = MutableStateFlow(RecordingState())
     val state: StateFlow<RecordingState> = _state.asStateFlow()
+
+    @Volatile
+    internal var serviceRunning: Boolean = false
+        private set
+
+    @Volatile
+    internal var lastNotificationSummary: String? = null
+        private set
+
+    internal fun setServiceStatus(running: Boolean, summary: String? = lastNotificationSummary) {
+        serviceRunning = running
+        lastNotificationSummary = if (running) summary else null
+    }
 
     internal fun update(transform: (RecordingState) -> RecordingState) {
         _state.value = transform(_state.value)
@@ -113,6 +205,13 @@ internal object TrackRecorder {
         }
         ContextCompat.startForegroundService(context, intent)
     }
+
+    fun reloadSettings(context: Context) {
+        if (_state.value.phase == RecordingPhase.IDLE) return
+        context.startService(Intent(context, TrackRecorderService::class.java).apply {
+            action = TrackRecorderService.ACTION_RELOAD_SETTINGS
+        })
+    }
 }
 
 internal class TrackRecorderService : Service(), SensorEventListener {
@@ -122,9 +221,12 @@ internal class TrackRecorderService : Service(), SensorEventListener {
         const val ACTION_RESUME = "dev.stride.reader.record.RESUME"
         const val ACTION_STOP = "dev.stride.reader.record.STOP"
         const val ACTION_RESUME_LAST = "dev.stride.reader.record.RESUME_LAST"
+        const val ACTION_RELOAD_SETTINGS = "dev.stride.reader.record.RELOAD_SETTINGS"
+        const val ACTION_REFRESH_NOTIF = "dev.stride.reader.record.REFRESH_NOTIF"
         const val EXTRA_SPORT = "sport"
-        private const val CHANNEL_ID = "stride_recording"
-        private const val NOTIF_ID = 4101
+        private const val LEGACY_CHANNEL_ID = "stride_recording"
+        private const val CHANNEL_ID = "stride_recording_live"
+        const val NOTIF_ID = 4101
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -133,7 +235,9 @@ internal class TrackRecorderService : Service(), SensorEventListener {
 
     private lateinit var locationManager: LocationManager
     private lateinit var sensorManager: SensorManager
+    private lateinit var sensorStore: SensorStore
     private lateinit var ble: BleSensorManager
+    private var wakeLock: PowerManager.WakeLock? = null
 
     private var fileHandle: FitFileHandle? = null
     private var fitWriter: FitWriter? = null
@@ -142,6 +246,8 @@ internal class TrackRecorderService : Service(), SensorEventListener {
 
     private var activeStartWallMs = 0L
     private var accumulatedTimerMs = 0L
+    @Volatile
+    private var gpsPollMs = 1_000L
 
     // Compass & Accelerometer state
     private var rotationSensor: Sensor? = null
@@ -155,21 +261,18 @@ internal class TrackRecorderService : Service(), SensorEventListener {
     private var lastAccelMotionMs = 0L
     private var hasMotionSensor = false
     private var sensorsActive = false
+    private var locationActive = false
 
-    private val locationListener = object : LocationListener {
-        override fun onLocationChanged(location: Location) {
-            handleLocation(location)
-        }
-        @Deprecated("Deprecated in Java")
-        override fun onStatusChanged(provider: String?, status: Int, extras: android.os.Bundle?) {}
-        override fun onProviderEnabled(provider: String) {}
-        override fun onProviderDisabled(provider: String) {}
+    private val locationListener = LocationListenerCompat { location ->
+        handleLocation(location)
     }
 
     override fun onCreate() {
         super.onCreate()
         locationManager = getSystemService(LocationManager::class.java)
         sensorManager = getSystemService(SensorManager::class.java)
+        sensorStore = SensorStore(this)
+        gpsPollMs = sensorStore.gpsPollIntervalMs()
         ble = BleSensorManager(this)
         rotationSensor = sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
         accelSensor = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
@@ -189,22 +292,63 @@ internal class TrackRecorderService : Service(), SensorEventListener {
                 val sport = intent.getStringExtra(EXTRA_SPORT)
                     ?.let { runCatching { WorkoutSport.valueOf(it) }.getOrNull() }
                     ?: TrackRecorder.state.value.sport
-                startForegroundWithNotification("Запись: ${sport.label}")
+                gpsPollMs = sensorStore.gpsPollIntervalMs()
+                acquireWakeLock()
+                startForegroundWithNotification(
+                    phaseOverride = RecordingPhase.RECORDING,
+                    sportOverride = sport
+                )
                 beginNewRecording(sport)
             }
             ACTION_RESUME_LAST -> {
-                startForegroundWithNotification("Продолжение записи…")
+                gpsPollMs = sensorStore.gpsPollIntervalMs()
+                acquireWakeLock()
+                startForegroundWithNotification(phaseOverride = RecordingPhase.RECORDING)
                 resumeLastRecording()
             }
             ACTION_PAUSE -> pauseRecording()
             ACTION_RESUME -> resumeRecording()
             ACTION_STOP -> stopRecording()
+            ACTION_RELOAD_SETTINGS -> {
+                val updated = sensorStore.gpsPollIntervalMs()
+                if (updated != gpsPollMs) {
+                    gpsPollMs = updated
+                    if (sensorsActive) {
+                        restartLocationUpdates()
+                    }
+                }
+            }
+            ACTION_REFRESH_NOTIF -> {
+                if (TrackRecorder.state.value.phase != RecordingPhase.IDLE) {
+                    updateNotification()
+                }
+            }
         }
         return START_STICKY
     }
 
-    private fun startForegroundWithNotification(text: String) {
-        val notif = buildNotification(text)
+    @SuppressLint("WakelockTimeout")
+    private fun acquireWakeLock() {
+        if (wakeLock?.isHeld == true) return
+        val pm = getSystemService(PowerManager::class.java) ?: return
+        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Stride:TrackRecorder").apply {
+            setReferenceCounted(false)
+            acquire(12 * 60 * 60 * 1000L)
+        }
+    }
+
+    private fun releaseWakeLock() {
+        runCatching {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
+        }
+        wakeLock = null
+    }
+
+    private fun startForegroundWithNotification(
+        phaseOverride: RecordingPhase? = null,
+        sportOverride: WorkoutSport? = null
+    ) {
+        val (notif, content) = buildNotification(phaseOverride, sportOverride)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -218,6 +362,7 @@ internal class TrackRecorderService : Service(), SensorEventListener {
         } else {
             startForeground(NOTIF_ID, notif)
         }
+        TrackRecorder.setServiceStatus(true, content.summaryText)
     }
 
     private fun beginNewRecording(sport: WorkoutSport) {
@@ -253,10 +398,12 @@ internal class TrackRecorderService : Service(), SensorEventListener {
                 scope.launch(Dispatchers.Main.immediate) {
                     ensureSensorsAndPollingActive()
                     startTimerLoop()
-                    updateNotification("Запись: ${sport.label}")
+                    updateNotification()
                 }
             }.onFailure { err ->
                 TrackRecorder.update { it.copy(error = err.message ?: "Ошибка создания FIT-файла") }
+                TrackRecorder.setServiceStatus(false, null)
+                releaseWakeLock()
                 stopSelf()
             }
         }
@@ -308,10 +455,12 @@ internal class TrackRecorderService : Service(), SensorEventListener {
                 scope.launch(Dispatchers.Main.immediate) {
                     ensureSensorsAndPollingActive()
                     startTimerLoop()
-                    updateNotification("Запись: ${summary.sport.label}")
+                    updateNotification()
                 }
             }.onFailure { err ->
                 TrackRecorder.update { it.copy(error = err.message ?: "Не удалось открыть последний файл") }
+                TrackRecorder.setServiceStatus(false, null)
+                releaseWakeLock()
                 stopSelf()
             }
         }
@@ -329,12 +478,13 @@ internal class TrackRecorderService : Service(), SensorEventListener {
         }
         // Keep foreground service, GPS, and BLE sensors hot!
         TrackRecorder.update { it.copy(phase = RecordingPhase.PAUSED, elapsedMs = accumulatedTimerMs) }
-        updateNotification("Пауза: ${state.sport.label} (датчики активны)")
+        updateNotification()
     }
 
     private fun resumeRecording() {
         val state = TrackRecorder.state.value
         if (state.phase != RecordingPhase.PAUSED) return
+        acquireWakeLock()
         activeStartWallMs = System.currentTimeMillis()
         scope.launch(Dispatchers.IO) {
             synchronized(fitLock) {
@@ -343,13 +493,14 @@ internal class TrackRecorderService : Service(), SensorEventListener {
         }
         TrackRecorder.update { it.copy(phase = RecordingPhase.RECORDING) }
         startTimerLoop()
-        updateNotification("Запись: ${state.sport.label}")
+        updateNotification()
     }
 
     private fun stopRecording() {
         timerJob?.cancel()
         bleCollectJob?.cancel()
         stopSensorsAndPolling()
+        releaseWakeLock()
         val endMs = System.currentTimeMillis()
         scope.launch(Dispatchers.IO) {
             synchronized(fitLock) {
@@ -362,9 +513,14 @@ internal class TrackRecorderService : Service(), SensorEventListener {
                     phase = RecordingPhase.IDLE,
                     currentFile = null,
                     lastFile = latest ?: it.lastFile,
-                    connectedSensors = emptySet()
+                    connectedSensors = emptySet(),
+                    heartRate = null,
+                    cadence = null,
+                    power = null,
+                    temperatureC = null
                 )
             }
+            TrackRecorder.setServiceStatus(false, null)
             scope.launch(Dispatchers.Main.immediate) {
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
@@ -379,18 +535,50 @@ internal class TrackRecorderService : Service(), SensorEventListener {
     }
 
     @SuppressLint("MissingPermission")
+    private fun startLocationUpdates() {
+        if (locationActive) return
+        val fineGranted = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+        if (!fineGranted) return
+        val provider = when {
+            locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER) -> LocationManager.GPS_PROVIDER
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                locationManager.isProviderEnabled(LocationManager.FUSED_PROVIDER) -> LocationManager.FUSED_PROVIDER
+            locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER) -> LocationManager.NETWORK_PROVIDER
+            else -> null
+        } ?: return
+        val request = LocationRequestCompat.Builder(gpsPollMs)
+            .setQuality(LocationRequestCompat.QUALITY_HIGH_ACCURACY)
+            .setMinUpdateIntervalMillis(gpsPollMs)
+            .setMinUpdateDistanceMeters(0f)
+            .build()
+        LocationManagerCompat.requestLocationUpdates(
+            locationManager,
+            provider,
+            request,
+            ContextCompat.getMainExecutor(this),
+            locationListener
+        )
+        locationActive = true
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun stopLocationUpdates() {
+        if (!locationActive) return
+        locationActive = false
+        runCatching { LocationManagerCompat.removeUpdates(locationManager, locationListener) }
+    }
+
+    private fun restartLocationUpdates() {
+        stopLocationUpdates()
+        startLocationUpdates()
+    }
+
+    @SuppressLint("MissingPermission")
     private fun ensureSensorsAndPollingActive() {
         if (sensorsActive) return
         sensorsActive = true
-        val fineGranted = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) ==
-            PackageManager.PERMISSION_GRANTED
-        if (fineGranted) {
-            if (locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                locationManager.requestLocationUpdates(
-                    LocationManager.GPS_PROVIDER, 1000L, 0f, locationListener, Looper.getMainLooper()
-                )
-            }
-        }
+        startLocationUpdates()
         rotationSensor?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_UI) }
         accelSensor?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL) }
         linearAccelSensor?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL) }
@@ -414,6 +602,9 @@ internal class TrackRecorderService : Service(), SensorEventListener {
                         temperatureC = info.temperatureC
                     )
                 }
+                if (TrackRecorder.state.value.phase == RecordingPhase.PAUSED) {
+                    updateNotification()
+                }
             }
         }
     }
@@ -421,7 +612,7 @@ internal class TrackRecorderService : Service(), SensorEventListener {
     private fun stopSensorsAndPolling() {
         if (!sensorsActive) return
         sensorsActive = false
-        runCatching { locationManager.removeUpdates(locationListener) }
+        stopLocationUpdates()
         runCatching { sensorManager.unregisterListener(this) }
         ble.disconnectAll()
     }
@@ -430,8 +621,10 @@ internal class TrackRecorderService : Service(), SensorEventListener {
         timerJob?.cancel()
         timerJob = scope.launch {
             while (TrackRecorder.state.value.phase == RecordingPhase.RECORDING) {
+                ble.refreshFreshness()
                 val total = accumulatedTimerMs + (System.currentTimeMillis() - activeStartWallMs).coerceAtLeast(0L)
                 TrackRecorder.update { it.copy(elapsedMs = total) }
+                updateNotification()
                 delay(1_000L)
             }
         }
@@ -442,8 +635,9 @@ internal class TrackRecorderService : Service(), SensorEventListener {
         val state = TrackRecorder.state.value
         val prevLoc = state.points.lastOrNull()
         val bearing = when {
-            location.hasBearing() && location.speed > 0.5f -> location.bearing
-            prevLoc != null && GeoMath.distanceMeters(prevLoc.lat, prevLoc.lon, location.latitude, location.longitude) > 2.0 ->
+            location.hasBearing() && location.speed > 0.8f -> location.bearing
+            prevLoc != null && location.speed > 0.8f &&
+                GeoMath.distanceMeters(prevLoc.lat, prevLoc.lon, location.latitude, location.longitude) > 3.5 ->
                 GeoMath.bearingDegrees(prevLoc.lat, prevLoc.lon, location.latitude, location.longitude)
             else -> state.trackBearingDeg
         }
@@ -467,6 +661,7 @@ internal class TrackRecorderService : Service(), SensorEventListener {
             bearingDeg = if (location.hasBearing()) location.bearing else null
         )
         val sensors = ble.snapshotAndConsumeBikeDistance()
+        val pollMs = gpsPollMs
 
         scope.launch(Dispatchers.IO) {
             var updatedPoints: List<FitRecord>? = null
@@ -474,7 +669,7 @@ internal class TrackRecorderService : Service(), SensorEventListener {
             var speed = 0.0
             synchronized(fitLock) {
                 val writer = fitWriter ?: return@synchronized
-                val (accepted, splineUpdates) = filter.offer(sample, state.sport, sensors, accelMoving)
+                val (accepted, splineUpdates) = filter.offer(sample, state.sport, sensors, accelMoving, pollMs)
                 if (accepted != null) {
                     writer.appendRecord(accepted)
                     for ((idx, fixed) in splineUpdates) {
@@ -522,14 +717,14 @@ internal class TrackRecorderService : Service(), SensorEventListener {
                         event.values[1] * event.values[1] +
                         event.values[2] * event.values[2]
                 )
-                if (mag > 0.35f) lastAccelMotionMs = now
+                if (mag > 1.1f) lastAccelMotionMs = now
             }
             Sensor.TYPE_ACCELEROMETER -> {
                 System.arraycopy(event.values, 0, lastAccel, 0, 3)
                 hasAccel = true
                 if (linearAccelSensor == null) {
                     val mag = sqrt(lastAccel[0] * lastAccel[0] + lastAccel[1] * lastAccel[1] + lastAccel[2] * lastAccel[2])
-                    if (kotlin.math.abs(mag - 9.81f) > 0.45f) lastAccelMotionMs = now
+                    if (kotlin.math.abs(mag - 9.81f) > 1.2f) lastAccelMotionMs = now
                 }
                 if (rotationSensor == null && hasMag) updateFallbackCompass()
             }
@@ -556,37 +751,99 @@ internal class TrackRecorderService : Service(), SensorEventListener {
 
     private fun createNotificationChannel() {
         val nm = getSystemService(NotificationManager::class.java) ?: return
+        runCatching { nm.deleteNotificationChannel(LEGACY_CHANNEL_ID) }
         if (nm.getNotificationChannel(CHANNEL_ID) == null) {
-            nm.createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, "Запись тренировки", NotificationManager.IMPORTANCE_LOW)
-            )
+            val ch = NotificationChannel(CHANNEL_ID, "Запись тренировки", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                description = "Постоянное уведомление с метриками и управлением во время записи трека"
+                setSound(null, null)
+                enableVibration(false)
+                setShowBadge(false)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            }
+            nm.createNotificationChannel(ch)
         }
     }
 
-    private fun buildNotification(text: String): Notification {
-        val pi = PendingIntent.getActivity(
+    private fun serviceActionPendingIntent(action: String, requestCode: Int): PendingIntent {
+        val intent = Intent(this, TrackRecorderService::class.java).apply { this.action = action }
+        return PendingIntent.getService(
+            this,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+    }
+
+    private fun buildNotification(
+        phaseOverride: RecordingPhase? = null,
+        sportOverride: WorkoutSport? = null
+    ): Pair<Notification, RecordingNotificationContent> {
+        val state = TrackRecorder.state.value
+        val phase = phaseOverride ?: state.phase
+        val sport = sportOverride ?: state.sport
+        val configuredRoles = sensorStore.all().map { it.role }.toSet()
+        val content = buildRecordingNotificationContent(
+            phase = phase,
+            sport = sport,
+            elapsedMs = state.elapsedMs,
+            distanceMeters = state.distanceMeters,
+            heartRate = state.heartRate,
+            cadence = state.cadence,
+            power = state.power,
+            temperatureC = state.temperatureC,
+            connectedSensors = state.connectedSensors,
+            configuredSensors = configuredRoles
+        )
+        val openAppPi = PendingIntent.getActivity(
             this, 0,
             Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val refreshPi = serviceActionPendingIntent(ACTION_REFRESH_NOTIF, 104)
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stride)
-            .setContentTitle("Stride")
-            .setContentText(text)
+            .setContentTitle(content.title)
+            .setContentText(content.summaryText)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(content.expandedText))
             .setOngoing(true)
-            .setContentIntent(pi)
-            .build()
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setShowWhen(false)
+            .setCategory(NotificationCompat.CATEGORY_WORKOUT)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .setContentIntent(openAppPi)
+            .setDeleteIntent(refreshPi)
+
+        when (phase) {
+            RecordingPhase.RECORDING -> {
+                builder.addAction(0, "Пауза", serviceActionPendingIntent(ACTION_PAUSE, 101))
+                builder.addAction(0, "Стоп", serviceActionPendingIntent(ACTION_STOP, 103))
+            }
+            RecordingPhase.PAUSED -> {
+                builder.addAction(0, "Старт", serviceActionPendingIntent(ACTION_RESUME, 102))
+                builder.addAction(0, "Стоп", serviceActionPendingIntent(ACTION_STOP, 103))
+            }
+            RecordingPhase.IDLE -> Unit
+        }
+        val notif = builder.build()
+        notif.flags = notif.flags or Notification.FLAG_NO_CLEAR or Notification.FLAG_ONGOING_EVENT
+        return notif to content
     }
 
-    private fun updateNotification(text: String) {
+    private fun updateNotification() {
         val nm = getSystemService(NotificationManager::class.java) ?: return
-        nm.notify(NOTIF_ID, buildNotification(text))
+        val (notif, content) = buildNotification()
+        TrackRecorder.setServiceStatus(true, content.summaryText)
+        nm.notify(NOTIF_ID, notif)
     }
 
     override fun onDestroy() {
         timerJob?.cancel()
         bleCollectJob?.cancel()
         stopSensorsAndPolling()
+        releaseWakeLock()
+        TrackRecorder.setServiceStatus(false, null)
         scope.cancel()
         super.onDestroy()
     }

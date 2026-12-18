@@ -62,6 +62,10 @@ internal class TrackFilter(
     private var totalDistance = initialDistanceMeters
     private var smoothedGpsSpeed = initialRecords.lastOrNull()?.speedMps ?: 0.0
     private var lastFix: GpsSample? = null
+    private var estLat: Double = initialRecords.lastOrNull()?.lat ?: Double.NaN
+    private var estLon: Double = initialRecords.lastOrNull()?.lon ?: Double.NaN
+    private var lastEstSampleMs: Long = initialRecords.lastOrNull()?.timestampMs ?: 0L
+    private var movingStreak: Int = 0
     private var lastSplineRunMs = initialRecords.firstOrNull()?.timestampMs ?: 0L
 
     fun currentPoints(): List<FitRecord> = points.toList()
@@ -106,10 +110,11 @@ internal class TrackFilter(
         sample: GpsSample,
         sport: WorkoutSport,
         sensors: SensorSnapshot,
-        accelMoving: Boolean?
+        accelMoving: Boolean?,
+        pollIntervalMs: Long = 1_000L
     ): Pair<FitRecord?, List<Pair<Int, FitRecord>>> {
-        // 1. Accuracy gate: strictly < 10m.
-        if (sample.accuracyMeters.isNaN() || sample.accuracyMeters >= 10f) {
+        // 1. Accuracy gate: keep <= 20m to avoid multipath jumps under buildings/trees.
+        if (sample.accuracyMeters.isNaN() || sample.accuracyMeters > 20f) {
             return null to emptyList()
         }
 
@@ -130,44 +135,102 @@ internal class TrackFilter(
             )
             points.add(first)
             lastFix = sample
+            estLat = sample.lat
+            estLon = sample.lon
+            lastEstSampleMs = sample.timestampMs
             lastSplineRunMs = sample.timestampMs
             return first to emptyList()
         }
 
         val dtMs = sample.timestampMs - lastRecorded.timestampMs
-        // 2. Max 1 point per second.
-        if (dtMs < 1_000L) return null to emptyList()
+        // 2. Respect configured GPS polling cadence with 15% clock jitter tolerance.
+        val minGapMs = (pollIntervalMs * 0.85).toLong().coerceAtLeast(500L)
+        if (dtMs < minGapMs) return null to emptyList()
 
-        val gpsDeltaM = GeoMath.distanceMeters(lastRecorded.lat, lastRecorded.lon, sample.lat, sample.lon)
+        val rawDeltaM = GeoMath.distanceMeters(lastRecorded.lat, lastRecorded.lon, sample.lat, sample.lon)
         val dtSec = dtMs / 1000.0
+        val rawGeoSpeed = rawDeltaM / dtSec
+
+        // 3. Sport-aware spike & GPS-speed consistency rejection.
+        val maxSportSpeed = when (sport) {
+            WorkoutSport.WALK -> 5.0
+            WorkoutSport.RUN -> 9.5
+            WorkoutSport.BIKE -> 35.0
+        }
+        val dopplerSpeed = sample.gpsSpeedMps?.takeIf { it.isFinite() && it >= 0.0 }
+        if (rawGeoSpeed > maxSportSpeed) {
+            return null to emptyList()
+        }
+        if (dopplerSpeed != null && rawGeoSpeed > maxOf(dopplerSpeed * 2.8, 3.5)) {
+            return null to emptyList()
+        }
+
+        // 4. Stationary drift suppression ("hairball" prevention when standing still).
+        val stepFromLastFix = lastFix?.let {
+            GeoMath.distanceMeters(it.lat, it.lon, sample.lat, sample.lon)
+        } ?: rawDeltaM
+        if (dopplerSpeed != null && dopplerSpeed >= 0.70 && stepFromLastFix >= 0.5) {
+            movingStreak = (movingStreak + 1).coerceAtMost(10)
+        } else {
+            movingStreak = 0
+        }
+        lastFix = sample
+
+        if (dopplerSpeed != null && dopplerSpeed < 0.60 && rawDeltaM < 10.0) {
+            smoothedGpsSpeed = 0.0
+            estLat = lastRecorded.lat
+            estLon = lastRecorded.lon
+            lastEstSampleMs = sample.timestampMs
+            return null to emptyList()
+        }
+        if (rawGeoSpeed < 0.55 && movingStreak < 2 && rawDeltaM < 10.0) {
+            smoothedGpsSpeed *= 0.5
+            estLat = lastRecorded.lat
+            estLon = lastRecorded.lon
+            lastEstSampleMs = sample.timestampMs
+            return null to emptyList()
+        }
+        if (accelMoving == false && (dopplerSpeed == null || dopplerSpeed < 1.2) && rawDeltaM < 8.0) {
+            smoothedGpsSpeed = 0.0
+            estLat = lastRecorded.lat
+            estLon = lastRecorded.lon
+            lastEstSampleMs = sample.timestampMs
+            return null to emptyList()
+        }
+        // Reject back-and-forth GPS oscillation around the same spot at low speed.
+        if (points.size >= 2 && (dopplerSpeed ?: rawGeoSpeed) < 2.0 && rawDeltaM < 6.0) {
+            val prev2 = points[points.size - 2]
+            if (GeoMath.distanceMeters(prev2.lat, prev2.lon, sample.lat, sample.lon) < 2.5) {
+                return null to emptyList()
+            }
+        }
+
+        // 5. Smooth 1Hz GPS positions using accuracy-weighted filtering before recording.
+        val sampleGapSec = ((sample.timestampMs - lastEstSampleMs).coerceAtLeast(0L)) / 1000.0
+        val alpha = if (estLat.isNaN() || sampleGapSec > 5.0) {
+            0.85
+        } else {
+            (5.0 / sample.accuracyMeters.coerceIn(3f, 20f)).coerceIn(0.30, 0.85)
+        }
+        val smoothLat = if (estLat.isNaN()) sample.lat else estLat + alpha * (sample.lat - estLat)
+        val smoothLon = if (estLon.isNaN()) sample.lon else estLon + alpha * (sample.lon - estLon)
+        estLat = smoothLat
+        estLon = smoothLon
+        lastEstSampleMs = sample.timestampMs
+
+        val gpsDeltaM = GeoMath.distanceMeters(lastRecorded.lat, lastRecorded.lon, smoothLat, smoothLon)
         val (effectiveSpeed, distDelta) = resolveSpeedAndDistance(
             sport, gpsDeltaM, dtSec, sample.gpsSpeedMps, sensors
         )
 
-        // 3. Low-speed & accelerometer stationary suppression.
-        val verySlow = effectiveSpeed < 0.45
-        if (verySlow && accelMoving != true) {
-            return null to emptyList()
-        }
-        if (accelMoving == false && gpsDeltaM < 18.0) {
-            return null to emptyList()
-        }
-
-        val slowWalk = effectiveSpeed < 1.2
-        val minIntervalMs = if (slowWalk) 3_000L else 1_000L
-        val minDisplacementM = if (slowWalk) 12.0 else 10.0
-
-        if (dtMs < minIntervalMs) return null to emptyList()
+        val minDisplacementM = if (sport == WorkoutSport.WALK || effectiveSpeed < 1.8) 3.5 else 2.0
         if (gpsDeltaM < minDisplacementM) return null to emptyList()
-
-        // Reject implausible GPS spikes (> 55 m/s ~ 200 km/h).
-        if (gpsDeltaM / dtSec > 55.0) return null to emptyList()
 
         totalDistance += distDelta.coerceAtLeast(0.0)
         val record = FitRecord(
             timestampMs = sample.timestampMs,
-            lat = sample.lat,
-            lon = sample.lon,
+            lat = smoothLat,
+            lon = smoothLon,
             altitudeMeters = sample.altitudeMeters,
             distanceMeters = totalDistance,
             speedMps = effectiveSpeed.coerceAtLeast(0.0),
@@ -177,9 +240,8 @@ internal class TrackFilter(
             temperatureC = sensors.temperatureC
         )
         points.add(record)
-        lastFix = sample
 
-        // 4. After 30 seconds of recording, perform speed-weighted spline correction on recent points.
+        // 6. After 30 seconds of recording, perform speed-weighted spline correction on recent points.
         val elapsedFromStart = sample.timestampMs - points.first().timestampMs
         val splineUpdates = if (elapsedFromStart >= 30_000L && points.size >= 5 &&
             sample.timestampMs - lastSplineRunMs >= 5_000L
@@ -212,10 +274,10 @@ internal class TrackFilter(
             val splineLat = (-p0.lat + 4.0 * p1.lat + 10.0 * p2.lat + 4.0 * p3.lat - p4.lat) / 16.0
             val splineLon = (-p0.lon + 4.0 * p1.lon + 10.0 * p2.lon + 4.0 * p3.lon - p4.lon) / 16.0
 
-            // Weight correction by speed: faster motion -> stronger smoothing (up to 0.55),
-            // slower motion -> lighter smoothing (0.15) to preserve tight turns.
+            // Weight correction by speed: faster motion -> stronger smoothing (up to 0.35),
+            // slower motion -> lighter smoothing (0.10) to preserve tight turns.
             val speedNorm = (p2.speedMps / 8.0).coerceIn(0.0, 1.0)
-            val alpha = 0.15 + 0.40 * speedNorm
+            val alpha = 0.10 + 0.25 * speedNorm
 
             val newLat = p2.lat + alpha * (splineLat - p2.lat)
             val newLon = p2.lon + alpha * (splineLon - p2.lon)
