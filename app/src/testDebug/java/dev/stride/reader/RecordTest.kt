@@ -5,11 +5,15 @@ import dev.stride.reader.record.FitReader
 import dev.stride.reader.record.FitRecord
 import dev.stride.reader.record.FitWriter
 import dev.stride.reader.record.GpsSample
+import dev.stride.reader.record.RecordingPhase
+import dev.stride.reader.record.SensorRole
 import dev.stride.reader.record.SensorSnapshot
 import dev.stride.reader.record.TrackFilter
 import dev.stride.reader.record.TrackUploadParser
 import dev.stride.reader.record.WorkoutSport
+import dev.stride.reader.record.buildRecordingNotificationContent
 import dev.stride.reader.record.computeRunSplits
+import dev.stride.reader.record.parseGpsPollSeconds
 import okio.Buffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -73,18 +77,18 @@ class RecordTest {
         val filter = TrackFilter()
         val t0 = 1_700_000_000_000L
 
-        // Accuracy >= 10m is rejected
+        // Accuracy > 25m is rejected
         val badAcc = filter.offer(
-            GpsSample(t0, 55.75, 37.61, 140.0, 12f, 3.0, 0f),
+            GpsSample(t0, 55.75, 37.61, 140.0, 30f, 3.0, 0f),
             WorkoutSport.RUN,
             SensorSnapshot(),
             accelMoving = true
         )
         assertNull(badAcc.first)
 
-        // First valid fix accepted
+        // First valid fix accepted (12m accuracy under trees is acceptable)
         val first = filter.offer(
-            GpsSample(t0, 55.7500, 37.6100, 140.0, 5f, 3.0, 0f),
+            GpsSample(t0, 55.7500, 37.6100, 140.0, 12f, 3.0, 0f),
             WorkoutSport.RUN,
             SensorSnapshot(heartRate = 150, power = 300, runSpeedMps = 3.5),
             accelMoving = true
@@ -92,9 +96,9 @@ class RecordTest {
         assertNotNull(first.first)
         assertEquals(3.5, first.first!!.speedMps, 0.01)
 
-        // < 10m displacement rejected
+        // < 1.5m jitter rejected
         val tooClose = filter.offer(
-            GpsSample(t0 + 1_000, 55.75003, 37.6100, 140.0, 5f, 3.0, 0f),
+            GpsSample(t0 + 1_000, 55.750005, 37.6100, 140.0, 5f, 3.0, 0f),
             WorkoutSport.RUN,
             SensorSnapshot(),
             accelMoving = true
@@ -103,18 +107,36 @@ class RecordTest {
 
         // Stationary low-speed rejected
         val stationary = filter.offer(
-            GpsSample(t0 + 5_000, 55.75015, 37.6100, 140.0, 5f, 0.2, 0f),
+            GpsSample(t0 + 5_000, 55.75003, 37.6100, 140.0, 5f, 0.2, 0f),
             WorkoutSport.WALK,
             SensorSnapshot(),
             accelMoving = false
         )
         assertNull(stationary.first)
 
-        // Feed > 30s of points >= 10m apart to trigger spline correction
+        // 1-second running fix with 950ms clock jitter & ~3.3m move is accepted
+        val oneSec = filter.offer(
+            GpsSample(t0 + 950, 55.75003, 37.6100, 140.0, 5f, 3.3, 0f),
+            WorkoutSport.RUN,
+            SensorSnapshot(heartRate = 152),
+            accelMoving = true
+        )
+        assertNotNull(oneSec.first)
+
+        // Smooth road cycling (accelMoving = false) at 6 m/s is still recorded every second
+        val smoothBike = filter.offer(
+            GpsSample(t0 + 2_000, 55.750085, 37.6100, 140.0, 5f, 6.0, 0f),
+            WorkoutSport.BIKE,
+            SensorSnapshot(heartRate = 140),
+            accelMoving = false
+        )
+        assertNotNull(smoothBike.first)
+
+        // Feed > 30s of points to trigger spline correction
         var splineUpdatesCount = 0
-        for (sec in 3..39 step 3) {
-            val lat = 55.7500 + sec * 0.00012
-            val lon = 37.6100 + (if (sec % 6 == 0) 0.00003 else 0.0)
+        for (sec in 3..39 step 2) {
+            val lat = 55.75010 + sec * 0.00004
+            val lon = 37.6100 + (if (sec % 4 == 0) 0.00002 else 0.0)
             val (_, updates) = filter.offer(
                 GpsSample(t0 + sec * 1_000L, lat, lon, 140.0, 4f, 4.0, 0f),
                 WorkoutSport.RUN,
@@ -124,6 +146,118 @@ class RecordTest {
             splineUpdatesCount += updates.size
         }
         assertTrue("Expected spline updates after 30s", splineUpdatesCount > 0)
+    }
+
+    @Test
+    fun walkStationaryHairballAndWarmupSpikeRejected() {
+        val filter = TrackFilter()
+        val t0 = 1_700_000_000_000L
+
+        assertNotNull(
+            filter.offer(
+                GpsSample(t0, 55.75000, 37.61000, 140.0, 8f, 0.85, 0f),
+                WorkoutSport.WALK,
+                SensorSnapshot(),
+                accelMoving = true
+            ).first
+        )
+
+        // Warm-up jump 7.5m in 1s while GPS speed is only 0.86 m/s must be rejected
+        assertNull(
+            filter.offer(
+                GpsSample(t0 + 1_000L, 55.750068, 37.61000, 140.0, 8f, 0.86, 0f),
+                WorkoutSport.WALK,
+                SensorSnapshot(),
+                accelMoving = true
+            ).first
+        )
+
+        // Walk forward steadily for 6 seconds at ~1.4 m/s
+        var walkCount = 0
+        for (sec in 2..7) {
+            val lat = 55.75000 + sec * 0.000013 // ~1.44 m/s
+            val res = filter.offer(
+                GpsSample(t0 + sec * 1_000L, lat, 37.61000, 140.0, 6f, 1.44, 0f),
+                WorkoutSport.WALK,
+                SensorSnapshot(),
+                accelMoving = true
+            ).first
+            if (res != null) walkCount++
+        }
+        assertTrue("Expected clean walk points", walkCount >= 2)
+        val countBeforeStop = filter.currentPoints().size
+        val lastPt = filter.currentPoints().last()
+
+        // Stand still for 30s with phone in hand (accelMoving = true) while GPS drifts slowly
+        assertNull(
+            filter.offer(
+                GpsSample(lastPt.timestampMs + 10_000L, lastPt.lat + 0.000025, lastPt.lon, 140.0, 8f, 0.21, 240f),
+                WorkoutSport.WALK,
+                SensorSnapshot(),
+                accelMoving = true
+            ).first
+        )
+        assertNull(
+            filter.offer(
+                GpsSample(lastPt.timestampMs + 20_000L, lastPt.lat + 0.000032, lastPt.lon + 0.00002, 140.0, 9f, 0.18, 250f),
+                WorkoutSport.WALK,
+                SensorSnapshot(),
+                accelMoving = true
+            ).first
+        )
+        // Single noisy Doppler spike while standing still without sustained movement
+        assertNull(
+            filter.offer(
+                GpsSample(lastPt.timestampMs + 30_000L, lastPt.lat + 0.000020, lastPt.lon - 0.00002, 140.0, 9f, 1.53, 250f),
+                WorkoutSport.WALK,
+                SensorSnapshot(),
+                accelMoving = true
+            ).first
+        )
+        assertEquals(countBeforeStop, filter.currentPoints().size)
+
+        // Resume walking steadily: should resume recording within a few seconds
+        var resumedCount = 0
+        for (sec in 1..5) {
+            val res = filter.offer(
+                GpsSample(lastPt.timestampMs + (30 + sec) * 1_000L, lastPt.lat + sec * 0.000014, lastPt.lon, 140.0, 6f, 1.5, 0f),
+                WorkoutSport.WALK,
+                SensorSnapshot(),
+                accelMoving = true
+            ).first
+            if (res != null) resumedCount++
+        }
+        assertTrue("Expected walk recording to resume after standing still", resumedCount >= 1)
+    }
+
+    @Test
+    fun gpsPollSettingValidationAndNotificationFormatting() {
+        assertEquals(1, parseGpsPollSeconds("1"))
+        assertEquals(60, parseGpsPollSeconds("60"))
+        assertNull(parseGpsPollSeconds("0"))
+        assertNull(parseGpsPollSeconds("61"))
+        assertNull(parseGpsPollSeconds("abc"))
+
+        val notif = buildRecordingNotificationContent(
+            phase = RecordingPhase.RECORDING,
+            sport = WorkoutSport.BIKE,
+            elapsedMs = 3_665_000L,
+            distanceMeters = 12_340.0,
+            heartRate = 148,
+            cadence = 88,
+            power = 235,
+            temperatureC = 18,
+            connectedSensors = setOf(SensorRole.HEART_RATE, SensorRole.BIKE_POWER_CADENCE),
+            configuredSensors = setOf(SensorRole.HEART_RATE, SensorRole.BIKE_POWER_CADENCE, SensorRole.BIKE_SPEED)
+        )
+        assertEquals("Запись · Велосипед", notif.title)
+        assertTrue(notif.summaryText.contains("01:01:05"))
+        assertTrue(notif.summaryText.contains("12.34 км"))
+        assertTrue(notif.summaryText.contains("♥ 148"))
+        assertTrue(notif.summaryText.contains("2/3"))
+        assertTrue(notif.expandedText.contains("Пульс 148"))
+        assertTrue(notif.expandedText.contains("Мощность 235 Вт / 88 об"))
+        assertTrue(notif.expandedText.contains("Велоскорость (поиск)"))
     }
 
     @Test
@@ -154,6 +288,7 @@ class RecordTest {
     @Test
     fun blePacketParsers() {
         assertEquals(156, BlePacketParser.parseHeartRate(byteArrayOf(0x00, 156.toByte())))
+        assertNull(BlePacketParser.parseHeartRate(byteArrayOf(0x00, 0x00)))
 
         val power = BlePacketParser.parseCyclingPower(byteArrayOf(0x00, 0x00, 0xFA.toByte(), 0x00))
         assertNotNull(power)
@@ -166,6 +301,21 @@ class RecordTest {
 
         // 23.45 C = 2345 = 0x0929
         assertEquals(23, BlePacketParser.parseEnvTemperatureC(byteArrayOf(0x29, 0x09)))
+    }
+
+    @Test
+    fun shortWorkoutChartDefaultsToLineInsteadOfSingleFlatBar() {
+        val singleBar = mapOf(
+            ChartView.KILOMETERS to listOf(ChartBar(0.0, 572.6, 87.0)),
+            ChartView.LINE to emptyList()
+        )
+        assertEquals(ChartView.LINE, defaultChartView(singleBar, hasLinePoints = true))
+
+        val multiBar = mapOf(
+            ChartView.KILOMETERS to listOf(ChartBar(0.0, 1000.0, 120.0), ChartBar(1000.0, 1500.0, 135.0)),
+            ChartView.LINE to emptyList()
+        )
+        assertEquals(ChartView.KILOMETERS, defaultChartView(multiBar, hasLinePoints = true))
     }
 
     @Test

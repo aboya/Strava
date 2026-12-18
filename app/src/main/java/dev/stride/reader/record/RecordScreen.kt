@@ -6,6 +6,7 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.location.LocationManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -36,6 +37,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.location.LocationListenerCompat
+import androidx.core.location.LocationManagerCompat
+import androidx.core.location.LocationRequestCompat
+import dev.stride.reader.Camera
+import dev.stride.reader.MapButton
+import dev.stride.reader.MapPoint
 import dev.stride.reader.Orange
 import dev.stride.reader.R
 import dev.stride.reader.Route
@@ -43,6 +50,7 @@ import dev.stride.reader.RouteMap
 import dev.stride.reader.geoPoint
 import dev.stride.reader.locate
 import dev.stride.reader.rememberTileSource
+import kotlinx.coroutines.delay
 import java.util.Locale
 import kotlin.math.abs
 
@@ -72,10 +80,64 @@ internal fun RecordScreen(modifier: Modifier = Modifier) {
         }
     }
 
+    // Keep IDLE location live on the map until TrackRecorderService takes over.
+    DisposableEffect(context, state.phase) {
+        if (state.phase != RecordingPhase.IDLE) {
+            onDispose { }
+        } else {
+            val fineGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
+                PackageManager.PERMISSION_GRANTED
+            val lm = context.getSystemService(LocationManager::class.java)
+            val listener = LocationListenerCompat { location ->
+                if (TrackRecorder.state.value.phase == RecordingPhase.IDLE) {
+                    val pt = geoPoint(location.latitude, location.longitude)
+                    TrackRecorder.update { cur ->
+                        val bearing = if (location.hasBearing() && location.speed > 0.5f) {
+                            location.bearing
+                        } else {
+                            cur.trackBearingDeg
+                        }
+                        cur.copy(currentLocation = pt, trackBearingDeg = bearing)
+                    }
+                }
+            }
+            if (fineGranted && lm != null) {
+                val provider = when {
+                    lm.isProviderEnabled(LocationManager.GPS_PROVIDER) -> LocationManager.GPS_PROVIDER
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                        lm.isProviderEnabled(LocationManager.FUSED_PROVIDER) -> LocationManager.FUSED_PROVIDER
+                    lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER) -> LocationManager.NETWORK_PROVIDER
+                    else -> null
+                }
+                if (provider != null) {
+                    val pollMs = SensorStore(context).gpsPollIntervalMs()
+                    val req = LocationRequestCompat.Builder(pollMs)
+                        .setQuality(LocationRequestCompat.QUALITY_HIGH_ACCURACY)
+                        .setMinUpdateIntervalMillis(pollMs)
+                        .setMinUpdateDistanceMeters(0f)
+                        .build()
+                    runCatching {
+                        LocationManagerCompat.requestLocationUpdates(
+                            lm, provider, req, ContextCompat.getMainExecutor(context), listener
+                        )
+                    }
+                }
+            }
+            onDispose {
+                if (lm != null) {
+                    runCatching { LocationManagerCompat.removeUpdates(lm, listener) }
+                }
+            }
+        }
+    }
+
     // Preview configured BLE sensors while on the map in IDLE so HR/Power/Speed indicators appear before Start.
     val previewBle = remember(context) { BleSensorManager(context) }
     LaunchedEffect(previewBle, state.phase) {
-        if (state.phase != RecordingPhase.IDLE) return@LaunchedEffect
+        if (state.phase != RecordingPhase.IDLE) {
+            previewBle.disconnectAll()
+            return@LaunchedEffect
+        }
         val btGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
         if (!btGranted || SensorStore(context).all().isEmpty()) return@LaunchedEffect
@@ -96,7 +158,7 @@ internal fun RecordScreen(modifier: Modifier = Modifier) {
     }
     DisposableEffect(previewBle, state.phase) {
         onDispose {
-            if (state.phase == RecordingPhase.IDLE) previewBle.disconnectAll()
+            previewBle.disconnectAll()
         }
     }
 
@@ -232,6 +294,33 @@ internal fun RecordScreen(modifier: Modifier = Modifier) {
         state.trackBearingDeg
     }
 
+    val cameraState = remember { mutableStateOf<Camera?>(null) }
+    var followCursor by remember { mutableStateOf(true) }
+    var userDetached by remember { mutableStateOf(false) }
+    var interactionTick by remember { mutableIntStateOf(0) }
+    var hasCenteredLocation by remember { mutableStateOf(false) }
+
+    fun centerOnLocation(loc: MapPoint) {
+        val cur = cameraState.value
+        val targetZoom = if (hasCenteredLocation && cur != null && cur.zoom >= 12.0) cur.zoom else 16.5
+        val targetBearing = cur?.bearing ?: 0.0
+        cameraState.value = Camera(loc.x, loc.y, targetZoom, targetBearing)
+        hasCenteredLocation = true
+    }
+
+    LaunchedEffect(arrowLocation, followCursor, userDetached) {
+        if (followCursor && !userDetached && arrowLocation != null) {
+            centerOnLocation(arrowLocation)
+        }
+    }
+
+    LaunchedEffect(followCursor, userDetached, interactionTick) {
+        if (followCursor && userDetached) {
+            delay(7_000L)
+            userDetached = false
+        }
+    }
+
     Box(modifier.fillMaxSize()) {
         RouteMap(
             route = mapRoute,
@@ -239,6 +328,62 @@ internal fun RecordScreen(modifier: Modifier = Modifier) {
             expand = null,
             modifier = Modifier.fillMaxSize(),
             rotatable = true,
+            cameraPosition = cameraState,
+            onUserGesture = {
+                if (followCursor) {
+                    userDetached = true
+                    interactionTick++
+                }
+            },
+            onCenter = {
+                if (mapPoints.size >= 2) {
+                    // RouteMap cleared cameraState to fit the whole track; pause follow for 7s so user can view it.
+                    if (followCursor) {
+                        userDetached = true
+                        interactionTick++
+                    }
+                } else {
+                    arrowLocation?.let(::centerOnLocation)
+                }
+            },
+            belowCenterControls = {
+                val followDesc = if (followCursor) {
+                    "Выключить следование за курсором"
+                } else {
+                    "Включить следование за курсором"
+                }
+                val followFill = when {
+                    followCursor && !userDetached -> Orange
+                    followCursor && userDetached -> Orange.copy(alpha = 0.65f)
+                    else -> null
+                }
+                MapButton(
+                    description = followDesc,
+                    fill = followFill,
+                    onClick = {
+                        when {
+                            followCursor && userDetached -> {
+                                userDetached = false
+                                arrowLocation?.let(::centerOnLocation)
+                            }
+                            followCursor -> {
+                                followCursor = false
+                                userDetached = false
+                            }
+                            else -> {
+                                followCursor = true
+                                userDetached = false
+                                arrowLocation?.let(::centerOnLocation)
+                            }
+                        }
+                    }
+                ) {
+                    FollowCursorIcon(
+                        color = if (followCursor) Color.White else Orange,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            },
             routeLayer = { project ->
                 Canvas(Modifier.fillMaxSize()) {
                     if (mapPoints.size >= 2) {
@@ -401,7 +546,12 @@ internal fun RecordScreen(modifier: Modifier = Modifier) {
                         val hasLast = state.lastFile != null
                         // Start (round orange icon)
                         Surface(
-                            onClick = { runWithPermissions { TrackRecorder.start(context, state.sport) } },
+                            onClick = {
+                                runWithPermissions {
+                                    previewBle.disconnectAll()
+                                    TrackRecorder.start(context, state.sport)
+                                }
+                            },
                             shape = CircleShape,
                             color = Orange,
                             modifier = Modifier.size(46.dp)
@@ -413,7 +563,12 @@ internal fun RecordScreen(modifier: Modifier = Modifier) {
                         // Resume last workout (round icon, gray when disabled)
                         Surface(
                             onClick = {
-                                if (hasLast) runWithPermissions { TrackRecorder.resumeLast(context) }
+                                if (hasLast) {
+                                    runWithPermissions {
+                                        previewBle.disconnectAll()
+                                        TrackRecorder.resumeLast(context)
+                                    }
+                                }
                             },
                             enabled = hasLast,
                             shape = CircleShape,
@@ -495,6 +650,22 @@ internal fun RecordScreen(modifier: Modifier = Modifier) {
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun FollowCursorIcon(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier) {
+        val w = size.width
+        val h = size.height
+        val path = Path().apply {
+            moveTo(w * 0.86f, h * 0.14f)
+            lineTo(w * 0.10f, h * 0.44f)
+            lineTo(w * 0.46f, h * 0.54f)
+            lineTo(w * 0.56f, h * 0.90f)
+            close()
+        }
+        drawPath(path, color)
     }
 }
 

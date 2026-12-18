@@ -1,15 +1,19 @@
 package dev.stride.reader
 
+import android.app.NotificationManager
 import android.content.Context
 import dev.stride.reader.activity.ActivityApi
 import dev.stride.reader.record.FitReader
 import dev.stride.reader.record.FitStorage
 import dev.stride.reader.record.SensorStore
 import dev.stride.reader.record.TrackRecorder
+import dev.stride.reader.record.TrackRecorderService
 import dev.stride.reader.record.TrackUploadParser
+import kotlin.math.roundToInt
 
 internal fun recordProbe(context: Context): Map<String, Any?> {
     val state = TrackRecorder.state.value
+    val sensorStore = SensorStore(context)
     val files = FitStorage.listFiles(context, limit = 10)
     val latestSummary = files.firstOrNull()?.let { ref ->
         runCatching {
@@ -18,13 +22,27 @@ internal fun recordProbe(context: Context): Map<String, Any?> {
             }
         }.getOrNull()
     }
-    val configuredSensors = SensorStore(context).all().map { it.role.name }
+    val configuredSensors = sensorStore.all().map { it.role.name }
+    val notificationActive = context.getSystemService(NotificationManager::class.java)
+        ?.activeNotifications
+        ?.any { it.id == TrackRecorderService.NOTIF_ID } == true
+    val recs = latestSummary?.records.orEmpty()
+    val hrs = recs.mapNotNull { it.heartRate }
+    val intervalsSec = recs.zipWithNext { a, b -> (b.timestampMs - a.timestampMs).coerceAtLeast(0L) / 1000.0 }
     return mapOf(
         "phase" to state.phase.name,
         "sport" to state.sport.name,
+        "gpsPollSeconds" to sensorStore.gpsPollSeconds(),
+        "serviceRunning" to TrackRecorder.serviceRunning,
+        "notificationActive" to notificationActive,
+        "notificationText" to TrackRecorder.lastNotificationSummary,
         "livePoints" to state.points.size,
         "distanceMeters" to state.distanceMeters,
         "elapsedMs" to state.elapsedMs,
+        "heartRate" to state.heartRate,
+        "cadence" to state.cadence,
+        "power" to state.power,
+        "temperatureC" to state.temperatureC,
         "hasCompass" to state.hasCompass,
         "configuredSensors" to configuredSensors,
         "connectedSensors" to state.connectedSensors.map { it.name },
@@ -36,12 +54,18 @@ internal fun recordProbe(context: Context): Map<String, Any?> {
                 "crcValid" to latestSummary?.crcValid,
                 "wasFinalized" to latestSummary?.wasFinalized,
                 "sport" to latestSummary?.sport?.name,
-                "records" to latestSummary?.records?.size,
+                "records" to recs.size,
                 "totalDistanceMeters" to latestSummary?.totalDistanceMeters,
-                "hasHeartRate" to (latestSummary?.records?.any { it.heartRate != null } == true),
-                "hasCadence" to (latestSummary?.records?.any { it.cadence != null } == true),
-                "hasPower" to (latestSummary?.records?.any { it.power != null } == true),
-                "hasTemperature" to (latestSummary?.records?.any { it.temperatureC != null } == true)
+                "avgIntervalSec" to if (intervalsSec.isNotEmpty()) (intervalsSec.average() * 100.0).roundToInt() / 100.0 else null,
+                "maxIntervalSec" to intervalsSec.maxOrNull(),
+                "hasHeartRate" to hrs.isNotEmpty(),
+                "minHeartRate" to hrs.minOrNull(),
+                "maxHeartRate" to hrs.maxOrNull(),
+                "avgHeartRate" to if (hrs.isNotEmpty()) hrs.average().roundToInt() else null,
+                "distinctHeartRates" to hrs.distinct().size,
+                "hasCadence" to recs.any { it.cadence != null },
+                "hasPower" to recs.any { it.power != null },
+                "hasTemperature" to recs.any { it.temperatureC != null }
             )
         }
     )

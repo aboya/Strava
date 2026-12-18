@@ -24,6 +24,12 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import dev.stride.reader.record.DEFAULT_GPS_POLL_SECONDS
+import dev.stride.reader.record.MAX_GPS_POLL_SECONDS
+import dev.stride.reader.record.MIN_GPS_POLL_SECONDS
+import dev.stride.reader.record.SensorStore
+import dev.stride.reader.record.TrackRecorder
+import dev.stride.reader.record.parseGpsPollSeconds
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -44,6 +50,7 @@ internal fun AccountSettings(session: Session, window: Window, close: () -> Unit
     val context = LocalContext.current
     val mapStore = rememberMapStore()
     val networkStore = remember(context) { NetworkSettings(context) }
+    val sensorStore = remember(context) { SensorStore(context) }
     var maps by remember { mutableStateOf(MapSettings()) }
     var useMapy by remember { mutableStateOf(false) }
     var mapKey by remember { mutableStateOf("") }
@@ -52,6 +59,8 @@ internal fun AccountSettings(session: Session, window: Window, close: () -> Unit
     var accountReadFailed by remember { mutableStateOf(false) }
     var savedConfig by remember { mutableStateOf(NetworkConfig()) }
     var timeoutText by remember { mutableStateOf(DEFAULT_TIMEOUT_SECONDS.toString()) }
+    var savedGpsPollSeconds by remember { mutableIntStateOf(DEFAULT_GPS_POLL_SECONDS) }
+    var gpsPollText by remember { mutableStateOf(DEFAULT_GPS_POLL_SECONDS.toString()) }
     var vpnEnabled by remember { mutableStateOf(false) }
     var vpnSource by remember { mutableStateOf(VpnSourceOption.DEFAULT) }
     var email by remember { mutableStateOf("") }
@@ -89,6 +98,11 @@ internal fun AccountSettings(session: Session, window: Window, close: () -> Unit
                 vpnEnabled = it.vpnEnabled
                 vpnSource = it.vpnSource
             }
+        runCatching { withContext(Dispatchers.IO) { sensorStore.gpsPollSeconds() } }
+            .onSuccess {
+                savedGpsPollSeconds = it
+                gpsPollText = it.toString()
+            }
         busy = false
     }
 
@@ -101,6 +115,8 @@ internal fun AccountSettings(session: Session, window: Window, close: () -> Unit
             vpnEnabled != savedConfig.vpnEnabled ||
             vpnSource != savedConfig.vpnSource
         )
+        val parsedGpsPoll = parseGpsPollSeconds(gpsPollText)
+        val changeGpsPoll = !reset && gpsPollText.trim() != savedGpsPollSeconds.toString()
         if (changeAccount && !Patterns.EMAIL_ADDRESS.matcher(email.trim()).matches()) {
             error = "Проверьте адрес электронной почты."
             return
@@ -121,6 +137,10 @@ internal fun AccountSettings(session: Session, window: Window, close: () -> Unit
             error = "Введите таймаут от $MIN_TIMEOUT_SECONDS до $MAX_TIMEOUT_SECONDS секунд."
             return
         }
+        if (changeGpsPoll && parsedGpsPoll == null) {
+            error = "Введите интервал GPS от $MIN_GPS_POLL_SECONDS до $MAX_GPS_POLL_SECONDS секунд."
+            return
+        }
         busy = true
         scope.launch {
             runCatching {
@@ -139,10 +159,14 @@ internal fun AccountSettings(session: Session, window: Window, close: () -> Unit
                         networkStore.saveConfig(next)
                         HttpTransport.configure(next)
                     }
+                    if (changeGpsPoll && parsedGpsPoll != null) {
+                        sensorStore.setGpsPollSeconds(parsedGpsPoll)
+                    }
                 }
             }.onSuccess {
                 password = ""
                 mapKey = ""
+                if (changeGpsPoll) TrackRecorder.reloadSettings(context)
                 close()
                 if (reset || changeAccount) session.accountChanged(reset)
             }.onFailure {
@@ -269,7 +293,21 @@ internal fun AccountSettings(session: Session, window: Window, close: () -> Unit
                 }
                 Text(vpnNote, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                 HorizontalDivider(Modifier.padding(top = 12.dp), color = colors.outlineVariant)
-                Text("Датчики", Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleMedium)
+                Text("Запись трека", Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleMedium)
+                CompactTextField(
+                    gpsPollText,
+                    { gpsPollText = it.filter(Char::isDigit).take(2); error = "" },
+                    "Опрос GPS (секунды)",
+                    enabled = !busy,
+                    isError = gpsPollText.isNotEmpty() && parseGpsPollSeconds(gpsPollText) == null,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done)
+                )
+                Text(
+                    "От $MIN_GPS_POLL_SECONDS до $MAX_GPS_POLL_SECONDS сек (по умолчанию $DEFAULT_GPS_POLL_SECONDS). " +
+                        "GPS опрашивается с этим интервалом, после чего фильтр решает, записывать ли точку.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant
+                )
                 OutlinedButton(
                     onClick = { openSensors = true },
                     enabled = !busy,

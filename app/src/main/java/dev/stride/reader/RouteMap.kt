@@ -19,6 +19,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
@@ -64,8 +65,11 @@ internal fun RouteMap(route: Route?, source: TileSource?, expand: (() -> Unit)?,
                       pins: List<MapPin> = emptyList(), cursor: MapPoint? = null, rotatable: Boolean = false,
                       browser: MapBrowser? = null,
                       focusRoute: Route? = null,
+                      cameraPosition: MutableState<Camera?>? = null,
+                      onUserGesture: (() -> Unit)? = null,
                       onCenter: (() -> Unit)? = null,
                       routeLayer: (@Composable BoxScope.((MapPoint) -> Offset) -> Unit)? = null,
+                      belowCenterControls: @Composable ColumnScope.() -> Unit = {},
                       controls: @Composable ColumnScope.() -> Unit = {}) {
     val density = LocalDensity.current.density
     val uri = LocalUriHandler.current
@@ -77,7 +81,7 @@ internal fun RouteMap(route: Route?, source: TileSource?, expand: (() -> Unit)?,
             else route?.fit(width.toDouble() / density, height.toDouble() / density) ?: Camera(.5, .5, 10.0)
         }
         // The fit follows the viewport size until the user moves the map, so a resize keeps their view.
-        var moved by (browser?.position ?: remember(route) { mutableStateOf<Camera?>(null) })
+        var moved by (browser?.position ?: cameraPosition ?: remember(route) { mutableStateOf<Camera?>(null) })
         LaunchedEffect(focusRoute, width, height, density) {
             if (focusRoute != null && width > 0 && height > 0) {
                 moved = focusRoute.fit(width.toDouble() / density, height.toDouble() / density)
@@ -87,17 +91,40 @@ internal fun RouteMap(route: Route?, source: TileSource?, expand: (() -> Unit)?,
         val rotation: MutableState<Boolean> = browser?.freeRotation ?: remember { mutableStateOf(false) }
         var free by rotation
         var retry by remember { mutableIntStateOf(0) }
+        val currentInitial by rememberUpdatedState(initial)
+        val currentWidth by rememberUpdatedState(width)
+        val currentHeight by rememberUpdatedState(height)
+        val currentGesture by rememberUpdatedState(onUserGesture)
+        val currentExpand by rememberUpdatedState(expand)
         fun transform(focus: Offset, pan: Offset, zoom: Float, turn: Float = 0f) {
-            moved = (moved ?: initial).move((focus.x - width / 2.0) / density, (focus.y - height / 2.0) / density,
-                pan.x.toDouble() / density, pan.y.toDouble() / density, zoom.toDouble(), turn.toDouble())
+            currentGesture?.invoke()
+            moved = (moved ?: currentInitial).move(
+                (focus.x - currentWidth / 2.0) / density,
+                (focus.y - currentHeight / 2.0) / density,
+                pan.x.toDouble() / density,
+                pan.y.toDouble() / density,
+                zoom.toDouble(),
+                turn.toDouble()
+            )
         }
         val gestures = Modifier.matchParentSize().semantics {
             contentDescription = "Карта маршрута"
             if (expand != null) onClick("Открыть на весь экран") { expand(); true }
-        }.pointerInput(initial) {
-            detectTapGestures(onTap = { point -> browser?.tap = point; expand?.invoke() },
-                onDoubleTap = if (expand == null) ({ point -> transform(point, Offset.Zero, 2f) }) else null)
-        }.pointerInput(initial, free) {
+        }.pointerInput(Unit) {
+            awaitPointerEventScope {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    if (event.changes.any { it.pressed }) {
+                        currentGesture?.invoke()
+                    }
+                }
+            }
+        }.pointerInput(expand == null) {
+            detectTapGestures(
+                onTap = { point -> browser?.tap = point; currentExpand?.invoke() },
+                onDoubleTap = if (expand == null) ({ point -> transform(point, Offset.Zero, 2f) }) else null
+            )
+        }.pointerInput(free) {
             // The lock lets a turn start only on a clear twist, so a pinch does not tilt the map.
             detectTransformGestures(panZoomLock = free) { focus, pan, zoom, turn ->
                 transform(focus, pan, zoom, if (free) turn else 0f)
@@ -202,11 +229,12 @@ internal fun RouteMap(route: Route?, source: TileSource?, expand: (() -> Unit)?,
                 Spacer(Modifier.height(6.dp))
             }
             // Zoom is a pinch. Only the return to the whole route needs a button.
-            MapButton(if (browser == null) "Показать весь маршрут" else "Центрировать карту",
+            MapButton(if (browser == null && onCenter == null) "Показать весь маршрут" else "Центрировать карту",
                 onClick = {
                     moved = null
                     onCenter?.invoke()
                 }) { Text("◎", fontSize = 22.sp) }
+            belowCenterControls()
         }
     }
 }

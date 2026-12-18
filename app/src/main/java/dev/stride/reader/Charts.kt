@@ -533,6 +533,13 @@ private fun ViewButton(view: ChartView, next: ChartView, active: Boolean, channe
     }
 }
 
+internal fun defaultChartView(views: Map<ChartView, List<ChartBar>>, hasLinePoints: Boolean): ChartView {
+    val km = views[ChartView.KILOMETERS].orEmpty()
+    if (km.size >= 2 || !hasLinePoints) return views.keys.first()
+    val laps = views[ChartView.LAPS].orEmpty()
+    return if (laps.size >= 2) ChartView.LAPS else ChartView.LINE
+}
+
 @Composable
 internal fun Graph(profile: Profile, channel: Channel, device: List<Split>) {
     val points = profile.points(channel)
@@ -562,8 +569,8 @@ internal fun Graph(profile: Profile, channel: Channel, device: List<Split>) {
         Channel.POWER -> profile.averagePower?.toDouble()
     }
     val views = remember(profile, channel, device) { profile.chartViews(channel, device) }
-    var preferred by rememberSaveable(channel) { mutableStateOf(ChartView.KILOMETERS) }
-    val view = preferred.takeIf { it in views } ?: views.keys.first()
+    var preferred by rememberSaveable(channel) { mutableStateOf<ChartView?>(null) }
+    val view = preferred?.takeIf { it in views } ?: defaultChartView(views, points.size >= 2)
     val bars = if (byTime) emptyList() else views.getValue(view)
     val cursor = rememberSaveable(channel, saver = ChartCursor.Saver) { ChartCursor() }
     cursor.view = "$curve/$byDistance/$clocked/$logarithmic"
