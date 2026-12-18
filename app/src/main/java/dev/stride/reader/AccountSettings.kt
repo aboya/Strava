@@ -10,6 +10,7 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -57,6 +58,11 @@ internal fun AccountSettings(session: Session, window: Window, close: () -> Unit
     var error by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(true) }
     var reset by remember { mutableStateOf(false) }
+    var openSensors by remember { mutableStateOf(false) }
+    if (openSensors) {
+        dev.stride.reader.record.SensorsScreen { openSensors = false }
+        return
+    }
     val keepPassword = savedPassword && email.trim().equals(savedEmail, ignoreCase = true)
 
     LaunchedEffect(Unit) {
@@ -223,6 +229,28 @@ internal fun AccountSettings(session: Session, window: Window, close: () -> Unit
                 Text("От $MIN_TIMEOUT_SECONDS до $MAX_TIMEOUT_SECONDS сек (по умолчанию $DEFAULT_TIMEOUT_SECONDS). " +
                     "Увеличьте, если детали сегмента или тренировки не успевают загрузиться.",
                     style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                HorizontalDivider(Modifier.padding(top = 12.dp), color = colors.outlineVariant)
+                Text("Датчики", Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleMedium)
+                OutlinedButton(
+                    onClick = { openSensors = true },
+                    enabled = !busy,
+                    modifier = Modifier.padding(top = 8.dp)
+                ) {
+                    Text("Настроить BLE-датчики")
+                }
+                if (session.screen == Screen.FEED) {
+                    HorizontalDivider(Modifier.padding(top = 16.dp), color = colors.outlineVariant)
+                    OutlinedButton(
+                        onClick = { close(); session.logout() },
+                        enabled = !busy,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.error),
+                        modifier = Modifier.padding(top = 12.dp)
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.ExitToApp, null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Выйти")
+                    }
+                }
             }
         }
     }

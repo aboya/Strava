@@ -5,6 +5,21 @@ import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
+import org.jsoup.nodes.TextNode
+
+/** Strips HTML tags such as `<p>` and `<br>` from activity descriptions while preserving line breaks. */
+internal fun plainDescription(raw: String): String {
+    if ('<' !in raw && '&' !in raw) return raw
+    val body = Jsoup.parseBodyFragment(raw).body()
+    body.select("br").forEach { it.replaceWith(TextNode("\n")) }
+    val paragraphs = body.select("p")
+    val text = if (paragraphs.isNotEmpty()) {
+        paragraphs.joinToString("\n") { it.wholeText().trim() }
+    } else {
+        body.wholeText().trim()
+    }
+    return text.ifBlank { body.text().trim() }
+}
 
 internal data class CompanionAthlete(val name: String, val avatar: String?, val id: String? = null)
 

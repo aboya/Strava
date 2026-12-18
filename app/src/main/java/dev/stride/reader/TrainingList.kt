@@ -140,7 +140,7 @@ internal fun TrainingList(state: TimelineState, expired: () -> Unit) {
     }
     val colors = MaterialTheme.colorScheme
     LazyColumn(Modifier.fillMaxSize().background(colors.surfaceVariant.copy(alpha = .38f)),
-        state = results.list, verticalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(8.dp)) {
+        state = results.list, verticalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(start = 8.dp, top = 8.dp, end = 8.dp, bottom = 84.dp)) {
         itemsIndexed(results.rows, key = { i, workout -> workout.id ?: "sample-$i" }) { _, workout ->
             TrainingCard(workout) {
                 focus.clearFocus()

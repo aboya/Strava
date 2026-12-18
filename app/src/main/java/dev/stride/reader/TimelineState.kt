@@ -12,6 +12,7 @@ import kotlinx.coroutines.launch
 
 internal sealed interface Layer {
     data object Maps : Layer
+    data object Tracks : Layer
     data object Segments : Layer
     data object Routes : Layer
     class SegmentMap(val collection: SegmentCollection, val single: SavedSegment? = null) : Layer {
@@ -70,10 +71,33 @@ internal class TimelineState(
     val training = TrainingState()
     val favorites = FeedView()
     var favoritesOpen by mutableStateOf(false)
+    var recordOpen by mutableStateOf(false)
     val view get() = if (favoritesOpen) favorites else store.tab.view
     var selected by mutableStateOf<Workout?>(null)
     // The selected workout was opened from its map, straight to the full-screen map.
     var mapFirst by mutableStateOf<Workout?>(null)
+    var hasUnreadNotifications by mutableStateOf(false)
+    private var notificationsChecked = false
+
+    suspend fun checkNotifications(expired: () -> Unit) {
+        if (demo || notificationsChecked) return
+        notificationsChecked = true
+        refreshNotifications(expired)
+    }
+
+    suspend fun refreshNotifications(expired: () -> Unit) {
+        if (demo) return
+        try {
+            val list = Workouts.notifications(store.actions)
+            notificationsChecked = true
+            hasUnreadNotifications = list.any { it.unread }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: LoginRequired) {
+            expired()
+        } catch (_: Exception) {
+        }
+    }
     val discussion get() = layers.filterIsInstance<Layer.Discussion>().lastOrNull()?.workout
     var pending by mutableStateOf<Workout?>(null)
         private set

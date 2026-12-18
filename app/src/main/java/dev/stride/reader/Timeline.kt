@@ -2,11 +2,15 @@ package dev.stride.reader
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.*
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshContainer
@@ -14,18 +18,26 @@ import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected as semanticsSelected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 // How close to the end of the list the next page is requested, in entries.
 private const val PREFETCH = 4
@@ -120,6 +132,7 @@ private fun Layers(session: Session, state: TimelineState) {
             BackHandler { state.pop() }
             when (layer) {
                 Layer.Maps -> MapsScreen(state, session::expired)
+                Layer.Tracks -> dev.stride.reader.record.TracksScreen(state::pop)
                 Layer.Segments -> SavedSegmentsScreen(state, session::expired)
                 Layer.Routes -> SavedRoutesScreen(state, session::expired)
                 is Layer.SegmentMap -> MapsScreen(state, session::expired, layer)
@@ -150,13 +163,17 @@ private fun FeedPage(session: Session, state: TimelineState, settings: () -> Uni
     val scope = rememberCoroutineScope()
     val training = state.training
     val calendar = store.calendarOpen
-    val feedOpen = !calendar && !training.open
+    val record = state.recordOpen
+    val feedOpen = !calendar && !training.open && !record
+    val context = androidx.compose.ui.platform.LocalContext.current
     fun refresh() {
         when {
             calendar -> store.calendar.reload()
             training.open -> training.refresh()
+            record -> dev.stride.reader.record.TrackRecorder.refreshLastFile(context)
             state.pending == null -> store.refreshInBackground(tab, session::expired, forceWeek = true)
         }
+        scope.launch { state.refreshNotifications(session::expired) }
     }
     fun closeSearch() {
         view.searching = false
@@ -171,7 +188,9 @@ private fun FeedPage(session: Session, state: TimelineState, settings: () -> Uni
                 state.favoritesOpen -> "Избранное"
                 demo -> "Пример ленты"
                 training.open -> "Тренировки" + training.results.total?.let { " · $it" }.orEmpty()
-                else -> "Лента"
+                calendar -> "Календарь"
+                record -> "Запись"
+                else -> tab.type.label
             }
             FeedHeader(title, state, session, settings, ::refresh, if (feedOpen) ({ view.searching = true }) else null)
         }
@@ -179,33 +198,103 @@ private fun FeedPage(session: Session, state: TimelineState, settings: () -> Uni
             state.favoritesOpen -> store.tabs.size
             training.open -> store.tabs.size + 1
             calendar -> store.tabs.size + 2
+            record -> store.tabs.size + 3
             else -> store.selected
         }
-        Row(Modifier.fillMaxWidth()) {
-            (store.tabs.map { it.type.label } + listOf("Избранное", "Тренировки", "Календарь")).forEachIndexed { i, label ->
-                val selected = index == i
-                val favorites = i == store.tabs.size
-                val width = when {
-                    i == 0 || favorites -> Modifier.width(44.dp)
-                    else -> Modifier.weight(if (i == store.tabs.size + 1) 1.18f else 1f)
-                }
-                Box(width) {
-                    Tab(selected, onClick = { state.choose(i, selected, scope) }, modifier = Modifier.heightIn(min = 48.dp),
-                        selectedContentColor = MaterialTheme.colorScheme.primary,
-                        unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant) {
-                        if (favorites) Icon(Icons.Default.Star, label)
-                        else Text(label, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    if (selected) HorizontalDivider(Modifier.align(Alignment.BottomCenter), 3.dp, Orange)
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            Column(Modifier.fillMaxSize()) {
+                when {
+                    record -> dev.stride.reader.record.RecordScreen(Modifier.fillMaxSize())
+                    calendar -> CalendarPage(store.calendar, session::expired, state::openFromCalendar)
+                    training.open -> TrainingList(state, session::expired)
+                    state.favoritesOpen && LocalFavorites.current.ids.isEmpty() ->
+                        ProfileNotice("Нажмите на сердечко в профиле спортсмена. Здесь появятся тренировки избранных из «Подписок».")
+                    else -> key(view) { FeedList(session, state) }
                 }
             }
+            FeedBottomBar(
+                selectedIndex = index,
+                owner = store.ownerProfile(),
+                onSelect = { i -> state.choose(i, index == i, scope) },
+                modifier = Modifier.align(Alignment.BottomCenter)
+            )
         }
-        when {
-            calendar -> CalendarPage(store.calendar, session::expired, state::openFromCalendar)
-            training.open -> TrainingList(state, session::expired)
-            state.favoritesOpen && LocalFavorites.current.ids.isEmpty() ->
-                ProfileNotice("Нажмите на сердечко в профиле спортсмена. Здесь появятся тренировки избранных из «Подписок».")
-            else -> key(view) { FeedList(session, state) }
+    }
+}
+
+private fun FeedStore.ownerProfile(): Pair<String, String?> {
+    val ownWorkout = this[FeedType.MINE].feed?.workouts?.firstOrNull { !it.avatar.isNullOrBlank() || it.author.isNotBlank() }
+        ?: this[FeedType.FOLLOWING].feed?.workouts?.firstOrNull { it.mine || (ownerId != null && it.athleteId == ownerId) }
+    val avatar = ownWorkout?.avatar?.takeIf { it.isNotBlank() } ?: ownerId?.let { Workouts.avatars[it] }
+    val name = ownWorkout?.author?.takeIf { it.isNotBlank() } ?: "Я"
+    return name to avatar
+}
+
+@Composable
+private fun FeedBottomBar(
+    selectedIndex: Int,
+    owner: Pair<String, String?>,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = MaterialTheme.colorScheme
+    val labels = listOf("Я", "Подписки", "Избранное", "Тренировки", "Календарь", "Запись")
+    Column(
+        modifier
+            .fillMaxWidth()
+            .background(colors.surface.copy(alpha = 0.84f))
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
+    ) {
+        HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.45f))
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 58.dp).padding(horizontal = 6.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            labels.forEachIndexed { i, label ->
+                val selected = selectedIndex == i
+                val tint = if (selected) Orange else colors.onSurfaceVariant
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable(role = Role.Tab, onClickLabel = label) { onSelect(i) }
+                        .semantics {
+                            contentDescription = label
+                            semanticsSelected = selected
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (i == 0) {
+                        val borderModifier = if (selected) {
+                            Modifier.border(2.dp, Orange, CircleShape)
+                        } else {
+                            Modifier.border(1.dp, colors.outlineVariant, CircleShape)
+                        }
+                        Avatar(owner.first, owner.second, Modifier.size(28.dp).then(borderModifier), fontSize = 11.sp)
+                    } else {
+                        Box(
+                            Modifier
+                                .size(width = 48.dp, height = 34.dp)
+                                .clip(RoundedCornerShape(17.dp))
+                                .background(if (selected) Orange.copy(alpha = 0.14f) else androidx.compose.ui.graphics.Color.Transparent),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            when (i) {
+                                1 -> Icon(painterResource(R.drawable.ic_nav_following), label, Modifier.size(24.dp), tint = tint)
+                                2 -> if (selected) {
+                                    Icon(Icons.Default.Star, label, Modifier.size(24.dp), tint = tint)
+                                } else {
+                                    Icon(painterResource(R.drawable.ic_star_outline), label, Modifier.size(24.dp), tint = tint)
+                                }
+                                3 -> Icon(painterResource(R.drawable.ic_nav_training), label, Modifier.size(24.dp), tint = tint)
+                                4 -> Icon(painterResource(R.drawable.ic_nav_calendar), label, Modifier.size(24.dp), tint = tint)
+                                else -> Icon(painterResource(R.drawable.ic_nav_record), label, Modifier.size(24.dp), tint = tint)
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -254,6 +343,8 @@ private fun FeedList(session: Session, state: TimelineState) {
         if (nearEnd && query.isBlank() && tab.canLoadMore) store.loadMore(tab, session::expired)
     }
 
+    val scope = rememberCoroutineScope()
+    var jumpJob by remember(view) { mutableStateOf<Job?>(null) }
     val pull = rememberPullToRefreshState(enabled = { !demo })
     if (pull.isRefreshing) LaunchedEffect(true) { if (!tab.refreshing) refresh() }
     LaunchedEffect(tab, tab.refreshing) { if (tab.refreshing) pull.startRefresh() else pull.endRefresh() }
@@ -271,10 +362,29 @@ private fun FeedList(session: Session, state: TimelineState) {
             state = view.list,
             modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant),
             verticalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = PaddingValues(bottom = 16.dp)
+            contentPadding = PaddingValues(bottom = 84.dp)
         ) {
             if (!demo && tab.type == FeedType.MINE && favorites == null && !view.searching) item(key = "week") {
-                WeeklyCard(tab) { store.loadWeek(force = true) }
+                val stats = store.ownerId?.let(store::statsFor) ?: tab.feed?.athleteStats
+                WeeklyCard(tab, stats, onDayClick = { day ->
+                    if (day.ids.isEmpty()) return@WeeklyCard
+                    jumpJob?.cancel()
+                    jumpJob = scope.launch {
+                        val ids = day.ids.toSet()
+                        var target = tab.feed?.workouts?.indexOfFirst { it.id != null && it.id in ids } ?: -1
+                        if (target < 0) {
+                            store.ensureMineWeekLoaded(session::expired)
+                            target = tab.feed?.workouts?.indexOfFirst { it.id != null && it.id in ids } ?: -1
+                        }
+                        if (target >= 0) {
+                            val itemIndex = 1 + target
+                            withTimeoutOrNull(1000) {
+                                snapshotFlow { view.list.layoutInfo.totalItemsCount }.first { it > itemIndex }
+                            }
+                            view.list.smoothScrollFastTo(itemIndex)
+                        }
+                    }
+                }) { store.loadWeek(force = true) }
             }
             if (workouts.isEmpty() && feed != null && !tab.busy && (query.isNotBlank() || feed.next == null)) item(key = "empty") {
                 ProfileNotice(when {
@@ -299,6 +409,7 @@ private fun FeedList(session: Session, state: TimelineState) {
 
 private fun TimelineState.choose(index: Int, selected: Boolean, scope: CoroutineScope) {
     if (selected) {
+        if (recordOpen) return
         if (store.calendarOpen) store.calendar.month = java.time.YearMonth.now()
         else scope.launch {
             (if (training.open) training.results.list else view.list).animateScrollToItem(0)
@@ -307,6 +418,7 @@ private fun TimelineState.choose(index: Int, selected: Boolean, scope: Coroutine
         favoritesOpen = index == store.tabs.size
         training.open = index == store.tabs.size + 1
         store.calendarOpen = index == store.tabs.size + 2
+        recordOpen = index == store.tabs.size + 3
         if (favoritesOpen) store.selected = FeedType.FOLLOWING.ordinal
         else if (index < store.tabs.size) store.selected = index
     }
@@ -352,6 +464,9 @@ private fun FeedHeader(title: String, state: TimelineState, session: Session, se
                     DropdownMenuItem(text = { Text("Maps") },
                         leadingIcon = { Icon(Icons.Default.LocationOn, null) },
                         onClick = { menu = false; state.layers += Layer.Maps })
+                    DropdownMenuItem(text = { Text("Tracks") },
+                        leadingIcon = { Icon(painterResource(R.drawable.ic_folded_map), null) },
+                        onClick = { menu = false; state.layers += Layer.Tracks })
                     DropdownMenuItem(text = { Text("Сегменты") },
                         leadingIcon = { Icon(painterResource(R.drawable.ic_segments), null) },
                         onClick = { menu = false; state.layers += Layer.Segments })
@@ -364,9 +479,6 @@ private fun FeedHeader(title: String, state: TimelineState, session: Session, se
                     DropdownMenuItem(text = { Text("Настройки") },
                         leadingIcon = { Icon(Icons.Default.Settings, null) },
                         onClick = { menu = false; settings() })
-                    DropdownMenuItem(text = { Text("Выйти") },
-                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.ExitToApp, null) },
-                        onClick = { menu = false; session.logout() })
                 }
             }
         }

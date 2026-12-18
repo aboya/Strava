@@ -19,6 +19,7 @@ class ProbeReceiver : BroadcastReceiver() {
         // The broadcast can start the process without MainActivity.
         Workouts.setTimeout(NetworkSettings(context).read())
         ActivityStore.attach(context)
+        probeAppContext = context.applicationContext
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 val json = withTimeout(40_000) {

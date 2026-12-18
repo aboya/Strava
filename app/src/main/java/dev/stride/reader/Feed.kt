@@ -108,6 +108,13 @@ data class Feed(val workouts: List<Workout>, val next: Cursor? = null, val actio
                 val athlete: String? = null, val athleteStats: AthleteStats? = null) {
     val hasMore get() = next != null
 
+    // True when there are no more pages or loaded workouts already reach back to cutoffSeconds.
+    fun coversSince(cutoffSeconds: Long): Boolean {
+        val cursor = next ?: return true
+        val oldest = workouts.mapNotNull { it.position?.updated }.minOrNull() ?: cursor.before
+        return oldest <= cutoffSeconds
+    }
+
     fun append(page: Feed): Feed {
         val seen = workouts.mapNotNull { it.id }.toMutableSet()
         val more = page.workouts.filter { it.id == null || seen.add(it.id) }
@@ -281,7 +288,7 @@ object FeedParser {
         val map = media?.get("activityMap")?.takeIf { it.isJsonObject }?.asJsonObject
         return Workout(
             mine = activity.string("ownedByCurrentAthlete") == "true",
-            description = activity.string("description"),
+            description = plainDescription(activity.string("description")),
             location = child("timeAndLocation").string("location"),
             device = activity.string("deviceName"),
             athleteId = child("athlete").string("athleteId").takeIf { it.matches(Regex("[0-9]{1,20}")) },

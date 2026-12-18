@@ -17,6 +17,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
@@ -45,13 +46,13 @@ internal fun AuthorAvatar(workout: Workout, author: Person?, open: (Person) -> U
 }
 
 @Composable
-internal fun Avatar(name: String, url: String?, modifier: Modifier) {
+internal fun Avatar(name: String, url: String?, modifier: Modifier, fontSize: TextUnit = 15.sp) {
     val colors = MaterialTheme.colorScheme
     val photo = remoteThumbnail(url)
     Box(modifier.clip(CircleShape).background(colors.secondaryContainer), contentAlignment = Alignment.Center) {
         if (photo != null) Image(photo, "Аватар", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         else Text(name.split(' ').filter(String::isNotBlank).take(2).joinToString("") { it.take(1).uppercase() },
-            color = colors.primary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            color = colors.primary, fontWeight = FontWeight.Bold, fontSize = fontSize)
     }
 }
 

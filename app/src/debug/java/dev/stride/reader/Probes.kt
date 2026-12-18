@@ -9,6 +9,7 @@ import kotlinx.coroutines.coroutineScope
 import java.time.ZonedDateTime
 
 internal class BadProbe(val field: String) : Exception()
+internal var probeAppContext: android.content.Context? = null
 
 private const val PAGE_SIZE = 200
 
@@ -21,10 +22,21 @@ internal suspend fun probe(arg: (String) -> String?): Map<String, Any?> {
         }?.toSet().orEmpty()
         val start = offset()
         val window = WeekWindow(ZonedDateTime.now())
-        return weekReport(window, weekHistory(window), sports, start)
+        val cutoff = mineCutoffSeconds(window.now)
+        return coroutineScope {
+            val history = async { weekHistory(window) }
+            val mine = async {
+                val first = ActivityApi.feed(FeedType.MINE)
+                val (full, extra) = loadFeedSince(FeedType.MINE, first, cutoff)
+                full to (1 + extra)
+            }
+            val (feed, pages) = mine.await()
+            weekReport(window, history.await(), sports, start, feed.athleteStats, feed, pages)
+        }
     }
     if (arg("cmd") == "segments") return segmentListProbe(arg("tab"), offset(), arg("tracks"))
     if (arg("cmd") == "routes") return routeListProbe(arg("sports"), offset(), arg("query"))
+    if (arg("cmd") == "record") return recordProbe(requireNotNull(probeAppContext))
     val id = id("id")
     return when (arg("cmd")) {
         "mapsegment" -> mapSegmentProbe(id, arg("sports"), arg("source"))
@@ -131,14 +143,39 @@ internal fun storeRow(row: ActivityRecord?) = row?.let {
     mapOf("race" to it.race, "updatedAt" to it.updated / 1000)
 }
 
-internal fun weekReport(window: WeekWindow, history: WeekHistory, sports: Set<WeekSport>, offset: Int): Map<String, Any?> {
+internal fun weekReport(window: WeekWindow, history: WeekHistory, sports: Set<WeekSport>, offset: Int,
+                        stats: AthleteStats? = null, mineFeed: Feed? = null, feedPages: Int? = null): Map<String, Any?> {
     val rows = history.rows
     val current = window.totals(rows, sports)
     val previous = window.totals(rows, sports, last = true)
+    val summary = streakSummary(stats)
+    val cutoff = mineCutoffSeconds(window.now)
+    val weekdays = listOf("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс")
+    val feedWorkouts = mineFeed?.workouts.orEmpty()
+    val streak = mapOf(
+        "weeks" to summary.weeks,
+        "rawWeeks" to stats?.streakWeeks,
+        "expired" to (stats?.expired ?: false),
+        "active" to summary.active,
+        "label" to summary.label,
+        "cutoff" to cutoff,
+        "feedPages" to feedPages,
+        "feedWorkouts" to mineFeed?.workouts?.size,
+        "covers7Days" to mineFeed?.coversSince(cutoff),
+        "days" to window.streakDays(rows).mapIndexed { i, day ->
+            val ids = day.ids.toSet()
+            val feedIndex = if (ids.isEmpty() || mineFeed == null) null
+            else feedWorkouts.indexOfFirst { it.id != null && it.id in ids }.takeIf { it >= 0 }
+            mapOf("date" to day.date.toString(), "weekday" to weekdays[i], "day" to day.date.dayOfMonth,
+                "icon" to day.icon?.name?.lowercase(), "count" to day.count,
+                "today" to day.isToday, "future" to day.isFuture, "feedIndex" to feedIndex)
+        }
+    )
     return mapOf("monday" to window.monday.toString(), "start" to window.start.epochSecond,
         "through" to window.now.toEpochSecond(), "previousStart" to window.previous.epochSecond,
         "previousThrough" to window.previousEnd.epochSecond, "sports" to sports,
         "current" to current, "previous" to previous, "delta" to current - previous,
+        "streak" to streak,
         "total" to rows.size, "offset" to offset, "rows" to rows.drop(offset).take(PAGE_SIZE).map {
             mapOf("id" to it.id, "group" to WeekSport.of(it.sport), "race" to it.race,
                 "start" to it.instant(window.now.zone)?.epochSecond, "localFallback" to (it.start == null),

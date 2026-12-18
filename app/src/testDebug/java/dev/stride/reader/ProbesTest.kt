@@ -62,6 +62,39 @@ class ProbesTest {
         assertEquals("sports", error.field)
     }
 
+    @Test fun weekReportIncludesStreakSummaryAndSevenDays() {
+        val window = WeekWindow(java.time.ZonedDateTime.parse("2026-12-18T14:55:00+02:00"))
+        val start = window.start.epochSecond + 3600
+        val history = WeekHistory(window.now.toInstant().toEpochMilli(), window.previous.epochSecond, listOf(
+            TrainingStat("10", "Run", start, start, 3600L, 10000.0, false)
+        ))
+        val feed = Feed(
+            listOf(
+                Workout("20", "Вы", "Пятница", "Бег", "", emptyList(), 0, 0, mine = true,
+                    position = Position(start + 4 * 86400, null)),
+                Workout("10", "Вы", "Понедельник", "Бег", "", emptyList(), 0, 0, mine = true,
+                    position = Position(start, null))
+            ),
+            next = null,
+            athlete = "17",
+            athleteStats = AthleteStats(726, false, 500)
+        )
+        val report = weekReport(window, history, emptySet(), 0, feed.athleteStats, feed, 1)
+        val streak = Gson().toJsonTree(report["streak"]).asJsonObject
+        assertEquals(726, streak["weeks"].asInt)
+        assertEquals(true, streak["active"].asBoolean)
+        assertEquals("Недель", streak["label"].asString)
+        assertEquals(true, streak["covers7Days"].asBoolean)
+        assertEquals(1, streak["feedPages"].asInt)
+        val days = streak["days"].asJsonArray
+        assertEquals(7, days.size())
+        assertEquals("run", days[0].asJsonObject["icon"].asString)
+        assertEquals(1, days[0].asJsonObject["feedIndex"].asInt)
+        assertEquals(true, days[5].asJsonObject["future"].asBoolean)
+        assertEquals(19, days[5].asJsonObject["day"].asInt)
+        assertNull(days[5].asJsonObject["feedIndex"])
+    }
+
     @Test fun invalidRequestsFailBeforeLoadingData() {
         fun check(field: String, vararg args: Pair<String, String>) {
             val request = mapOf("cmd" to "flyby", "id" to "1", *args)

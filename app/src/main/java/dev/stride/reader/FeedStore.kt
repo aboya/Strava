@@ -35,6 +35,7 @@ internal class FeedTab(val type: FeedType) {
     var week by mutableStateOf<WeekHistory?>(null)
     var weekFailed by mutableStateOf(false)
     var weekSports by mutableStateOf(emptySet<WeekSport>())
+    var weekPage by mutableIntStateOf(0)
     internal var weekJob: Job? = null
 
     fun clearWeek() {
@@ -42,6 +43,7 @@ internal class FeedTab(val type: FeedType) {
         week = null
         weekFailed = false
         weekSports = emptySet()
+        weekPage = 0
     }
 
     // Wall clock of the newest server page under the loaded entries, also kept in the cache.
@@ -56,9 +58,12 @@ internal class FeedTab(val type: FeedType) {
     enum class Request { REFRESH, MORE }
 }
 
+internal const val MAX_MINE_COVERAGE_PAGES = 10
+
 internal class FeedStore(
     private val scope: CoroutineScope,
     private val cache: FeedCache?,
+    private val clock: () -> ZonedDateTime = ZonedDateTime::now,
     private val load: suspend (FeedType, Cursor?) -> Feed = ActivityApi::feed
 ) {
     val tabs = FeedType.entries.map(::FeedTab)
@@ -113,7 +118,10 @@ internal class FeedStore(
             tab.checkedAt = SystemClock.elapsedRealtime()
             fresh.athlete?.let(::forget)
             save(tab)
-            if (tab.type == FeedType.MINE) loadWeek(force = forceWeek || changed)
+            if (tab.type == FeedType.MINE) {
+                loadWeek(force = forceWeek || changed)
+                ensureMineCoverage(tab, mineCutoffSeconds(clock()))
+            }
         } catch (failure: Exception) {
             if (failure !is CancellationException) tab.failed = FeedTab.Request.REFRESH
             throw failure
@@ -128,6 +136,45 @@ internal class FeedStore(
 
     fun refreshInBackground(tab: FeedTab, expired: () -> Unit, forceWeek: Boolean = false) {
         scope.launch { quietly(expired) { refresh(tab, forceWeek) } }
+    }
+
+    // Waits for any in-flight MINE request and loads pages until at least 7 days back are covered.
+    suspend fun ensureMineWeekLoaded(expired: () -> Unit) {
+        val mine = get(FeedType.MINE)
+        if (offline) return
+        mine.job?.join()
+        val cutoff = mineCutoffSeconds(clock())
+        val current = mine.feed
+        if (current == null || current.coversSince(cutoff) || mine.busy) return
+        val job = coroutineContext[Job]
+        mine.appending = true
+        mine.job = job
+        mine.failed = null
+        try {
+            quietly(expired) { ensureMineCoverage(mine, cutoff) }
+        } finally {
+            if (mine.job == job) {
+                mine.appending = false
+                mine.job = null
+            }
+        }
+    }
+
+    private suspend fun ensureMineCoverage(tab: FeedTab, cutoff: Long) {
+        val current = tab.feed ?: return
+        try {
+            loadFeedSince(tab.type, current, cutoff, onPage = { updated ->
+                tab.feed = updated
+                save(tab)
+            }, load = load)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: LoginRequired) {
+            throw e
+        } catch (e: Exception) {
+            tab.failed = FeedTab.Request.MORE
+            Debug.log("Лента 7д: ${Debug.failure(e)}")
+        }
     }
 
     fun loadWeek(force: Boolean = false) {
@@ -277,3 +324,23 @@ internal class FeedStore(
 }
 
 internal fun Workout.same(other: Workout) = if (other.id == null) this == other else id == other.id
+
+internal suspend fun loadFeedSince(
+    type: FeedType,
+    initial: Feed,
+    cutoffSeconds: Long,
+    maxPages: Int = MAX_MINE_COVERAGE_PAGES,
+    onPage: suspend (Feed) -> Unit = {},
+    load: suspend (FeedType, Cursor?) -> Feed = ActivityApi::feed
+): Pair<Feed, Int> {
+    var current = initial
+    var extra = 0
+    while (extra < maxPages && !current.coversSince(cutoffSeconds)) {
+        val cursor = current.next ?: break
+        val page = load(type, cursor)
+        current = current.append(page)
+        extra++
+        onPage(current)
+    }
+    return current to extra
+}

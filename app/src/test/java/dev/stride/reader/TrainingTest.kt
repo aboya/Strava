@@ -196,4 +196,13 @@ class TrainingTest {
         assertTrue(boxes.any { it.tile.x == 0 })
         assertTrue(boxes.any { it.tile.x == (1 shl it.tile.z) - 1 })
     }
+
+    @Test fun plainDescriptionStripsHtmlTagsAndPreservesLineBreaks() {
+        assertEquals("Simple text", plainDescription("Simple text"))
+        assertEquals("First\nSecond", plainDescription("<p>First</p><p>Second</p>"))
+        assertEquals("Line 1\nLine 2 & more", plainDescription("<p>Line 1<br>Line 2 &amp; more</p>"))
+        val page = TrainingPage.parse("""{"page":1,"perPage":1,"total":1,"models":[
+            {"id":1,"name":"Run","sport_type":"Run","description":"<p>Morning &amp; easy</p><p>Done</p>"}]}""", 1)
+        assertEquals("Morning & easy\nDone", page.rows.single().description)
+    }
 }

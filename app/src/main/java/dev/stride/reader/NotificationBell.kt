@@ -18,6 +18,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -31,9 +32,36 @@ import kotlinx.coroutines.CancellationException
 @Composable
 internal fun NotificationBell(state: TimelineState, expired: () -> Unit) {
     var visible by remember(state) { mutableStateOf(false) }
-    IconButton(onClick = { visible = true }) { Icon(Icons.Default.Notifications, "Уведомления") }
+    LaunchedEffect(state) { state.checkNotifications(expired) }
+    IconButton(onClick = { visible = true }) {
+        Box {
+            Icon(Icons.Default.Notifications, "Уведомления")
+            if (state.hasUnreadNotifications) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 1.dp, end = 1.dp)
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFFE53935))
+                )
+            }
+        }
+    }
     if (visible) {
-        NotificationDialog(state.store, expired, close = { visible = false }, openProfile = { person ->
+        NotificationDialog(state.store, expired, onLoaded = { list ->
+            state.hasUnreadNotifications = false
+            if (list.any { it.unread }) {
+                try {
+                    Workouts.markNotificationsRead(state.store.actions)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: LoginRequired) {
+                    expired()
+                } catch (_: Exception) {
+                }
+            }
+        }, close = { visible = false }, openProfile = { person ->
             visible = false
             state.openAthlete(person)
         }) { id ->
@@ -44,14 +72,16 @@ internal fun NotificationBell(state: TimelineState, expired: () -> Unit) {
 }
 
 @Composable
-private fun NotificationDialog(store: FeedStore, expired: () -> Unit, close: () -> Unit,
-                               openProfile: (Person) -> Unit, open: (String) -> Unit) {
+private fun NotificationDialog(store: FeedStore, expired: () -> Unit, onLoaded: suspend (List<FeedNotification>) -> Unit,
+                               close: () -> Unit, openProfile: (Person) -> Unit, open: (String) -> Unit) {
     var attempt by remember { mutableIntStateOf(0) }
     var notifications by remember { mutableStateOf<List<FeedNotification>?>(null) }
     var failed by remember(attempt) { mutableStateOf(false) }
     LaunchedEffect(attempt) {
         try {
-            notifications = Workouts.notifications(store.actions)
+            val list = Workouts.notifications(store.actions)
+            notifications = list
+            onLoaded(list)
         } catch (e: CancellationException) {
             throw e
         } catch (_: LoginRequired) {

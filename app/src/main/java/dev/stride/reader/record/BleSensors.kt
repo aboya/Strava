@@ -1,0 +1,442 @@
+package dev.stride.reader.record
+
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothGatt
+import android.bluetooth.BluetoothGattCallback
+import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattDescriptor
+import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothProfile
+import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
+import android.content.Context
+import android.os.Build
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.util.UUID
+import kotlin.math.pow
+import kotlin.math.roundToInt
+
+internal object BleUuids {
+    val CCCD: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
+    val HR_SERVICE: UUID = UUID.fromString("0000180d-0000-1000-8000-00805f9b34fb")
+    val HR_MEASUREMENT: UUID = UUID.fromString("00002a37-0000-1000-8000-00805f9b34fb")
+    val CSC_SERVICE: UUID = UUID.fromString("00001816-0000-1000-8000-00805f9b34fb")
+    val CSC_MEASUREMENT: UUID = UUID.fromString("00002a5b-0000-1000-8000-00805f9b34fb")
+    val POWER_SERVICE: UUID = UUID.fromString("00001818-0000-1000-8000-00805f9b34fb")
+    val POWER_MEASUREMENT: UUID = UUID.fromString("00002a63-0000-1000-8000-00805f9b34fb")
+    val RSC_SERVICE: UUID = UUID.fromString("00001814-0000-1000-8000-00805f9b34fb")
+    val RSC_MEASUREMENT: UUID = UUID.fromString("00002a53-0000-1000-8000-00805f9b34fb")
+    val ENV_SERVICE: UUID = UUID.fromString("0000181a-0000-1000-8000-00805f9b34fb")
+    val TEMP_ENV_CHAR: UUID = UUID.fromString("00002a6e-0000-1000-8000-00805f9b34fb")
+    val HEALTH_THERM_SERVICE: UUID = UUID.fromString("00001809-0000-1000-8000-00805f9b34fb")
+    val TEMP_HEALTH_CHAR: UUID = UUID.fromString("00002a1c-0000-1000-8000-00805f9b34fb")
+
+    val NOTIFY_CHARS = setOf(
+        HR_MEASUREMENT, CSC_MEASUREMENT, POWER_MEASUREMENT,
+        RSC_MEASUREMENT, TEMP_ENV_CHAR, TEMP_HEALTH_CHAR
+    )
+}
+
+internal object BlePacketParser {
+    data class CscParsed(
+        val wheelRevs: Long?,
+        val wheelEventTime1024: Int?,
+        val crankRevs: Int?,
+        val crankEventTime1024: Int?
+    )
+
+    data class PowerParsed(
+        val watts: Int,
+        val crankRevs: Int?,
+        val crankEventTime1024: Int?
+    )
+
+    data class RscParsed(
+        val speedMps: Double,
+        val cadenceSpm: Int
+    )
+
+    private fun u16(b: ByteArray, i: Int): Int =
+        (b[i].toInt() and 0xFF) or ((b[i + 1].toInt() and 0xFF) shl 8)
+
+    private fun s16(b: ByteArray, i: Int): Int {
+        val v = u16(b, i)
+        return if (v >= 0x8000) v - 0x10000 else v
+    }
+
+    private fun u32(b: ByteArray, i: Int): Long =
+        (b[i].toLong() and 0xFF) or
+            ((b[i + 1].toLong() and 0xFF) shl 8) or
+            ((b[i + 2].toLong() and 0xFF) shl 16) or
+            ((b[i + 3].toLong() and 0xFF) shl 24)
+
+    fun parseHeartRate(data: ByteArray): Int? {
+        if (data.size < 2) return null
+        val flags = data[0].toInt() and 0xFF
+        return if ((flags and 0x01) == 0) {
+            data[1].toInt() and 0xFF
+        } else if (data.size >= 3) {
+            u16(data, 1)
+        } else null
+    }
+
+    fun parseCsc(data: ByteArray): CscParsed? {
+        if (data.isEmpty()) return null
+        val flags = data[0].toInt() and 0xFF
+        var idx = 1
+        var wheelRevs: Long? = null
+        var wheelTime: Int? = null
+        var crankRevs: Int? = null
+        var crankTime: Int? = null
+        if ((flags and 0x01) != 0) {
+            if (idx + 6 > data.size) return null
+            wheelRevs = u32(data, idx)
+            wheelTime = u16(data, idx + 4)
+            idx += 6
+        }
+        if ((flags and 0x02) != 0) {
+            if (idx + 4 > data.size) return null
+            crankRevs = u16(data, idx)
+            crankTime = u16(data, idx + 2)
+        }
+        return CscParsed(wheelRevs, wheelTime, crankRevs, crankTime)
+    }
+
+    fun parseCyclingPower(data: ByteArray): PowerParsed? {
+        if (data.size < 4) return null
+        val flags = u16(data, 0)
+        val watts = s16(data, 2).coerceAtLeast(0)
+        var idx = 4
+        if ((flags and 0x0001) != 0) idx += 1 // pedal power balance
+        if ((flags and 0x0004) != 0) idx += 2 // accumulated torque
+        if ((flags and 0x0010) != 0) idx += 6 // wheel revolution data
+        var crankRevs: Int? = null
+        var crankTime: Int? = null
+        if ((flags and 0x0020) != 0 && idx + 4 <= data.size) {
+            crankRevs = u16(data, idx)
+            crankTime = u16(data, idx + 2)
+        }
+        return PowerParsed(watts, crankRevs, crankTime)
+    }
+
+    fun parseRsc(data: ByteArray): RscParsed? {
+        if (data.size < 4) return null
+        val speedRaw = u16(data, 1)
+        val cadence = data[3].toInt() and 0xFF
+        return RscParsed(speedRaw / 256.0, cadence)
+    }
+
+    fun parseEnvTemperatureC(data: ByteArray): Int? {
+        if (data.size < 2) return null
+        return (s16(data, 0) / 100.0).roundToInt()
+    }
+
+    fun parseHealthTemperatureC(data: ByteArray): Int? {
+        if (data.size < 5) return null
+        val raw = u32(data, 1)
+        var mantissa = (raw and 0x00FFFFFFL).toInt()
+        if ((mantissa and 0x00800000) != 0) mantissa = mantissa or -0x01000000
+        val exp = (raw shr 24).toByte().toInt()
+        return (mantissa * 10.0.pow(exp)).roundToInt()
+    }
+}
+
+internal data class ScannedBleDevice(
+    val address: String,
+    val name: String,
+    val rssi: Int,
+    val matchesRole: Boolean,
+    val servicesLabel: String = ""
+)
+
+internal data class BleConnectionInfo(
+    val connectedRoles: Set<SensorRole> = emptySet(),
+    val heartRate: Int? = null,
+    val cadence: Int? = null,
+    val power: Int? = null,
+    val temperatureC: Int? = null,
+    val bikeSpeedMps: Double? = null,
+    val runSpeedMps: Double? = null
+)
+
+internal class BleSensorManager(private val context: Context) {
+    private val store = SensorStore(context)
+    private val manager = context.getSystemService(BluetoothManager::class.java)
+    private val adapter: BluetoothAdapter? get() = manager?.adapter
+
+    private val gatts = HashMap<SensorRole, BluetoothGatt>()
+    private val _info = MutableStateFlow(BleConnectionInfo())
+    val info: StateFlow<BleConnectionInfo> = _info.asStateFlow()
+
+    private val lock = Any()
+    private var hrValue: Pair<Int, Long>? = null
+    private var cadValue: Pair<Int, Long>? = null
+    private var pwrValue: Pair<Int, Long>? = null
+    private var tempValue: Pair<Int, Long>? = null
+    private var bikeSpeedValue: Pair<Double, Long>? = null
+    private var runSpeedValue: Pair<Double, Long>? = null
+    private var pendingBikeDistanceDelta = 0.0
+
+    private var prevWheelRevs: Long? = null
+    private var prevWheelTime: Int? = null
+    private var prevCrankRevs: Int? = null
+    private var prevCrankTime: Int? = null
+
+    private var scanCallback: ScanCallback? = null
+
+    fun snapshotAndConsumeBikeDistance(): SensorSnapshot {
+        val now = System.currentTimeMillis()
+        fun <T> fresh(pair: Pair<T, Long>?): T? = pair?.takeIf { now - it.second <= 5_000L }?.first
+        synchronized(lock) {
+            val delta = pendingBikeDistanceDelta
+            pendingBikeDistanceDelta = 0.0
+            return SensorSnapshot(
+                heartRate = fresh(hrValue),
+                cadence = fresh(cadValue),
+                power = fresh(pwrValue),
+                temperatureC = fresh(tempValue),
+                bikeSpeedMps = fresh(bikeSpeedValue),
+                bikeDistanceDeltaM = delta.takeIf { it > 0.0 },
+                runSpeedMps = fresh(runSpeedValue)
+            )
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    fun connectConfigured() {
+        val bt = adapter ?: return
+        if (!bt.isEnabled) return
+        disconnectAll()
+        for (saved in store.all()) {
+            val device = runCatching { bt.getRemoteDevice(saved.address) }.getOrNull() ?: continue
+            connectDevice(saved.role, device)
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun connectDevice(role: SensorRole, device: BluetoothDevice) {
+        val pendingDescriptors = ArrayDeque<BluetoothGattCharacteristic>()
+        val gatt = device.connectGatt(context, false, object : BluetoothGattCallback() {
+            override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
+                if (newState == BluetoothProfile.STATE_CONNECTED) {
+                    synchronized(lock) {
+                        _info.value = _info.value.copy(connectedRoles = _info.value.connectedRoles + role)
+                    }
+                    gatt.discoverServices()
+                } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                    synchronized(lock) {
+                        _info.value = _info.value.copy(connectedRoles = _info.value.connectedRoles - role)
+                    }
+                }
+            }
+
+            override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
+                if (status != BluetoothGatt.GATT_SUCCESS) return
+                pendingDescriptors.clear()
+                for (service in gatt.services) {
+                    for (ch in service.characteristics) {
+                        if (ch.uuid in BleUuids.NOTIFY_CHARS) pendingDescriptors.add(ch)
+                    }
+                }
+                enableNextNotification(gatt)
+            }
+
+            override fun onDescriptorWrite(gatt: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
+                enableNextNotification(gatt)
+            }
+
+            private fun enableNextNotification(gatt: BluetoothGatt) {
+                val ch = pendingDescriptors.removeFirstOrNull() ?: return
+                gatt.setCharacteristicNotification(ch, true)
+                val desc = ch.getDescriptor(BleUuids.CCCD)
+                if (desc != null) {
+                    val value = if ((ch.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0) {
+                        BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                    } else {
+                        BluetoothGattDescriptor.ENABLE_INDICATION_VALUE
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        gatt.writeDescriptor(desc, value)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        desc.value = value
+                        @Suppress("DEPRECATION")
+                        gatt.writeDescriptor(desc)
+                    }
+                } else {
+                    enableNextNotification(gatt)
+                }
+            }
+
+            @Deprecated("Deprecated in Java")
+            override fun onCharacteristicChanged(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
+                @Suppress("DEPRECATION")
+                handleCharacteristic(role, characteristic.uuid, characteristic.value ?: return)
+            }
+
+            override fun onCharacteristicChanged(
+                gatt: BluetoothGatt,
+                characteristic: BluetoothGattCharacteristic,
+                value: ByteArray
+            ) {
+                handleCharacteristic(role, characteristic.uuid, value)
+            }
+        }, BluetoothDevice.TRANSPORT_LE)
+        if (gatt != null) gatts[role] = gatt
+    }
+
+    private fun handleCharacteristic(role: SensorRole, uuid: UUID, data: ByteArray) {
+        val now = System.currentTimeMillis()
+        synchronized(lock) {
+            when (uuid) {
+                BleUuids.HR_MEASUREMENT -> {
+                    BlePacketParser.parseHeartRate(data)?.let { hr ->
+                        hrValue = hr to now
+                        _info.value = _info.value.copy(heartRate = hr)
+                    }
+                }
+                BleUuids.CSC_MEASUREMENT -> {
+                    val parsed = BlePacketParser.parseCsc(data) ?: return
+                    if (parsed.wheelRevs != null && parsed.wheelEventTime1024 != null) {
+                        val prevR = prevWheelRevs
+                        val prevT = prevWheelTime
+                        if (prevR != null && prevT != null) {
+                            val dRevs = (parsed.wheelRevs - prevR).coerceAtLeast(0L)
+                            val dTimeTicks = (parsed.wheelEventTime1024 - prevT) and 0xFFFF
+                            if (dTimeTicks > 0 && dRevs in 1..200) {
+                                val distM = dRevs * (store.wheelCircumferenceMm() / 1000.0)
+                                val spd = distM / (dTimeTicks / 1024.0)
+                                bikeSpeedValue = spd to now
+                                pendingBikeDistanceDelta += distM
+                                _info.value = _info.value.copy(bikeSpeedMps = spd)
+                            } else if (dRevs == 0L) {
+                                bikeSpeedValue = 0.0 to now
+                                _info.value = _info.value.copy(bikeSpeedMps = 0.0)
+                            }
+                        }
+                        prevWheelRevs = parsed.wheelRevs
+                        prevWheelTime = parsed.wheelEventTime1024
+                    }
+                    if (parsed.crankRevs != null && parsed.crankEventTime1024 != null) {
+                        updateCrankCadence(parsed.crankRevs, parsed.crankEventTime1024, now)
+                    }
+                }
+                BleUuids.POWER_MEASUREMENT -> {
+                    val parsed = BlePacketParser.parseCyclingPower(data) ?: return
+                    pwrValue = parsed.watts to now
+                    _info.value = _info.value.copy(power = parsed.watts)
+                    if (parsed.crankRevs != null && parsed.crankEventTime1024 != null) {
+                        updateCrankCadence(parsed.crankRevs, parsed.crankEventTime1024, now)
+                    }
+                }
+                BleUuids.RSC_MEASUREMENT -> {
+                    val parsed = BlePacketParser.parseRsc(data) ?: return
+                    runSpeedValue = parsed.speedMps to now
+                    cadValue = parsed.cadenceSpm to now
+                    _info.value = _info.value.copy(runSpeedMps = parsed.speedMps, cadence = parsed.cadenceSpm)
+                }
+                BleUuids.TEMP_ENV_CHAR -> {
+                    BlePacketParser.parseEnvTemperatureC(data)?.let { t ->
+                        tempValue = t to now
+                        _info.value = _info.value.copy(temperatureC = t)
+                    }
+                }
+                BleUuids.TEMP_HEALTH_CHAR -> {
+                    BlePacketParser.parseHealthTemperatureC(data)?.let { t ->
+                        tempValue = t to now
+                        _info.value = _info.value.copy(temperatureC = t)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun updateCrankCadence(crankRevs: Int, crankTime1024: Int, now: Long) {
+        val prevR = prevCrankRevs
+        val prevT = prevCrankTime
+        if (prevR != null && prevT != null) {
+            val dRevs = (crankRevs - prevR) and 0xFFFF
+            val dTime = (crankTime1024 - prevT) and 0xFFFF
+            if (dTime > 0 && dRevs in 1..60) {
+                val rpm = ((dRevs / (dTime / 1024.0)) * 60.0).roundToInt().coerceIn(0, 254)
+                cadValue = rpm to now
+                _info.value = _info.value.copy(cadence = rpm)
+            } else if (dRevs == 0) {
+                cadValue = 0 to now
+                _info.value = _info.value.copy(cadence = 0)
+            }
+        }
+        prevCrankRevs = crankRevs
+        prevCrankTime = crankTime1024
+    }
+
+    @SuppressLint("MissingPermission")
+    fun disconnectAll() {
+        gatts.values.forEach { gatt ->
+            runCatching { gatt.disconnect() }
+            runCatching { gatt.close() }
+        }
+        gatts.clear()
+        synchronized(lock) {
+            _info.value = BleConnectionInfo()
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    fun startScan(role: SensorRole, onFound: (ScannedBleDevice) -> Unit): Boolean {
+        val scanner = adapter?.bluetoothLeScanner ?: return false
+        stopScan()
+        val targetUuid = UUID.fromString(role.primaryServiceUuid)
+        val seen = HashMap<String, ScannedBleDevice>()
+        val cb = object : ScanCallback() {
+            override fun onScanResult(callbackType: Int, result: ScanResult) {
+                val dev = result.device ?: return
+                val addr = dev.address ?: return
+                val recordName = result.scanRecord?.deviceName?.takeIf { it.isNotBlank() }
+                val cachedName = runCatching { dev.name }.getOrNull()?.takeIf { it.isNotBlank() }
+                val name = recordName ?: cachedName ?: "Без имени"
+                val uuids = result.scanRecord?.serviceUuids?.map { it.uuid }.orEmpty()
+                val matches = targetUuid in uuids ||
+                    (role == SensorRole.STRYD && BleUuids.POWER_SERVICE in uuids) ||
+                    (role == SensorRole.BIKE_POWER_CADENCE && BleUuids.CSC_SERVICE in uuids) ||
+                    (role == SensorRole.TEMPERATURE && BleUuids.HEALTH_THERM_SERVICE in uuids)
+                val serviceNames = uuids.mapNotNull { uuid ->
+                    when (uuid) {
+                        BleUuids.HR_SERVICE -> "Пульс"
+                        BleUuids.CSC_SERVICE -> "Скорость/каденс"
+                        BleUuids.POWER_SERVICE -> "Мощность"
+                        BleUuids.RSC_SERVICE -> "Бег (RSC)"
+                        BleUuids.ENV_SERVICE, BleUuids.HEALTH_THERM_SERVICE -> "Температура"
+                        else -> null
+                    }
+                }.distinct().joinToString(", ")
+                val item = ScannedBleDevice(addr, name, result.rssi, matches, serviceNames)
+                val prev = seen[addr]
+                if (prev == null || item.matchesRole != prev.matchesRole ||
+                    (prev.name == "Без имени" && item.name != "Без имени")
+                ) {
+                    seen[addr] = item
+                    onFound(item)
+                }
+            }
+        }
+        scanCallback = cb
+        val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
+        return runCatching {
+            scanner.startScan(null, settings, cb)
+            true
+        }.getOrElse { false }
+    }
+
+    @SuppressLint("MissingPermission")
+    fun stopScan() {
+        val cb = scanCallback ?: return
+        scanCallback = null
+        runCatching { adapter?.bluetoothLeScanner?.stopScan(cb) }
+    }
+}
