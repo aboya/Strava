@@ -2,9 +2,24 @@ package dev.stride.reader
 
 import android.app.NotificationManager
 import android.content.Context
+import com.google.android.gms.common.ConnectionResult
+import com.google.android.gms.common.GoogleApiAvailability
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
 import dev.stride.reader.activity.ActivityApi
+import dev.stride.reader.record.ClimbCounter
 import dev.stride.reader.record.FitReader
 import dev.stride.reader.record.FitStorage
+import dev.stride.reader.record.GeoMath
+import dev.stride.reader.record.GpsSample
+import dev.stride.reader.record.MslAltitude
+import dev.stride.reader.record.RecordingPhase
+import dev.stride.reader.record.SensorSnapshot
+import dev.stride.reader.record.TrackFilter
+import dev.stride.reader.record.TrackLogWriter
+import dev.stride.reader.record.TrackSourceSelector
+import dev.stride.reader.record.WorkoutSport
+import dev.stride.reader.record.recordsTimerMs
 import dev.stride.reader.record.SensorStore
 import dev.stride.reader.record.TrackRecorder
 import dev.stride.reader.record.TrackRecorderService
@@ -15,6 +30,7 @@ internal fun recordProbe(context: Context): Map<String, Any?> {
     val state = TrackRecorder.state.value
     val sensorStore = SensorStore(context)
     val files = FitStorage.listFiles(context, limit = 10)
+    val logFiles = FitStorage.listLogFiles(context, limit = 10)
     val latestSummary = files.firstOrNull()?.let { ref ->
         runCatching {
             FitStorage.openForAppend(context, ref).use { handle ->
@@ -29,6 +45,10 @@ internal fun recordProbe(context: Context): Map<String, Any?> {
     val recs = latestSummary?.records.orEmpty()
     val hrs = recs.mapNotNull { it.heartRate }
     val intervalsSec = recs.zipWithNext { a, b -> (b.timestampMs - a.timestampMs).coerceAtLeast(0L) / 1000.0 }
+    val gmsAvailable = TrackRecorder.gmsAvailableCached ?: runCatching {
+        GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(context) == ConnectionResult.SUCCESS
+    }.getOrDefault(false)
+    val activeLog = TrackRecorder.activeLogStats()
     return mapOf(
         "phase" to state.phase.name,
         "sport" to state.sport.name,
@@ -36,6 +56,10 @@ internal fun recordProbe(context: Context): Map<String, Any?> {
         "serviceRunning" to TrackRecorder.serviceRunning,
         "notificationActive" to notificationActive,
         "notificationText" to TrackRecorder.lastNotificationSummary,
+        "primaryGpsSource" to TrackRecorder.activePrimaryGpsSource,
+        "secondaryGpsSource" to TrackRecorder.activeSecondaryGpsSource,
+        "trackSource" to TrackRecorder.activeTrackSource,
+        "gmsAvailable" to gmsAvailable,
         "livePoints" to state.points.size,
         "distanceMeters" to state.distanceMeters,
         "elapsedMs" to state.elapsedMs,
@@ -47,6 +71,29 @@ internal fun recordProbe(context: Context): Map<String, Any?> {
         "configuredSensors" to configuredSensors,
         "connectedSensors" to state.connectedSensors.map { it.name },
         "fileCount" to files.size,
+        "logFileCount" to logFiles.size,
+        "activeLog" to activeLog?.let {
+            mapOf(
+                "fileName" to it.fileName,
+                "lineCount" to it.lineCount,
+                "bytesWritten" to it.bytesWritten,
+                "rawGpsFixes" to it.rawGpsFixes,
+                "gmsFusedFixes" to it.gmsFusedFixes,
+                "otherLocFixes" to it.otherLocFixes,
+                "filterAccepted" to it.filterAccepted,
+                "filterRejected" to it.filterRejected,
+                "sensorEvents" to it.sensorEvents,
+                "blePackets" to it.blePackets,
+                "gnssUpdates" to it.gnssUpdates,
+                "lastError" to it.lastError
+            )
+        },
+        "latestLogFile" to logFiles.firstOrNull()?.let { ref ->
+            mapOf(
+                "name" to ref.displayName,
+                "sizeBytes" to ref.sizeBytes
+            )
+        },
         "latestFile" to files.firstOrNull()?.let { ref ->
             mapOf(
                 "name" to ref.displayName,
@@ -102,4 +149,383 @@ internal suspend fun uploadTrackProbe(context: Context, offset: Int, source: Str
             "activityType" to result.activityType
         )
     }
+}
+
+internal fun summarizeTrackLogLines(lines: List<String>, fileName: String, sizeBytes: Long, index: Int, fileCount: Int): Map<String, Any?> {
+    val eventCounts = LinkedHashMap<String, Int>()
+    val sourceCounts = LinkedHashMap<String, Int>()
+    val sourceAccSum = LinkedHashMap<String, Double>()
+    val sourceAccCount = LinkedHashMap<String, Int>()
+    val sourceStatuses = mutableListOf<Map<String, Any?>>()
+    val filterReasons = LinkedHashMap<String, Int>()
+    var filterAccepted = 0
+    var filterRejected = 0
+    var splinePasses = 0
+    var splinePointsUpdated = 0
+    val sensorCounts = LinkedHashMap<String, Int>()
+    var linAccMax: Double? = null
+    var accDevMax: Double? = null
+    var gyroMax: Double? = null
+    var baroMin: Double? = null
+    var baroMax: Double? = null
+    var gnssMinSv: Int? = null
+    var gnssMaxSv: Int? = null
+    var gnssMinUsed: Int? = null
+    var gnssMaxUsed: Int? = null
+    var blePackets = 0
+    var bleConnections = 0
+    var bleStale = 0
+    val bleRoles = LinkedHashSet<String>()
+    var parseErrors = 0
+    var trackSourceSwitches = 0
+    var firstTsMs: Long? = null
+    var sessionMeta: Map<String, Any?>? = null
+    val recentFilter = ArrayDeque<Map<String, Any?>>(12)
+
+    for (line in lines) {
+        val obj = runCatching { JsonParser.parseString(line).asJsonObject }.getOrNull()
+        if (obj == null) {
+            parseErrors++
+            continue
+        }
+        val tsMs = obj.get("tsMs")?.asLong
+        if (firstTsMs == null && tsMs != null) firstTsMs = tsMs
+        val type = obj.get("type")?.asString ?: "unknown"
+        eventCounts[type] = (eventCounts[type] ?: 0) + 1
+
+        when (type) {
+            "session_start", "session_resume" -> {
+                val hw = obj.getAsJsonObject("hardwareSensors")?.entrySet()?.associate { (k, v) ->
+                    k to !v.isJsonNull
+                }
+                sessionMeta = mapOf(
+                    "event" to type,
+                    "sport" to obj.get("sport")?.asString,
+                    "gpsPollMs" to obj.get("gpsPollMs")?.asLong,
+                    "gmsAvailable" to obj.get("gmsAvailable")?.asBoolean,
+                    "allProviders" to obj.getAsJsonArray("allProviders")?.map { it.asString },
+                    "enabledProviders" to obj.getAsJsonArray("enabledProviders")?.map { it.asString },
+                    "hardwareSensors" to hw
+                )
+            }
+            "gps_source_status" -> {
+                sourceStatuses.add(
+                    mapOf(
+                        "source" to obj.get("source")?.asString,
+                        "provider" to obj.get("provider")?.asString,
+                        "isPrimary" to obj.get("isPrimary")?.asBoolean,
+                        "status" to obj.get("status")?.asString,
+                        "detail" to obj.get("detail")?.asString
+                    )
+                )
+            }
+            "loc" -> {
+                val src = obj.get("source")?.asString ?: "unknown"
+                sourceCounts[src] = (sourceCounts[src] ?: 0) + 1
+                obj.get("accM")?.takeIf { !it.isJsonNull }?.asDouble?.let { acc ->
+                    sourceAccSum[src] = (sourceAccSum[src] ?: 0.0) + acc
+                    sourceAccCount[src] = (sourceAccCount[src] ?: 0) + 1
+                }
+            }
+            "filter" -> {
+                val decision = obj.get("decision")?.asString ?: ""
+                val reason = obj.get("reason")?.asString ?: "unknown"
+                if (decision.startsWith("ACCEPTED")) filterAccepted++ else filterRejected++
+                filterReasons[reason] = (filterReasons[reason] ?: 0) + 1
+                obj.get("splineCount")?.takeIf { !it.isJsonNull }?.asInt?.let { sc ->
+                    if (sc > 0) {
+                        splinePasses++
+                        splinePointsUpdated += sc
+                    }
+                }
+                val calc = obj.getAsJsonObject("calc")
+                val sample = obj.getAsJsonObject("sample")
+                if (recentFilter.size >= 10) recentFilter.removeFirst()
+                recentFilter.addLast(
+                    mapOf(
+                        "relMs" to if (tsMs != null && firstTsMs != null) tsMs - firstTsMs else null,
+                        "decision" to decision,
+                        "reason" to reason,
+                        "accM" to sample?.get("accM")?.takeIf { !it.isJsonNull }?.asDouble,
+                        "gpsSpeedMps" to sample?.get("gpsSpeedMps")?.takeIf { !it.isJsonNull }?.asDouble,
+                        "accelMoving" to obj.get("accelMoving")?.takeIf { !it.isJsonNull }?.asBoolean,
+                        "rawDeltaM" to calc?.get("rawDeltaM")?.takeIf { !it.isJsonNull }?.asDouble,
+                        "rawGeoSpeed" to calc?.get("rawGeoSpeed")?.takeIf { !it.isJsonNull }?.asDouble,
+                        "gpsDeltaM" to calc?.get("gpsDeltaM")?.takeIf { !it.isJsonNull }?.asDouble,
+                        "movingStreak" to calc?.get("movingStreak")?.takeIf { !it.isJsonNull }?.asInt
+                    )
+                )
+            }
+            "sensor" -> {
+                val kind = obj.get("kind")?.asString ?: "unknown"
+                sensorCounts[kind] = (sensorCounts[kind] ?: 0) + 1
+                when (kind) {
+                    "lin_acc" -> {
+                        val m = obj.get("maxMagSinceLast")?.takeIf { !it.isJsonNull }?.asDouble
+                            ?: obj.get("mag")?.takeIf { !it.isJsonNull }?.asDouble
+                        if (m != null && (linAccMax == null || m > linAccMax)) linAccMax = m
+                    }
+                    "acc" -> {
+                        val d = obj.get("maxDevSinceLast")?.takeIf { !it.isJsonNull }?.asDouble
+                            ?: obj.get("devFromG")?.takeIf { !it.isJsonNull }?.asDouble
+                        if (d != null && (accDevMax == null || d > accDevMax)) accDevMax = d
+                    }
+                    "gyro" -> {
+                        val m = obj.get("maxMagSinceLast")?.takeIf { !it.isJsonNull }?.asDouble
+                            ?: obj.get("mag")?.takeIf { !it.isJsonNull }?.asDouble
+                        if (m != null && (gyroMax == null || m > gyroMax)) gyroMax = m
+                    }
+                    "baro" -> {
+                        val p = obj.get("hpa")?.takeIf { !it.isJsonNull }?.asDouble
+                        if (p != null) {
+                            if (baroMin == null || p < baroMin) baroMin = p
+                            if (baroMax == null || p > baroMax) baroMax = p
+                        }
+                    }
+                }
+            }
+            "gnss" -> {
+                val sv = obj.get("svCount")?.takeIf { !it.isJsonNull }?.asInt
+                val used = obj.get("usedInFix")?.takeIf { !it.isJsonNull }?.asInt
+                if (sv != null) {
+                    if (gnssMinSv == null || sv < gnssMinSv) gnssMinSv = sv
+                    if (gnssMaxSv == null || sv > gnssMaxSv) gnssMaxSv = sv
+                }
+                if (used != null) {
+                    if (gnssMinUsed == null || used < gnssMinUsed) gnssMinUsed = used
+                    if (gnssMaxUsed == null || used > gnssMaxUsed) gnssMaxUsed = used
+                }
+            }
+            "ble_pkt" -> {
+                blePackets++
+                obj.get("role")?.asString?.let { bleRoles.add(it) }
+            }
+            "ble_conn" -> {
+                bleConnections++
+                obj.get("role")?.asString?.let { bleRoles.add(it) }
+            }
+            "ble_stale" -> bleStale++
+            "track_source" -> trackSourceSwitches++
+        }
+    }
+
+    val gpsAvgAcc = sourceAccCount.mapValues { (src, cnt) ->
+        if (cnt > 0) ((sourceAccSum[src] ?: 0.0) / cnt * 100.0).roundToInt() / 100.0 else null
+    }
+
+    return mapOf(
+        "index" to index,
+        "fileCount" to fileCount,
+        "fileName" to fileName,
+        "sizeBytes" to sizeBytes,
+        "lineCount" to lines.size,
+        "parseErrors" to parseErrors,
+        "session" to sessionMeta,
+        "eventCounts" to eventCounts,
+        "gpsSources" to mapOf(
+            "fixCounts" to sourceCounts,
+            "avgAccuracyM" to gpsAvgAcc,
+            "statuses" to sourceStatuses,
+            "trackSourceSwitches" to trackSourceSwitches
+        ),
+        "filterSummary" to mapOf(
+            "accepted" to filterAccepted,
+            "rejected" to filterRejected,
+            "reasons" to filterReasons,
+            "splinePasses" to splinePasses,
+            "splinePointsUpdated" to splinePointsUpdated
+        ),
+        "sensorSummary" to mapOf(
+            "counts" to sensorCounts,
+            "linAccMax" to linAccMax,
+            "accDevMax" to accDevMax,
+            "gyroMax" to gyroMax,
+            "baroMinHpa" to baroMin,
+            "baroMaxHpa" to baroMax
+        ),
+        "gnssSummary" to mapOf(
+            "minSvCount" to gnssMinSv,
+            "maxSvCount" to gnssMaxSv,
+            "minUsedInFix" to gnssMinUsed,
+            "maxUsedInFix" to gnssMaxUsed
+        ),
+        "bleSummary" to mapOf(
+            "packets" to blePackets,
+            "connections" to bleConnections,
+            "staleEvents" to bleStale,
+            "roles" to bleRoles.toList()
+        ),
+        "recentDecisions" to recentFilter.toList()
+    )
+}
+
+internal fun recordLogProbe(context: Context, offset: Int): Map<String, Any?> {
+    TrackRecorder.activeLogWriter?.requestFlush()
+    val files = FitStorage.listLogFiles(context, limit = (offset + 1).coerceAtLeast(10))
+    val ref = files.getOrNull(offset) ?: throw BadProbe("offset")
+    val lines = FitStorage.readLogLines(context, ref)
+    return summarizeTrackLogLines(
+        lines = lines,
+        fileName = ref.displayName,
+        sizeBytes = ref.sizeBytes,
+        index = offset,
+        fileCount = files.size
+    )
+}
+
+private class FixPoint(val timestampMs: Long, val lat: Double, val lon: Double)
+
+/** Distance from each point to the fused feed at the same moment (linear interpolation, gaps up to 3 s). */
+private fun deviationFromFused(points: List<FixPoint>, fused: List<FixPoint>): Map<String, Any?>? {
+    if (fused.size < 2) return null
+    val deviations = points.mapNotNull { p ->
+        var hi = fused.binarySearchBy(p.timestampMs) { it.timestampMs }
+        if (hi >= 0) return@mapNotNull GeoMath.distanceMeters(p.lat, p.lon, fused[hi].lat, fused[hi].lon)
+        hi = -hi - 1
+        if (hi <= 0 || hi >= fused.size) return@mapNotNull null
+        val a = fused[hi - 1]
+        val b = fused[hi]
+        if (b.timestampMs - a.timestampMs > 3_000L) return@mapNotNull null
+        val f = (p.timestampMs - a.timestampMs).toDouble() / (b.timestampMs - a.timestampMs)
+        GeoMath.distanceMeters(p.lat, p.lon, a.lat + f * (b.lat - a.lat), a.lon + f * (b.lon - a.lon))
+    }.sorted()
+    if (deviations.isEmpty()) return null
+    fun pick(q: Double) = (deviations[((deviations.size - 1) * q).roundToInt()] * 10.0).roundToInt() / 10.0
+    return mapOf("points" to deviations.size, "p50" to pick(0.5), "p90" to pick(0.9), "max" to pick(1.0))
+}
+
+private fun ascentMeters(altitudes: List<Double?>): Int =
+    ClimbCounter().also { climb -> altitudes.forEach(climb::add) }.ascentMeters.roundToInt()
+
+private fun JsonObject?.num(key: String): Double? = this?.get(key)?.takeIf { !it.isJsonNull }?.asDouble
+
+/**
+ * Replays a raw track log through the app's [TrackSourceSelector], [MslAltitude] and [TrackFilter].
+ * [mode] is `auto` (the service's source choice), `gps` or `fused`. Accelerometer state and footpod speed
+ * come from the logged filter rows. Returns counters and deviations from the fused feed, never coordinates.
+ */
+internal fun replayTrackLog(lines: Sequence<String>, mode: String): Map<String, Any?> {
+    var sport = WorkoutSport.RUN
+    var pollMs = 1_000L
+    var sdkInt = 0
+    var accelMoving: Boolean? = null
+    var runSpeed: Double? = null
+    var originalDistance: Double? = null
+    val original = mutableListOf<FixPoint>()
+    val originalAltitudes = mutableListOf<Double?>()
+    val fused = mutableListOf<FixPoint>()
+    val selector = TrackSourceSelector()
+    val seaLevel = MslAltitude()
+    val filter = TrackFilter()
+    val fixCounts = LinkedHashMap<String, Int>()
+    val takenCounts = LinkedHashMap<String, Int>()
+    val reasons = LinkedHashMap<String, Int>()
+    var switches = 0
+    var splinePoints = 0
+    var parseErrors = 0
+
+    for (line in lines) {
+        if (line.contains("\"type\":\"sensor\"") || line.contains("\"type\":\"ble_pkt\"")) continue
+        val obj = runCatching { JsonParser.parseString(line).asJsonObject }.getOrNull()
+        if (obj == null) {
+            parseErrors++
+            continue
+        }
+        when (obj.get("type")?.asString) {
+            "session_start", "session_resume" -> {
+                obj.get("sport")?.asString?.let { s -> WorkoutSport.entries.find { it.name == s } }?.let { sport = it }
+                obj.num("gpsPollMs")?.let { pollMs = it.toLong() }
+                obj.num("sdkInt")?.let { sdkInt = it.toInt() }
+            }
+            "filter" -> {
+                accelMoving = obj.get("accelMoving")?.takeIf { !it.isJsonNull }?.asBoolean
+                runSpeed = obj.getAsJsonObject("sensors").num("runSpeedMps")
+                obj.getAsJsonObject("calc").num("totalDistM")?.let { originalDistance = it }
+                val record = obj.getAsJsonObject("record")
+                val lat = record.num("lat")
+                val lon = record.num("lon")
+                val ts = obj.getAsJsonObject("sample").num("tsMs")
+                if (lat != null && lon != null && ts != null) {
+                    original.add(FixPoint(ts.toLong(), lat, lon))
+                    originalAltitudes.add(record.num("altM"))
+                }
+            }
+            "loc" -> {
+                if (obj.get("phase")?.asString != RecordingPhase.RECORDING.name) continue
+                val source = obj.get("source")?.asString ?: continue
+                val lat = obj.num("lat") ?: continue
+                val lon = obj.num("lon") ?: continue
+                val ageMs = obj.num("locMonoAgeMs")?.toLong()?.coerceIn(0L, 10_000L) ?: 0L
+                val fixMs = (obj.num("tsMs")?.toLong() ?: continue) - ageMs
+                val fixMonoMs = (obj.num("monoMs")?.toLong() ?: continue) - ageMs
+                val accuracy = obj.num("accM")?.toFloat() ?: 999f
+                fixCounts[source] = (fixCounts[source] ?: 0) + 1
+                if (TrackSourceSelector.isFused(source)) fused.add(FixPoint(fixMs, lat, lon))
+                val altitude = obj.num("altM")
+                val msl = obj.num("mslAltM")
+                seaLevel.observe(altitude, msl)
+                val take = when (mode) {
+                    "gps" -> source == TrackLogWriter.SOURCE_GPS
+                    "fused" -> TrackSourceSelector.isFused(source)
+                    else -> {
+                        val previous = selector.current
+                        selector.accept(source, fixMonoMs, accuracy).also { taken ->
+                            if (taken && previous != null && previous != source) switches++
+                        }
+                    }
+                }
+                if (!take) continue
+                takenCounts[source] = (takenCounts[source] ?: 0) + 1
+                val sample = GpsSample(
+                    timestampMs = fixMs,
+                    lat = lat,
+                    lon = lon,
+                    altitudeMeters = if (sdkInt in 1 until 34) altitude else seaLevel.resolve(altitude, msl),
+                    accuracyMeters = accuracy,
+                    gpsSpeedMps = obj.num("speedMps"),
+                    bearingDeg = obj.num("bearingDeg")?.toFloat(),
+                    source = source
+                )
+                val trace = filter.offerWithTrace(sample, sport, SensorSnapshot(runSpeedMps = runSpeed), accelMoving, pollMs)
+                reasons[trace.reason] = (reasons[trace.reason] ?: 0) + 1
+                splinePoints += trace.splineAdjustments.size
+            }
+        }
+    }
+
+    val replayed = filter.currentPoints()
+    val fusedSorted = fused.sortedBy { it.timestampMs }
+    return mapOf(
+        "mode" to mode,
+        "sport" to sport.name,
+        "parseErrors" to parseErrors,
+        "fixCounts" to fixCounts,
+        "takenCounts" to takenCounts,
+        "sourceSwitches" to switches,
+        "reasons" to reasons,
+        "splinePointsUpdated" to splinePoints,
+        "records" to replayed.size,
+        "distanceM" to filter.totalDistanceMeters().roundToInt(),
+        "timerSeconds" to recordsTimerMs(replayed) / 1000L,
+        "ascentM" to ascentMeters(replayed.map { it.altitudeMeters }),
+        "altitudeRecords" to replayed.count { it.altitudeMeters != null },
+        "geoidSeparationM" to seaLevel.geoidSeparationM?.roundToInt(),
+        "deviationFromFusedM" to deviationFromFused(replayed.map { FixPoint(it.timestampMs, it.lat, it.lon) }, fusedSorted),
+        "original" to mapOf(
+            "records" to original.size,
+            "distanceM" to originalDistance?.roundToInt(),
+            "ascentM" to ascentMeters(originalAltitudes),
+            "deviationFromFusedM" to deviationFromFused(original, fusedSorted)
+        )
+    )
+}
+
+internal fun recordReplayProbe(context: Context, offset: Int, source: String?): Map<String, Any?> {
+    val mode = source ?: "auto"
+    if (mode !in setOf("auto", "gps", "fused")) throw BadProbe("source")
+    TrackRecorder.activeLogWriter?.requestFlush()
+    val files = FitStorage.listLogFiles(context, limit = (offset + 1).coerceAtLeast(10))
+    val ref = files.getOrNull(offset) ?: throw BadProbe("offset")
+    val result = FitStorage.useLogLines(context, ref) { replayTrackLog(it, mode) }
+    return mapOf("index" to offset, "fileName" to ref.displayName) + result
 }

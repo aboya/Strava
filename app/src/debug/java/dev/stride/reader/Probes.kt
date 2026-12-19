@@ -54,6 +54,8 @@ internal suspend fun probe(arg: (String) -> String?): Map<String, Any?> {
         }
     }
     if (arg("cmd") == "record") return recordProbe(requireNotNull(probeAppContext))
+    if (arg("cmd") == "recordlog") return recordLogProbe(requireNotNull(probeAppContext), offset())
+    if (arg("cmd") == "recordreplay") return recordReplayProbe(requireNotNull(probeAppContext), offset(), arg("source"))
     if (arg("cmd") == "uploadtrack") return uploadTrackProbe(requireNotNull(probeAppContext), offset(), arg("source"))
     if (arg("cmd") == "network") {
         val cfg = HttpTransport.config

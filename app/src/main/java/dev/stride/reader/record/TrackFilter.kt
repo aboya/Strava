@@ -13,8 +13,66 @@ internal data class GpsSample(
     val altitudeMeters: Double?,
     val accuracyMeters: Float,
     val gpsSpeedMps: Double?,
-    val bearingDeg: Float?
-)
+    val bearingDeg: Float?,
+    val source: String = TrackLogWriter.SOURCE_GPS
+) {
+    /** Fused fixes already went through the platform Kalman filter (GNSS + IMU); smoothing them again only adds lag. */
+    val prefiltered: Boolean get() = TrackSourceSelector.isFused(source)
+}
+
+/**
+ * Chooses the location feed that builds the track. Fused fixes are preferred: on the 2026-12-19 run they
+ * stayed within ~1 m of a Garmin track while raw GPS wandered 3–6 m (zigzags uphill, overshoot on corners,
+ * shifted return legs). Raw GPS fills in only while fused is silent or worse than the accuracy gate.
+ */
+internal class TrackSourceSelector(private val staleMs: Long = 2_500L) {
+    var current: String? = null
+        private set
+    private var lastFusedMonoMs: Long? = null
+
+    /** [fixMonoMs] is the fix time on the elapsed-realtime clock. Returns true when the fix feeds the track. */
+    fun accept(source: String, fixMonoMs: Long, accuracyMeters: Float): Boolean {
+        val take = if (isFused(source)) {
+            val usable = accuracyMeters <= TrackFilter.MAX_ACCURACY_M
+            if (usable) lastFusedMonoMs = fixMonoMs
+            usable
+        } else {
+            val lastFused = lastFusedMonoMs
+            lastFused == null || fixMonoMs - lastFused > staleMs
+        }
+        if (take) current = source
+        return take
+    }
+
+    companion object {
+        fun isFused(source: String): Boolean =
+            source == TrackLogWriter.SOURCE_GMS_FUSED || source == TrackLogWriter.SOURCE_LM_FUSED
+    }
+}
+
+/**
+ * FIT altitude is above mean sea level, while Location.altitude is above the WGS84 ellipsoid (~24 m higher
+ * on the 2026-12-19 run). Raw GNSS fixes carry both on Android 14+, so their difference converts fused fixes.
+ */
+internal class MslAltitude {
+    @Volatile
+    var geoidSeparationM: Double? = null
+        private set
+
+    fun observe(altitudeM: Double?, mslAltitudeM: Double?) {
+        if (altitudeM != null && mslAltitudeM != null) geoidSeparationM = altitudeM - mslAltitudeM
+    }
+
+    /** Returns null while the geoid offset is unknown so the profile never jumps between datums. */
+    fun resolve(altitudeM: Double?, mslAltitudeM: Double?): Double? {
+        observe(altitudeM, mslAltitudeM)
+        return mslAltitudeM ?: altitudeM?.let { alt -> geoidSeparationM?.let { alt - it } }
+    }
+}
+
+/** Timer time stored in a FIT file: gaps longer than 10 s (pauses) count as 10 s, as [FitWriter] does. */
+internal fun recordsTimerMs(records: List<FitRecord>): Long =
+    records.zipWithNext { a, b -> (b.timestampMs - a.timestampMs).coerceIn(0L, 10_000L) }.sum()
 
 internal data class SensorSnapshot(
     val heartRate: Int? = null,
@@ -49,10 +107,42 @@ internal object GeoMath {
     }
 }
 
+internal data class SplineAdjustment(
+    val index: Int,
+    val oldLat: Double,
+    val oldLon: Double,
+    val newLat: Double,
+    val newLon: Double
+)
+
+internal data class FilterTrace(
+    val decision: String,
+    val reason: String,
+    val dtMs: Long? = null,
+    val dtSec: Double? = null,
+    val rawDeltaM: Double? = null,
+    val rawGeoSpeed: Double? = null,
+    val dopplerSpeed: Double? = null,
+    val stepFromLastFixM: Double? = null,
+    val movingStreak: Int = 0,
+    val prev2DistM: Double? = null,
+    val alpha: Double? = null,
+    val smoothLat: Double? = null,
+    val smoothLon: Double? = null,
+    val gpsDeltaM: Double? = null,
+    val effectiveSpeed: Double? = null,
+    val distDelta: Double? = null,
+    val smoothedGpsSpeed: Double = 0.0,
+    val totalDistanceMeters: Double = 0.0,
+    val accepted: FitRecord? = null,
+    val splineUpdates: List<Pair<Int, FitRecord>> = emptyList(),
+    val splineAdjustments: List<SplineAdjustment> = emptyList()
+)
+
 /**
- * Filters raw GPS fixes, applies low-speed & accelerometer stationary suppression,
+ * Filters GPS fixes, applies low-speed & accelerometer stationary suppression,
  * resolves speed/distance priority per workout sport, and performs 30s speed-weighted
- * Catmull-Rom spline correction.
+ * Catmull-Rom spline correction. Prefiltered (fused) fixes skip both smoothing steps.
  */
 internal class TrackFilter(
     initialRecords: List<FitRecord> = emptyList(),
@@ -67,6 +157,15 @@ internal class TrackFilter(
     private var lastEstSampleMs: Long = initialRecords.lastOrNull()?.timestampMs ?: 0L
     private var movingStreak: Int = 0
     private var lastSplineRunMs = initialRecords.firstOrNull()?.timestampMs ?: 0L
+    // Trailing records built from raw (not prefiltered) fixes; only they get the spline pass.
+    private var rawStreak = 0
+    private var spikeStreak = 0
+    private var lastSpikeFix: GpsSample? = null
+
+    companion object {
+        const val MAX_ACCURACY_M = 20f
+        private const val REANCHOR_SPIKES = 3
+    }
 
     fun currentPoints(): List<FitRecord> = points.toList()
     fun totalDistanceMeters(): Double = totalDistance
@@ -113,9 +212,30 @@ internal class TrackFilter(
         accelMoving: Boolean?,
         pollIntervalMs: Long = 1_000L
     ): Pair<FitRecord?, List<Pair<Int, FitRecord>>> {
+        val trace = offerWithTrace(sample, sport, sensors, accelMoving, pollIntervalMs)
+        return trace.accepted to trace.splineUpdates
+    }
+
+    /**
+     * Evaluates a new GPS sample and returns full filter telemetry (decision, rejection reason,
+     * intermediate speeds/distances, smoothing alpha, and spline adjustments).
+     */
+    fun offerWithTrace(
+        sample: GpsSample,
+        sport: WorkoutSport,
+        sensors: SensorSnapshot,
+        accelMoving: Boolean?,
+        pollIntervalMs: Long = 1_000L
+    ): FilterTrace {
         // 1. Accuracy gate: keep <= 20m to avoid multipath jumps under buildings/trees.
-        if (sample.accuracyMeters.isNaN() || sample.accuracyMeters > 20f) {
-            return null to emptyList()
+        if (sample.accuracyMeters.isNaN() || sample.accuracyMeters > MAX_ACCURACY_M) {
+            return FilterTrace(
+                decision = "REJECTED",
+                reason = "bad_accuracy",
+                movingStreak = movingStreak,
+                smoothedGpsSpeed = smoothedGpsSpeed,
+                totalDistanceMeters = totalDistance
+            )
         }
 
         val lastRecorded = points.lastOrNull()
@@ -134,18 +254,36 @@ internal class TrackFilter(
                 temperatureC = sensors.temperatureC
             )
             points.add(first)
+            rawStreak = if (sample.prefiltered) 0 else 1
             lastFix = sample
             estLat = sample.lat
             estLon = sample.lon
             lastEstSampleMs = sample.timestampMs
             lastSplineRunMs = sample.timestampMs
-            return first to emptyList()
+            return FilterTrace(
+                decision = "ACCEPTED_FIRST",
+                reason = "first_fix",
+                effectiveSpeed = speed,
+                distDelta = 0.0,
+                smoothedGpsSpeed = smoothedGpsSpeed,
+                totalDistanceMeters = totalDistance,
+                accepted = first
+            )
         }
 
         val dtMs = sample.timestampMs - lastRecorded.timestampMs
         // 2. Respect configured GPS polling cadence with 15% clock jitter tolerance.
         val minGapMs = (pollIntervalMs * 0.85).toLong().coerceAtLeast(500L)
-        if (dtMs < minGapMs) return null to emptyList()
+        if (dtMs < minGapMs) {
+            return FilterTrace(
+                decision = "REJECTED",
+                reason = "min_gap",
+                dtMs = dtMs,
+                movingStreak = movingStreak,
+                smoothedGpsSpeed = smoothedGpsSpeed,
+                totalDistanceMeters = totalDistance
+            )
+        }
 
         val rawDeltaM = GeoMath.distanceMeters(lastRecorded.lat, lastRecorded.lon, sample.lat, sample.lon)
         val dtSec = dtMs / 1000.0
@@ -158,12 +296,54 @@ internal class TrackFilter(
             WorkoutSport.BIKE -> 35.0
         }
         val dopplerSpeed = sample.gpsSpeedMps?.takeIf { it.isFinite() && it >= 0.0 }
-        if (rawGeoSpeed > maxSportSpeed) {
-            return null to emptyList()
+        val spikeReason = when {
+            rawGeoSpeed > maxSportSpeed -> "max_sport_speed"
+            dopplerSpeed != null && rawGeoSpeed > maxOf(dopplerSpeed * 2.8, 3.5) -> "doppler_mismatch"
+            else -> null
         }
-        if (dopplerSpeed != null && rawGeoSpeed > maxOf(dopplerSpeed * 2.8, 3.5)) {
-            return null to emptyList()
+        if (spikeReason != null) {
+            if (!registerSpike(sample, maxSportSpeed, dopplerSpeed)) {
+                return FilterTrace(
+                    decision = "REJECTED",
+                    reason = spikeReason,
+                    dtMs = dtMs,
+                    dtSec = dtSec,
+                    rawDeltaM = rawDeltaM,
+                    rawGeoSpeed = rawGeoSpeed,
+                    dopplerSpeed = dopplerSpeed,
+                    movingStreak = movingStreak,
+                    smoothedGpsSpeed = smoothedGpsSpeed,
+                    totalDistanceMeters = totalDistance
+                )
+            }
+            // The fixes keep agreeing with each other but not with the last record: that record was
+            // the outlier (e.g. a cold-start fix), so restart from here instead of rejecting a whole minute.
+            val jumpM = minOf(rawDeltaM, (dopplerSpeed ?: maxSportSpeed) * dtSec)
+            val (effectiveSpeed, distDelta) = resolveSpeedAndDistance(sport, jumpM, dtSec, sample.gpsSpeedMps, sensors)
+            val record = appendRecord(sample, sample.lat, sample.lon, effectiveSpeed, distDelta, sensors)
+            lastFix = sample
+            estLat = sample.lat
+            estLon = sample.lon
+            lastEstSampleMs = sample.timestampMs
+            return FilterTrace(
+                decision = "ACCEPTED",
+                reason = "reanchor",
+                dtMs = dtMs,
+                dtSec = dtSec,
+                rawDeltaM = rawDeltaM,
+                rawGeoSpeed = rawGeoSpeed,
+                dopplerSpeed = dopplerSpeed,
+                movingStreak = movingStreak,
+                gpsDeltaM = jumpM,
+                effectiveSpeed = effectiveSpeed,
+                distDelta = distDelta,
+                smoothedGpsSpeed = smoothedGpsSpeed,
+                totalDistanceMeters = totalDistance,
+                accepted = record
+            )
         }
+        spikeStreak = 0
+        lastSpikeFix = null
 
         // 4. Stationary drift suppression ("hairball" prevention when standing still).
         val stepFromLastFix = lastFix?.let {
@@ -176,38 +356,56 @@ internal class TrackFilter(
         }
         lastFix = sample
 
+        fun rejectedStationary(reason: String, prev2DistM: Double? = null) = FilterTrace(
+            decision = "REJECTED",
+            reason = reason,
+            dtMs = dtMs,
+            dtSec = dtSec,
+            rawDeltaM = rawDeltaM,
+            rawGeoSpeed = rawGeoSpeed,
+            dopplerSpeed = dopplerSpeed,
+            stepFromLastFixM = stepFromLastFix,
+            movingStreak = movingStreak,
+            prev2DistM = prev2DistM,
+            smoothedGpsSpeed = smoothedGpsSpeed,
+            totalDistanceMeters = totalDistance
+        )
+
         if (dopplerSpeed != null && dopplerSpeed < 0.60 && rawDeltaM < 10.0) {
             smoothedGpsSpeed = 0.0
             estLat = lastRecorded.lat
             estLon = lastRecorded.lon
             lastEstSampleMs = sample.timestampMs
-            return null to emptyList()
+            return rejectedStationary("low_doppler_speed")
         }
         if (rawGeoSpeed < 0.55 && movingStreak < 2 && rawDeltaM < 10.0) {
             smoothedGpsSpeed *= 0.5
             estLat = lastRecorded.lat
             estLon = lastRecorded.lon
             lastEstSampleMs = sample.timestampMs
-            return null to emptyList()
+            return rejectedStationary("low_geo_speed")
         }
         if (accelMoving == false && (dopplerSpeed == null || dopplerSpeed < 1.2) && rawDeltaM < 8.0) {
             smoothedGpsSpeed = 0.0
             estLat = lastRecorded.lat
             estLon = lastRecorded.lon
             lastEstSampleMs = sample.timestampMs
-            return null to emptyList()
+            return rejectedStationary("accel_stationary")
         }
         // Reject back-and-forth GPS oscillation around the same spot at low speed.
         if (points.size >= 2 && (dopplerSpeed ?: rawGeoSpeed) < 2.0 && rawDeltaM < 6.0) {
             val prev2 = points[points.size - 2]
-            if (GeoMath.distanceMeters(prev2.lat, prev2.lon, sample.lat, sample.lon) < 2.5) {
-                return null to emptyList()
+            val prev2Dist = GeoMath.distanceMeters(prev2.lat, prev2.lon, sample.lat, sample.lon)
+            if (prev2Dist < 2.5) {
+                return rejectedStationary("oscillation", prev2Dist)
             }
         }
 
         // 5. Smooth 1Hz GPS positions using accuracy-weighted filtering before recording.
         val sampleGapSec = ((sample.timestampMs - lastEstSampleMs).coerceAtLeast(0L)) / 1000.0
-        val alpha = if (estLat.isNaN() || sampleGapSec > 5.0) {
+        val alpha = if (sample.prefiltered) {
+            1.0
+        } else if (estLat.isNaN() || sampleGapSec > 5.0) {
             0.85
         } else {
             (5.0 / sample.accuracyMeters.coerceIn(3f, 20f)).coerceIn(0.30, 0.85)
@@ -224,13 +422,78 @@ internal class TrackFilter(
         )
 
         val minDisplacementM = if (sport == WorkoutSport.WALK || effectiveSpeed < 1.8) 3.5 else 2.0
-        if (gpsDeltaM < minDisplacementM) return null to emptyList()
+        if (gpsDeltaM < minDisplacementM) {
+            return FilterTrace(
+                decision = "REJECTED",
+                reason = "min_displacement",
+                dtMs = dtMs,
+                dtSec = dtSec,
+                rawDeltaM = rawDeltaM,
+                rawGeoSpeed = rawGeoSpeed,
+                dopplerSpeed = dopplerSpeed,
+                stepFromLastFixM = stepFromLastFix,
+                movingStreak = movingStreak,
+                alpha = alpha,
+                smoothLat = smoothLat,
+                smoothLon = smoothLon,
+                gpsDeltaM = gpsDeltaM,
+                effectiveSpeed = effectiveSpeed,
+                distDelta = distDelta,
+                smoothedGpsSpeed = smoothedGpsSpeed,
+                totalDistanceMeters = totalDistance
+            )
+        }
 
+        val record = appendRecord(sample, smoothLat, smoothLon, effectiveSpeed, distDelta, sensors)
+
+        // 6. After 30 seconds of recording, perform speed-weighted spline correction on recent raw points.
+        val elapsedFromStart = sample.timestampMs - points.first().timestampMs
+        val (splineUpdates, splineAdjustments) = if (elapsedFromStart >= 30_000L && rawStreak >= 5 &&
+            sample.timestampMs - lastSplineRunMs >= 5_000L
+        ) {
+            lastSplineRunMs = sample.timestampMs
+            applySplineWindow(minOf(rawStreak, 30))
+        } else {
+            emptyList<Pair<Int, FitRecord>>() to emptyList()
+        }
+
+        return FilterTrace(
+            decision = "ACCEPTED",
+            reason = "accepted",
+            dtMs = dtMs,
+            dtSec = dtSec,
+            rawDeltaM = rawDeltaM,
+            rawGeoSpeed = rawGeoSpeed,
+            dopplerSpeed = dopplerSpeed,
+            stepFromLastFixM = stepFromLastFix,
+            movingStreak = movingStreak,
+            alpha = alpha,
+            smoothLat = smoothLat,
+            smoothLon = smoothLon,
+            gpsDeltaM = gpsDeltaM,
+            effectiveSpeed = effectiveSpeed,
+            distDelta = distDelta,
+            smoothedGpsSpeed = smoothedGpsSpeed,
+            totalDistanceMeters = totalDistance,
+            accepted = record,
+            splineUpdates = splineUpdates,
+            splineAdjustments = splineAdjustments
+        )
+    }
+
+    private fun appendRecord(
+        sample: GpsSample,
+        lat: Double,
+        lon: Double,
+        effectiveSpeed: Double,
+        distDelta: Double,
+        sensors: SensorSnapshot
+    ): FitRecord {
         totalDistance += distDelta.coerceAtLeast(0.0)
         val record = FitRecord(
             timestampMs = sample.timestampMs,
-            lat = smoothLat,
-            lon = smoothLon,
+            lat = lat,
+            lon = lon,
             altitudeMeters = sample.altitudeMeters,
             distanceMeters = totalDistance,
             speedMps = effectiveSpeed.coerceAtLeast(0.0),
@@ -240,27 +503,33 @@ internal class TrackFilter(
             temperatureC = sensors.temperatureC
         )
         points.add(record)
-
-        // 6. After 30 seconds of recording, perform speed-weighted spline correction on recent points.
-        val elapsedFromStart = sample.timestampMs - points.first().timestampMs
-        val splineUpdates = if (elapsedFromStart >= 30_000L && points.size >= 5 &&
-            sample.timestampMs - lastSplineRunMs >= 5_000L
-        ) {
-            lastSplineRunMs = sample.timestampMs
-            applySplineWindow()
-        } else {
-            emptyList()
-        }
-
-        return record to splineUpdates
+        rawStreak = if (sample.prefiltered) 0 else rawStreak + 1
+        return record
     }
 
-    private fun applySplineWindow(): List<Pair<Int, FitRecord>> {
-        val windowSize = minOf(points.size, 30)
+    /** Counts spike rejections that agree with each other; [REANCHOR_SPIKES] in a row re-anchor the track. */
+    private fun registerSpike(sample: GpsSample, maxSportSpeed: Double, dopplerSpeed: Double?): Boolean {
+        val prev = lastSpikeFix
+        val consistent = prev != null && run {
+            val gapMs = sample.timestampMs - prev.timestampMs
+            if (gapMs <= 0L || gapMs > 3_000L) return@run false
+            val speed = GeoMath.distanceMeters(prev.lat, prev.lon, sample.lat, sample.lon) / (gapMs / 1000.0)
+            speed <= maxSportSpeed && (dopplerSpeed == null || speed <= maxOf(dopplerSpeed * 2.8, 3.5))
+        }
+        spikeStreak = if (consistent) spikeStreak + 1 else 1
+        lastSpikeFix = sample
+        if (spikeStreak < REANCHOR_SPIKES) return false
+        spikeStreak = 0
+        lastSpikeFix = null
+        return true
+    }
+
+    private fun applySplineWindow(windowSize: Int): Pair<List<Pair<Int, FitRecord>>, List<SplineAdjustment>> {
         val startIdx = points.size - windowSize
-        if (windowSize < 5) return emptyList()
+        if (windowSize < 5) return emptyList<Pair<Int, FitRecord>>() to emptyList()
 
         val updated = mutableListOf<Pair<Int, FitRecord>>()
+        val adjustments = mutableListOf<SplineAdjustment>()
         // Smooth interior points [startIdx + 1 .. points.lastIndex - 1]
         for (i in (startIdx + 1) until points.lastIndex) {
             val p0 = points[(i - 2).coerceAtLeast(0)]
@@ -285,8 +554,9 @@ internal class TrackFilter(
                 val fixed = p2.copy(lat = newLat, lon = newLon)
                 points[i] = fixed
                 updated.add(i to fixed)
+                adjustments.add(SplineAdjustment(i, p2.lat, p2.lon, newLat, newLon))
             }
         }
-        return updated
+        return updated to adjustments
     }
 }

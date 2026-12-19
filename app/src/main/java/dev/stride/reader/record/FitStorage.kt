@@ -85,6 +85,16 @@ internal class FitFileHandle(
 internal object FitStorage {
     private const val SUBFOLDER = "Stride"
     private const val FIT_MIME = "application/octet-stream"
+    private const val LOG_EXT = ".jsonl"
+
+    fun logFileNameFor(fitDisplayName: String): String {
+        val base = if (fitDisplayName.endsWith(".fit", ignoreCase = true)) {
+            fitDisplayName.dropLast(4)
+        } else {
+            fitDisplayName
+        }
+        return "$base$LOG_EXT"
+    }
 
     private fun buildFileName(sport: WorkoutSport, timeMs: Long): String {
         val stamp = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US).format(Date(timeMs))
@@ -226,5 +236,126 @@ internal object FitStorage {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(chooser)
+    }
+
+    fun createOrOpenLog(context: Context, fitDisplayName: String, startTimeMs: Long): FitFileHandle {
+        val name = logFileNameFor(fitDisplayName)
+        val existing = findLogByName(context, name)
+        if (existing != null) {
+            val handle = openForAppend(context, existing)
+            handle.channel.position(handle.channel.size())
+            return handle
+        }
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, name)
+                put(MediaStore.Downloads.MIME_TYPE, FIT_MIME)
+                put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/$SUBFOLDER")
+            }
+            val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: error("Не удалось создать лог-файл в Download/$SUBFOLDER")
+            val pfd = context.contentResolver.openFileDescriptor(uri, "rw")
+                ?: error("Не удалось открыть лог-файл для записи")
+            val channel = DualFdChannel(pfd)
+            val ref = FitFileRef(name, uri, null, 0L, startTimeMs)
+            FitFileHandle(ref, channel, channel)
+        } else {
+            val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), SUBFOLDER)
+            if (!dir.exists()) dir.mkdirs()
+            val file = File(dir, name)
+            val raf = RandomAccessFile(file, "rw")
+            raf.channel.position(raf.channel.size())
+            val shareUri = FileProvider.getUriForFile(context, "${context.packageName}.gpx", file)
+            val ref = FitFileRef(name, shareUri, file, raf.length(), startTimeMs)
+            FitFileHandle(ref, raf.channel, raf)
+        }
+    }
+
+    fun findLogForFit(context: Context, fitDisplayName: String): FitFileRef? =
+        findLogByName(context, logFileNameFor(fitDisplayName))
+
+    private fun findLogByName(context: Context, logName: String): FitFileRef? {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val projection = arrayOf(
+                MediaStore.Downloads._ID,
+                MediaStore.Downloads.DISPLAY_NAME,
+                MediaStore.Downloads.SIZE,
+                MediaStore.Downloads.DATE_MODIFIED
+            )
+            val selection = "${MediaStore.Downloads.RELATIVE_PATH} LIKE ? AND ${MediaStore.Downloads.DISPLAY_NAME} = ?"
+            val args = arrayOf("%$SUBFOLDER%", logName)
+            val sort = "${MediaStore.Downloads.DATE_MODIFIED} DESC"
+            context.contentResolver.query(
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI, projection, selection, args, sort
+            )?.use { cursor ->
+                if (!cursor.moveToFirst()) return null
+                val id = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Downloads._ID))
+                val name = cursor.getString(cursor.getColumnIndexOrThrow(MediaStore.Downloads.DISPLAY_NAME))
+                val size = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Downloads.SIZE))
+                val modSec = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Downloads.DATE_MODIFIED))
+                val uri = ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, id)
+                FitFileRef(name, uri, null, size, modSec * 1000L)
+            }
+        } else {
+            val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), SUBFOLDER)
+            val file = File(dir, logName)
+            if (!file.isFile) return null
+            val shareUri = FileProvider.getUriForFile(context, "${context.packageName}.gpx", file)
+            FitFileRef(file.name, shareUri, file, file.length(), file.lastModified())
+        }
+    }
+
+    fun listLogFiles(context: Context, limit: Int = 20): List<FitFileRef> {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val out = mutableListOf<FitFileRef>()
+            val projection = arrayOf(
+                MediaStore.Downloads._ID,
+                MediaStore.Downloads.DISPLAY_NAME,
+                MediaStore.Downloads.SIZE,
+                MediaStore.Downloads.DATE_MODIFIED
+            )
+            val selection = "${MediaStore.Downloads.RELATIVE_PATH} LIKE ? AND ${MediaStore.Downloads.DISPLAY_NAME} LIKE ?"
+            val args = arrayOf("%$SUBFOLDER%", "%$LOG_EXT")
+            val sort = "${MediaStore.Downloads.DATE_MODIFIED} DESC"
+            context.contentResolver.query(
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI, projection, selection, args, sort
+            )?.use { cursor ->
+                while (cursor.moveToNext() && out.size < limit) {
+                    val id = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Downloads._ID))
+                    val name = cursor.getString(cursor.getColumnIndexOrThrow(MediaStore.Downloads.DISPLAY_NAME))
+                    val size = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Downloads.SIZE))
+                    val modSec = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Downloads.DATE_MODIFIED))
+                    val uri = ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, id)
+                    out.add(FitFileRef(name, uri, null, size, modSec * 1000L))
+                }
+            }
+            out
+        } else {
+            val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), SUBFOLDER)
+            dir.listFiles { f -> f.isFile && f.name.endsWith(LOG_EXT, ignoreCase = true) }
+                ?.sortedByDescending { it.lastModified() }
+                ?.take(limit)
+                ?.map {
+                    val shareUri = FileProvider.getUriForFile(context, "${context.packageName}.gpx", it)
+                    FitFileRef(it.name, shareUri, it, it.length(), it.lastModified())
+                } ?: emptyList()
+        }
+    }
+
+    /** Streams a log line by line; a 90-minute run writes ~50 MB, too much to hold as one string. */
+    fun <T> useLogLines(context: Context, ref: FitFileRef, block: (Sequence<String>) -> T): T {
+        val stream = if (ref.file != null) {
+            ref.file.inputStream()
+        } else {
+            val uri = requireNotNull(ref.uri) { "Лог недоступен" }
+            context.contentResolver.openInputStream(uri) ?: error("Не удалось прочитать лог")
+        }
+        return stream.bufferedReader(Charsets.UTF_8).use { reader ->
+            block(reader.lineSequence().filter { it.isNotBlank() })
+        }
+    }
+
+    fun readLogLines(context: Context, ref: FitFileRef): List<String> {
+        return readBytes(context, ref).toString(Charsets.UTF_8).lineSequence().filter { it.isNotBlank() }.toList()
     }
 }
