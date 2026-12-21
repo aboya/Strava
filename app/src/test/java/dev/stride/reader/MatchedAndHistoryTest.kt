@@ -171,4 +171,42 @@ class MatchedAndHistoryTest {
         assertEquals(300.0, full.meters, 0.001)
         assertEquals(95.0, full.elapsed(1f)!!, 0.001)
     }
+
+    @Test fun linkedNotificationCanOpenDetailAndDiscussionAndRefreshBoth() = runBlocking {
+        val testScope = CoroutineScope(coroutineContext + Job())
+        try {
+            val store = FeedStore(testScope, null)
+            val state = TimelineState(store, demo = false, scope = testScope)
+            val stub = Workout("888", "", "Тренировка", "", "", emptyList(), 0, 0)
+            state.openLinkedWorkout(stub, openComments = true)
+            assertEquals(2, state.layers.size)
+            val detail = state.layers[0] as Layer.Detail
+            val discussion = state.layers[1] as Layer.Discussion
+            assertTrue(detail.fromLink)
+            assertEquals("888", discussion.workout.id)
+
+            val comment = Comment("91", "Друг", null, "Отлично!", null, 1, false)
+            val loaded = stub.copy(
+                author = "Друг",
+                title = "Вечерний бег",
+                kudos = 7,
+                comments = 1,
+                commentsEnabled = true,
+                canLike = true,
+                thread = listOf(comment)
+            )
+            state.applyPageDetails(stub, loaded)
+            assertEquals("Вечерний бег", detail.workout.title)
+            assertEquals(listOf(comment), detail.workout.thread)
+            assertEquals("Вечерний бег", discussion.workout.title)
+            assertEquals(listOf(comment), discussion.workout.thread)
+            assertTrue(discussion.workout.commentsEnabled)
+
+            state.pop()
+            assertEquals(1, state.layers.size)
+            assertTrue(state.layers.single() is Layer.Detail)
+        } finally {
+            testScope.cancel()
+        }
+    }
 }

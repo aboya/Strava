@@ -1,5 +1,6 @@
 package dev.stride.reader
 
+import androidx.compose.ui.unit.dp
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
@@ -136,5 +137,26 @@ class ReaderTest {
     @Test fun webFallbackDoesNotReopenItselfOnBack() {
         assertEquals(Screen.HOME, Navigation.backFromWeb(openedFromFeed = false))
         assertEquals(Screen.CHECK, Navigation.backFromWeb(openedFromFeed = true))
+    }
+
+    @Test fun mainMenuMaxHeightFitsWithinVisibleViewport() {
+        assertEquals(0.dp, mainMenuMaxHeight(0.dp))
+        assertEquals(90.dp, mainMenuMaxHeight(90.dp))
+        assertEquals(120.dp, mainMenuMaxHeight(200.dp))
+        assertEquals(256.dp, mainMenuMaxHeight(360.dp))
+        assertEquals(264.dp, mainMenuMaxHeight(360.dp, headerHeight = 48.dp))
+        assertEquals(746.dp, mainMenuMaxHeight(850.dp))
+    }
+
+    @Test fun compactLandscapeMetricsScaleDownMediaAndMaps() {
+        assertFalse(isCompactLandscape(width = 411.dp, height = 890.dp))
+        assertFalse(isCompactLandscape(width = 1024.dp, height = 720.dp))
+        assertTrue(isCompactLandscape(width = 850.dp, height = 390.dp))
+
+        assertEquals(DETAIL_MAP_HEIGHT.dp, detailMapHeight(screenHeight = 890.dp, screenWidth = 411.dp))
+        assertEquals((390 * 0.56f).dp, detailMapHeight(screenHeight = 390.dp, screenWidth = 850.dp))
+
+        assertEquals(androidx.compose.ui.unit.Dp.Unspecified, mediaMaxHeight(screenHeight = 890.dp, screenWidth = 411.dp))
+        assertEquals((390 * 0.44f).dp, mediaMaxHeight(screenHeight = 390.dp, screenWidth = 850.dp))
     }
 }

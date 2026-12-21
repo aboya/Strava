@@ -11,7 +11,8 @@ import java.util.Locale
 
 internal data class FeedNotification(
     val title: String, val text: String, val date: String, val unread: Boolean,
-    val category: String, val icon: String?, val activityId: String?, val athlete: Person?
+    val category: String, val icon: String?, val activityId: String?, val athlete: Person?,
+    val opensComments: Boolean = false
 ) {
     fun avatarProfile(ownerId: String?): Person? = athlete?.takeIf { ownerId != null && it.id != ownerId }
 }
@@ -26,6 +27,7 @@ private fun avatarId(icon: String?): String? {
 }
 
 private val activityLink = Regex("""/activities/([0-9]{1,20})/?""")
+private val commentCategories = setOf("comment-created", "comment-mentioned", "reaction-received")
 private val englishDate = DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US)
 private val englishTime = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
 private val localDate = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.forLanguageTag("ru"))
@@ -56,18 +58,22 @@ internal fun parseNotifications(body: String): List<FeedNotification> {
         val message = Jsoup.parseBodyFragment(field("text"))
         val text = message.text()
         if (title.isBlank() && text.isBlank()) return@mapNotNull null
-        val path = field("actionable_link").removePrefix(ORIGIN).substringBefore('?').substringBefore('#')
+        val rawLink = field("actionable_link").removePrefix(ORIGIN)
+        val path = rawLink.substringBefore('?').substringBefore('#')
+        val fragment = rawLink.substringAfter('#', "").takeIf { it.isNotEmpty() }
         val category = field("category")
         val icon = field("icon").ifBlank { null }
         val athlete = avatarId(icon)?.let { id ->
             val name = when (category) {
-                "gave-kudos", "comment-created", "reaction-received" -> message.selectFirst("strong")?.text()
+                "gave-kudos", "comment-created", "comment-mentioned", "reaction-received" -> message.selectFirst("strong")?.text()
                 else -> null
             }
             Person(id, name.orEmpty().ifBlank { "Спортсмен" }, icon)
         }
+        val activityId = activityLink.matchEntire(path)?.groupValues?.get(1)
+        val opensComments = activityId != null && (fragment == "comments" || category in commentCategories)
         FeedNotification(title, text, notificationDate(field("display_date")), field("read") == "false",
-            category, icon, activityLink.matchEntire(path)?.groupValues?.get(1), athlete)
+            category, icon, activityId, athlete, opensComments)
     }
     require(rows.size() == 0 || items.isNotEmpty())
     return items

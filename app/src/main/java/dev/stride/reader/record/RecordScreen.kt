@@ -48,6 +48,7 @@ import dev.stride.reader.R
 import dev.stride.reader.Route
 import dev.stride.reader.RouteMap
 import dev.stride.reader.geoPoint
+import dev.stride.reader.isCompactLandscape
 import dev.stride.reader.locate
 import dev.stride.reader.rememberTileSource
 import kotlinx.coroutines.delay
@@ -55,7 +56,7 @@ import java.util.Locale
 import kotlin.math.abs
 
 @Composable
-internal fun RecordScreen(modifier: Modifier = Modifier) {
+internal fun RecordScreen(modifier: Modifier = Modifier, bottomBar: Boolean = true) {
     val context = LocalContext.current
     val state by TrackRecorder.state.collectAsState()
     val tileSource = rememberTileSource()
@@ -321,7 +322,8 @@ internal fun RecordScreen(modifier: Modifier = Modifier) {
         }
     }
 
-    Box(modifier.fillMaxSize()) {
+    BoxWithConstraints(modifier.fillMaxSize()) {
+        val compact = isCompactLandscape(maxWidth, maxHeight)
         RouteMap(
             route = mapRoute,
             source = tileSource,
@@ -425,12 +427,17 @@ internal fun RecordScreen(modifier: Modifier = Modifier) {
 
         // Top live metrics overlay
         Surface(
-            Modifier.align(Alignment.TopCenter).padding(12.dp).fillMaxWidth(),
+            Modifier.align(if (compact) Alignment.TopStart else Alignment.TopCenter)
+                .padding(if (compact) 8.dp else 12.dp)
+                .then(if (compact) Modifier.widthIn(max = 460.dp) else Modifier.fillMaxWidth()),
             shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
             shadowElevation = 3.dp
         ) {
-            Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(
+                Modifier.padding(horizontal = if (compact) 12.dp else 14.dp, vertical = if (compact) 6.dp else 10.dp),
+                verticalArrangement = Arrangement.spacedBy(if (compact) 2.dp else 4.dp)
+            ) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     MetricItem("Время", formatDuration(state.elapsedMs))
                     MetricItem("Дистанция", String.format(Locale.US, "%.2f км", state.distanceMeters / 1000.0))
@@ -499,9 +506,9 @@ internal fun RecordScreen(modifier: Modifier = Modifier) {
             }
         }
 
-        // Compact single-row bottom controls pill (above FeedBottomBar)
+        // Compact single-row bottom controls pill (above FeedBottomBar when shown)
         Surface(
-            Modifier.align(Alignment.BottomCenter).padding(bottom = 72.dp).wrapContentWidth(),
+            Modifier.align(Alignment.BottomCenter).padding(bottom = if (bottomBar) 72.dp else 12.dp).wrapContentWidth(),
             shape = RoundedCornerShape(30.dp),
             color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
             shadowElevation = 4.dp

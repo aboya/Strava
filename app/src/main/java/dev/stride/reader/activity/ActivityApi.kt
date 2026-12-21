@@ -550,4 +550,42 @@ internal object ActivityApi : DetailRequests {
             ActivityActionParser.parseCreateSegmentResponse(response)
         }
     }
+
+    suspend fun reportQuestions(activityId: String, csrfToken: String? = null): ReportPrompt {
+        val csrf = csrfToken ?: FeedActions.fromPage(activityHtml(activityId))?.token
+            ?: throw IllegalStateException("Missing CSRF token")
+        val payload = ActivityReportParser.buildQuestionsBody(activityId)
+        val response = Workouts.request("$ORIGIN/api/next/data/reporting/report-questions", client = Workouts.profileHttp) {
+            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
+            header("Accept", "application/json, text/plain, */*")
+            header("Accept-Language", "en-US")
+            header("Origin", ORIGIN)
+            header("Referer", Workouts.activity(activityId))
+            header("X-CSRF-Token", csrf)
+            header("X-Requested-With", "XMLHttpRequest")
+            post(payload.toRequestBody("application/json".toMediaType()))
+        }
+        return withContext(Dispatchers.Default) {
+            ActivityReportParser.parseQuestions(response)
+        }
+    }
+
+    suspend fun createAbuseReport(activityId: String, responses: List<ReportAnswer>, csrfToken: String? = null) {
+        val csrf = csrfToken ?: FeedActions.fromPage(activityHtml(activityId))?.token
+            ?: throw IllegalStateException("Missing CSRF token")
+        val payload = ActivityReportParser.buildSubmitBody(activityId, responses)
+        val response = Workouts.request("$ORIGIN/api/next/data/reporting/create-abuse-report", client = Workouts.profileHttp) {
+            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
+            header("Accept", "application/json, text/plain, */*")
+            header("Accept-Language", "en-US")
+            header("Origin", ORIGIN)
+            header("Referer", Workouts.activity(activityId))
+            header("X-CSRF-Token", csrf)
+            header("X-Requested-With", "XMLHttpRequest")
+            post(payload.toRequestBody("application/json".toMediaType()))
+        }
+        withContext(Dispatchers.Default) {
+            ActivityReportParser.parseSubmitResponse(response)
+        }
+    }
 }

@@ -23,6 +23,8 @@ internal sealed interface Layer {
     data object Maps : Layer
     data object Tracks : Layer
     data object ManualWorkout : Layer
+    data object StravaSettings : Layer
+    data object Gear : Layer
     data object Segments : Layer
     data object Routes : Layer
     class SegmentMap(val collection: SegmentCollection, val single: SavedSegment? = null) : Layer {
@@ -70,6 +72,45 @@ internal class TimelineState(
     val snackbar = SnackbarHostState()
     val captions = mutableStateMapOf<String, String>()
     private val liking = mutableSetOf<Any>()
+    private val detailLoadCounts = mutableMapOf<String, Int>()
+    val detailLoading = mutableStateMapOf<String, Boolean>()
+    val detailFailed = mutableStateMapOf<String, Boolean>()
+
+    fun setDetailLoading(id: String, loading: Boolean, failed: Boolean = false) {
+        val next = ((detailLoadCounts[id] ?: 0) + if (loading) 1 else -1).coerceAtLeast(0)
+        if (next == 0) detailLoadCounts.remove(id) else detailLoadCounts[id] = next
+        detailLoading[id] = next > 0
+        if (loading) detailFailed[id] = false else if (next == 0) detailFailed[id] = failed
+    }
+
+    fun applyPageDetails(opened: Workout, page: Workout) {
+        replace(opened) { existing ->
+            val liked = existing.liked || page.liked
+            val canLike = if (liked) false else page.canLike
+            val kudos = if (existing.liked && !opened.liked) maxOf(existing.kudos, page.kudos) else page.kudos
+            val localThreadChanged = existing.thread != opened.thread
+            existing.copy(
+                mine = page.mine,
+                author = page.author.ifBlank { existing.author },
+                title = page.title,
+                description = page.description.ifBlank { existing.description },
+                gear = page.gear.ifBlank { existing.gear },
+                device = page.device.ifBlank { existing.device },
+                mapUrl = page.mapUrl ?: existing.mapUrl,
+                photos = if (page.mine) page.photos else existing.photos,
+                metrics = page.metrics.ifEmpty { existing.metrics },
+                athleteId = page.athleteId ?: existing.athleteId,
+                avatar = page.avatar ?: existing.avatar,
+                race = page.race ?: existing.race,
+                liked = liked,
+                canLike = canLike,
+                kudos = kudos,
+                commentsEnabled = page.commentsEnabled,
+                comments = if (localThreadChanged) existing.comments else page.comments,
+                thread = if (localThreadChanged) existing.thread else page.thread
+            )
+        }
+    }
 
     fun captionSaved(photo: Photo, value: String) {
         captions[requireNotNull(photo.mediaId)] = value
@@ -222,11 +263,15 @@ internal class TimelineState(
         layers += Layer.Photos(item.photos, start, item.photos.associate { it.url to item })
     }
 
-    fun openLinkedWorkout(item: Workout) {
+    fun openLinkedWorkout(item: Workout) = openLinkedWorkout(item, openComments = false)
+
+    fun openLinkedWorkout(item: Workout, openComments: Boolean) {
         val known = layers.filterIsInstance<Layer.Athlete>().asReversed()
             .firstNotNullOfOrNull { it.graph?.workouts?.find { workout -> workout.same(item) } }
             ?: store.tabs.firstNotNullOfOrNull { it.feed?.workouts?.find { workout -> workout.same(item) } }
-        layers += Layer.Detail(known ?: item, fromLink = known == null)
+        val target = known ?: item
+        layers += Layer.Detail(target, fromLink = known == null)
+        if (openComments) layers += Layer.Discussion(target)
     }
 
     suspend fun people(source: LikeSource?): List<Person> =

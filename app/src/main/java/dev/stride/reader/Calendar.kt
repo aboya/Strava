@@ -161,7 +161,8 @@ internal class CalendarState(private val offline: Boolean) {
 }
 
 @Composable
-internal fun CalendarPage(calendar: CalendarState, expired: () -> Unit, open: (CalendarEntry, LocalDate) -> Unit) {
+internal fun CalendarPage(calendar: CalendarState, expired: () -> Unit, open: (CalendarEntry, LocalDate) -> Unit,
+                          compact: Boolean = false, bottomBar: Boolean = true) {
     val month = calendar.month
     LaunchedEffect(month.year, calendar.version) { calendar.load(month.year, expired) }
     val loaded = calendar.years[month.year]
@@ -183,7 +184,7 @@ internal fun CalendarPage(calendar: CalendarState, expired: () -> Unit, open: (C
     val days = remember(data, month) { data?.days.orEmpty().filterKeys { YearMonth.from(it) == month } }
     val colors = MaterialTheme.colorScheme
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 4.dp),
+        Row(Modifier.fillMaxWidth().heightIn(min = if (compact) 44.dp else 52.dp).padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Step("«", "Предыдущий год") { calendar.move(-12) }
             Step("‹", "Предыдущий месяц") { calendar.move(-1) }
@@ -197,8 +198,8 @@ internal fun CalendarPage(calendar: CalendarState, expired: () -> Unit, open: (C
             Text("Не удалось загрузить календарь. Повторить")
         }
         val entries = days.flatMap { (date, list) -> list.map { date to it } }
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 84.dp)) {
-            item(key = "grid") { MonthGrid(month, days, open) }
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = if (bottomBar) 84.dp else 16.dp)) {
+            item(key = "grid") { MonthGrid(month, days, compact, open) }
             if (data != null && entries.isEmpty() && !calendar.loading) item(key = "empty") {
                 Text("В этом месяце тренировок нет.", Modifier.padding(16.dp), color = colors.onSurfaceVariant)
             }
@@ -226,7 +227,7 @@ private fun Step(symbol: String, label: String, move: () -> Unit) {
 
 // Weeks start on Monday. Days of the neighbouring months stay empty.
 @Composable
-private fun MonthGrid(month: YearMonth, days: Map<LocalDate, List<CalendarEntry>>, open: (CalendarEntry, LocalDate) -> Unit) {
+private fun MonthGrid(month: YearMonth, days: Map<LocalDate, List<CalendarEntry>>, compact: Boolean = false, open: (CalendarEntry, LocalDate) -> Unit) {
     val colors = MaterialTheme.colorScheme
     val today = LocalDate.now()
     val lead = month.atDay(1).dayOfWeek.value - 1
@@ -245,7 +246,7 @@ private fun MonthGrid(month: YearMonth, days: Map<LocalDate, List<CalendarEntry>
             Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
                 for (column in 0 until 7) {
                     val day = week * 7 + column - lead + 1
-                    Column(Modifier.weight(1f).fillMaxHeight().heightIn(min = 60.dp)
+                    Column(Modifier.weight(1f).fillMaxHeight().heightIn(min = if (compact) 38.dp else 60.dp)
                         .border(.5.dp, colors.outlineVariant).padding(2.dp)) {
                         if (day !in 1..length) return@Column
                         val date = month.atDay(day)

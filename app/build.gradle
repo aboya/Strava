@@ -31,7 +31,10 @@ android {
     if (providers.gradleProperty('strideLocalInstall').isPresent()) {
         buildTypes.release.signingConfig = signingConfigs.debug
     }
-    buildFeatures { compose true }
+    buildFeatures {
+        compose true
+        buildConfig true
+    }
     packaging {
         jniLibs {
             useLegacyPackaging true

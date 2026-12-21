@@ -946,38 +946,35 @@ private fun ClubPostDetailOverlay(
     }
 
     deletingComment?.let { message ->
-        AlertDialog(
-            onDismissRequest = { deletingComment = null },
-            title = { Text("Удалить комментарий?") },
-            text = { Text(message.text, maxLines = 5, overflow = TextOverflow.Ellipsis) },
-            confirmButton = {
-                TextButton(enabled = !busy, onClick = {
-                    val cid = message.id
-                    deletingComment = null
-                    busy = true
-                    error = null
-                    scope.launch {
-                        try {
-                            Workouts.deleteFeedComment(cid, clubId, state.store.actions)
-                            val updated = post.copy(
-                                thread = post.thread.filterNot { it.id == cid },
-                                comments = (post.comments - 1).coerceAtLeast(0)
-                            )
-                            post = updated
-                            onUpdated(updated)
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (_: LoginRequired) {
-                            expired()
-                        } catch (_: Exception) {
-                            error = "Не удалось удалить комментарий"
-                        } finally {
-                            busy = false
-                        }
+        DeleteCommentDialog(
+            message = message,
+            busy = busy,
+            onDismiss = { deletingComment = null },
+            onConfirm = {
+                val cid = message.id
+                deletingComment = null
+                busy = true
+                error = null
+                scope.launch {
+                    try {
+                        Workouts.deleteFeedComment(cid, clubId, state.store.actions)
+                        val updated = post.copy(
+                            thread = post.thread.filterNot { it.id == cid },
+                            comments = (post.comments - 1).coerceAtLeast(0)
+                        )
+                        post = updated
+                        onUpdated(updated)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: LoginRequired) {
+                        expired()
+                    } catch (_: Exception) {
+                        error = "Не удалось удалить комментарий"
+                    } finally {
+                        busy = false
                     }
-                }) { Text("Удалить", color = colors.error) }
-            },
-            dismissButton = { TextButton(onClick = { deletingComment = null }) { Text("Отмена") } }
+                }
+            }
         )
     }
 

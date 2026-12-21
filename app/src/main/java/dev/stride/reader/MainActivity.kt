@@ -60,7 +60,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         session = Session(this)
         session.startup()
-        debug = Debug.register(this) { session.screen }
+        debug = if (BuildConfig.DEBUG) Debug.register(this) { session.screen } else null
         setContent {
             MaterialTheme(colorScheme = if (isSystemInDarkTheme()) DarkColors else LightColors) {
                 Surface(Modifier.fillMaxSize()) { Stride(session, window) }

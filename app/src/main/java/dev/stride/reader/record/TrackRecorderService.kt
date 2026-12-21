@@ -37,6 +37,7 @@ import com.google.android.gms.location.LocationRequest
 import com.google.android.gms.location.LocationResult
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
+import dev.stride.reader.BuildConfig
 import dev.stride.reader.MainActivity
 import dev.stride.reader.MapPoint
 import dev.stride.reader.R
@@ -365,6 +366,15 @@ internal class TrackRecorderService : Service(), SensorEventListener {
         }
     }
 
+    private inline fun logEvent(
+        type: String,
+        tsMs: Long = System.currentTimeMillis(),
+        payload: () -> Map<String, Any?>
+    ) {
+        if (!BuildConfig.DEBUG) return
+        trackLog?.enqueue(type, payload(), tsMs)
+    }
+
     override fun onCreate() {
         super.onCreate()
         locationManager = getSystemService(LocationManager::class.java)
@@ -372,14 +382,18 @@ internal class TrackRecorderService : Service(), SensorEventListener {
         sensorStore = SensorStore(this)
         gpsPollMs = sensorStore.gpsPollIntervalMs()
         ble = BleSensorManager(this)
-        ble.diagnosticListener = { ev -> trackLog?.logBleEvent(ev) }
+        if (BuildConfig.DEBUG) {
+            ble.diagnosticListener = { ev -> trackLog?.logBleEvent(ev) }
+        }
         gmsFusedClient = runCatching { LocationServices.getFusedLocationProviderClient(this) }.getOrNull()
         rotationSensor = sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
         accelSensor = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
         linearAccelSensor = sensorManager.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)
         magSensor = sensorManager.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD)
-        gyroSensor = sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
-        pressureSensor = sensorManager.getDefaultSensor(Sensor.TYPE_PRESSURE)
+        if (BuildConfig.DEBUG) {
+            gyroSensor = sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+            pressureSensor = sensorManager.getDefaultSensor(Sensor.TYPE_PRESSURE)
+        }
         val hasCompass = rotationSensor != null || (accelSensor != null && magSensor != null)
         hasMotionSensor = linearAccelSensor != null || accelSensor != null
         TrackRecorder.update { it.copy(hasCompass = hasCompass) }
@@ -415,10 +429,9 @@ internal class TrackRecorderService : Service(), SensorEventListener {
                 val updated = sensorStore.gpsPollIntervalMs()
                 if (updated != gpsPollMs) {
                     gpsPollMs = updated
-                    trackLog?.enqueue(
-                        "lifecycle",
+                    logEvent("lifecycle") {
                         mapOf("event" to "reload_settings", "gpsPollMs" to gpsPollMs)
-                    )
+                    }
                     if (sensorsActive) {
                         restartLocationUpdates()
                     }
@@ -479,9 +492,11 @@ internal class TrackRecorderService : Service(), SensorEventListener {
                 closeLogQuietly()
                 val handle = FitStorage.createNew(this@TrackRecorderService, sport, now)
                 val writer = FitWriter(handle.channel, sport, now, resumeFrom = null)
-                val log = runCatching {
-                    TrackLogWriter(FitStorage.createOrOpenLog(this@TrackRecorderService, handle.ref.displayName, now))
-                }.getOrNull()
+                val log = if (BuildConfig.DEBUG) {
+                    runCatching {
+                        TrackLogWriter(FitStorage.createOrOpenLog(this@TrackRecorderService, handle.ref.displayName, now))
+                    }.getOrNull()
+                } else null
                 Triple(handle, writer, log)
             }
             result.onSuccess { (handle, writer, log) ->
@@ -491,16 +506,18 @@ internal class TrackRecorderService : Service(), SensorEventListener {
                     filter = TrackFilter()
                 }
                 sourceSelector = TrackSourceSelector()
-                trackLog = log
-                TrackRecorder.activeLogWriter = log
-                imuTracker.snapshotAndReset()
-                logSessionHeader(
-                    event = "session_start",
-                    sport = sport,
-                    fitName = handle.ref.displayName,
-                    resumedRecords = 0,
-                    resumedDistanceM = 0.0
-                )
+                if (BuildConfig.DEBUG) {
+                    trackLog = log
+                    TrackRecorder.activeLogWriter = log
+                    imuTracker.snapshotAndReset()
+                    logSessionHeader(
+                        event = "session_start",
+                        sport = sport,
+                        fitName = handle.ref.displayName,
+                        resumedRecords = 0,
+                        resumedDistanceM = 0.0
+                    )
+                }
                 accumulatedTimerMs = 0L
                 activeStartWallMs = System.currentTimeMillis()
                 TrackRecorder.update {
@@ -540,15 +557,17 @@ internal class TrackRecorderService : Service(), SensorEventListener {
                 val handle = FitStorage.openForAppend(this@TrackRecorderService, latest)
                 val summary = FitReader.read(handle.channel)
                 val writer = FitWriter(handle.channel, summary.sport, summary.startTimeMs, resumeFrom = summary)
-                val log = runCatching {
-                    TrackLogWriter(
-                        FitStorage.createOrOpenLog(
-                            this@TrackRecorderService,
-                            handle.ref.displayName,
-                            System.currentTimeMillis()
+                val log = if (BuildConfig.DEBUG) {
+                    runCatching {
+                        TrackLogWriter(
+                            FitStorage.createOrOpenLog(
+                                this@TrackRecorderService,
+                                handle.ref.displayName,
+                                System.currentTimeMillis()
+                            )
                         )
-                    )
-                }.getOrNull()
+                    }.getOrNull()
+                } else null
                 listOf(handle, writer, summary, log)
             }
             result.onSuccess { parts ->
@@ -562,16 +581,18 @@ internal class TrackRecorderService : Service(), SensorEventListener {
                     filter = TrackFilter(summary.records, summary.totalDistanceMeters)
                 }
                 sourceSelector = TrackSourceSelector()
-                trackLog = log
-                TrackRecorder.activeLogWriter = log
-                imuTracker.snapshotAndReset()
-                logSessionHeader(
-                    event = "session_resume",
-                    sport = summary.sport,
-                    fitName = handle.ref.displayName,
-                    resumedRecords = summary.records.size,
-                    resumedDistanceM = summary.totalDistanceMeters
-                )
+                if (BuildConfig.DEBUG) {
+                    trackLog = log
+                    TrackRecorder.activeLogWriter = log
+                    imuTracker.snapshotAndReset()
+                    logSessionHeader(
+                        event = "session_resume",
+                        sport = summary.sport,
+                        fitName = handle.ref.displayName,
+                        resumedRecords = summary.records.size,
+                        resumedDistanceM = summary.totalDistanceMeters
+                    )
+                }
                 // Wall-clock span would count pauses (it showed 1:36:57 instead of 1:16:19 on 2026-12-19).
                 val priorElapsed = recordsTimerMs(summary.records)
                 accumulatedTimerMs = priorElapsed
@@ -616,11 +637,12 @@ internal class TrackRecorderService : Service(), SensorEventListener {
         if (state.phase != RecordingPhase.RECORDING) return
         accumulatedTimerMs += (System.currentTimeMillis() - activeStartWallMs).coerceAtLeast(0L)
         timerJob?.cancel()
-        trackLog?.enqueue(
-            "lifecycle",
-            mapOf("event" to "pause", "elapsedMs" to accumulatedTimerMs, "distanceM" to state.distanceMeters)
-        )
-        trackLog?.requestFlush()
+        if (BuildConfig.DEBUG) {
+            logEvent("lifecycle") {
+                mapOf("event" to "pause", "elapsedMs" to accumulatedTimerMs, "distanceM" to state.distanceMeters)
+            }
+            trackLog?.requestFlush()
+        }
         scope.launch(Dispatchers.IO) {
             synchronized(fitLock) {
                 fitWriter?.writeTimerEvent(System.currentTimeMillis(), start = false)
@@ -636,11 +658,12 @@ internal class TrackRecorderService : Service(), SensorEventListener {
         if (state.phase != RecordingPhase.PAUSED) return
         acquireWakeLock()
         activeStartWallMs = System.currentTimeMillis()
-        imuTracker.snapshotAndReset()
-        trackLog?.enqueue(
-            "lifecycle",
-            mapOf("event" to "resume", "elapsedMs" to accumulatedTimerMs, "distanceM" to state.distanceMeters)
-        )
+        if (BuildConfig.DEBUG) {
+            imuTracker.snapshotAndReset()
+            logEvent("lifecycle") {
+                mapOf("event" to "resume", "elapsedMs" to accumulatedTimerMs, "distanceM" to state.distanceMeters)
+            }
+        }
         scope.launch(Dispatchers.IO) {
             synchronized(fitLock) {
                 fitWriter?.writeTimerEvent(System.currentTimeMillis(), start = true)
@@ -658,16 +681,14 @@ internal class TrackRecorderService : Service(), SensorEventListener {
         releaseWakeLock()
         val endMs = System.currentTimeMillis()
         val stateSnap = TrackRecorder.state.value
-        trackLog?.enqueue(
-            "lifecycle",
+        logEvent("lifecycle", endMs) {
             mapOf(
                 "event" to "stop",
                 "elapsedMs" to stateSnap.elapsedMs,
                 "distanceM" to stateSnap.distanceMeters,
                 "pointsCount" to stateSnap.points.size
-            ),
-            endMs
-        )
+            )
+        }
         scope.launch(Dispatchers.IO) {
             synchronized(fitLock) {
                 runCatching { fitWriter?.finalizeFile(endMs) }
@@ -787,7 +808,7 @@ internal class TrackRecorderService : Service(), SensorEventListener {
         val fineGranted = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) ==
             PackageManager.PERMISSION_GRANTED
         if (!fineGranted) {
-            trackLog?.enqueue("gps_source_status", mapOf("source" to "all", "status" to "no_permission"))
+            logEvent("gps_source_status") { mapOf("source" to "all", "status" to "no_permission") }
             return
         }
         val provider = when {
@@ -798,7 +819,7 @@ internal class TrackRecorderService : Service(), SensorEventListener {
             else -> null
         }
         if (provider == null) {
-            trackLog?.enqueue("gps_source_status", mapOf("source" to "primary", "status" to "no_provider_enabled"))
+            logEvent("gps_source_status") { mapOf("source" to "primary", "status" to "no_provider_enabled") }
             return
         }
         primarySourceLabel = when (provider) {
@@ -819,31 +840,31 @@ internal class TrackRecorderService : Service(), SensorEventListener {
             locationListener
         )
         locationActive = true
-        TrackRecorder.activePrimaryGpsSource = primarySourceLabel
-        trackLog?.enqueue(
-            "gps_source_status",
-            mapOf(
-                "source" to primarySourceLabel,
-                "provider" to provider,
-                "isPrimary" to true,
-                "status" to "started",
-                "pollMs" to gpsPollMs
-            )
-        )
-
-        // Register GNSS satellite status callback for raw constellation / Cn0 diagnostics
-        if (!gnssCallbackRegistered) {
-            val ok = runCatching {
-                locationManager.registerGnssStatusCallback(
-                    ContextCompat.getMainExecutor(this),
-                    gnssStatusCallback
+        if (BuildConfig.DEBUG) {
+            TrackRecorder.activePrimaryGpsSource = primarySourceLabel
+            logEvent("gps_source_status") {
+                mapOf(
+                    "source" to primarySourceLabel,
+                    "provider" to provider,
+                    "isPrimary" to true,
+                    "status" to "started",
+                    "pollMs" to gpsPollMs
                 )
-            }.getOrDefault(false)
-            gnssCallbackRegistered = ok
-            trackLog?.enqueue(
-                "gps_source_status",
-                mapOf("source" to "gnss_status", "status" to if (ok) "started" else "failed")
-            )
+            }
+
+            // Register GNSS satellite status callback for raw constellation / Cn0 diagnostics
+            if (!gnssCallbackRegistered) {
+                val ok = runCatching {
+                    locationManager.registerGnssStatusCallback(
+                        ContextCompat.getMainExecutor(this),
+                        gnssStatusCallback
+                    )
+                }.getOrDefault(false)
+                gnssCallbackRegistered = ok
+                logEvent("gps_source_status") {
+                    mapOf("source" to "gnss_status", "status" to if (ok) "started" else "failed")
+                }
+            }
         }
 
         // Start Google Play Services FusedLocationProviderClient in parallel for comparison logging
@@ -855,7 +876,7 @@ internal class TrackRecorderService : Service(), SensorEventListener {
         val gmsAvail = runCatching {
             GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(this) == ConnectionResult.SUCCESS
         }.getOrDefault(false)
-        TrackRecorder.gmsAvailableCached = gmsAvail
+        if (BuildConfig.DEBUG) TrackRecorder.gmsAvailableCached = gmsAvail
         val client = gmsFusedClient
         if (gmsAvail && client != null) {
             val gmsReq = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, gpsPollMs)
@@ -866,51 +887,49 @@ internal class TrackRecorderService : Service(), SensorEventListener {
                 client.requestLocationUpdates(gmsReq, gmsLocationCallback, Looper.getMainLooper())
                     .addOnSuccessListener {
                         secondaryGmsActive = true
-                        TrackRecorder.activeSecondaryGpsSource = TrackLogWriter.SOURCE_GMS_FUSED
-                        trackLog?.enqueue(
-                            "gps_source_status",
-                            mapOf(
-                                "source" to TrackLogWriter.SOURCE_GMS_FUSED,
-                                "isPrimary" to false,
-                                "status" to "started",
-                                "pollMs" to gpsPollMs
-                            )
-                        )
+                        if (BuildConfig.DEBUG) {
+                            TrackRecorder.activeSecondaryGpsSource = TrackLogWriter.SOURCE_GMS_FUSED
+                            logEvent("gps_source_status") {
+                                mapOf(
+                                    "source" to TrackLogWriter.SOURCE_GMS_FUSED,
+                                    "isPrimary" to false,
+                                    "status" to "started",
+                                    "pollMs" to gpsPollMs
+                                )
+                            }
+                        }
                     }
                     .addOnFailureListener { err ->
                         secondaryGmsActive = false
-                        trackLog?.enqueue(
-                            "gps_source_status",
+                        logEvent("gps_source_status") {
                             mapOf(
                                 "source" to TrackLogWriter.SOURCE_GMS_FUSED,
                                 "isPrimary" to false,
                                 "status" to "error",
                                 "detail" to "${err.javaClass.simpleName}: ${err.message}"
                             )
-                        )
+                        }
                         startLmFusedFallback(primaryProvider)
                     }
             }.onFailure { err ->
-                trackLog?.enqueue(
-                    "gps_source_status",
+                logEvent("gps_source_status") {
                     mapOf(
                         "source" to TrackLogWriter.SOURCE_GMS_FUSED,
                         "isPrimary" to false,
                         "status" to "error",
                         "detail" to "${err.javaClass.simpleName}: ${err.message}"
                     )
-                )
+                }
                 startLmFusedFallback(primaryProvider)
             }
         } else {
-            trackLog?.enqueue(
-                "gps_source_status",
+            logEvent("gps_source_status") {
                 mapOf(
                     "source" to TrackLogWriter.SOURCE_GMS_FUSED,
                     "isPrimary" to false,
                     "status" to "unavailable"
                 )
-            )
+            }
             startLmFusedFallback(primaryProvider)
         }
     }
@@ -936,17 +955,18 @@ internal class TrackRecorderService : Service(), SensorEventListener {
                     secondaryLmListener
                 )
                 secondaryLmActive = true
-                TrackRecorder.activeSecondaryGpsSource = TrackLogWriter.SOURCE_LM_FUSED
-                trackLog?.enqueue(
-                    "gps_source_status",
-                    mapOf(
-                        "source" to TrackLogWriter.SOURCE_LM_FUSED,
-                        "provider" to LocationManager.FUSED_PROVIDER,
-                        "isPrimary" to false,
-                        "status" to "started",
-                        "pollMs" to gpsPollMs
-                    )
-                )
+                if (BuildConfig.DEBUG) {
+                    TrackRecorder.activeSecondaryGpsSource = TrackLogWriter.SOURCE_LM_FUSED
+                    logEvent("gps_source_status") {
+                        mapOf(
+                            "source" to TrackLogWriter.SOURCE_LM_FUSED,
+                            "provider" to LocationManager.FUSED_PROVIDER,
+                            "isPrimary" to false,
+                            "status" to "started",
+                            "pollMs" to gpsPollMs
+                        )
+                    }
+                }
             }
         }
     }
@@ -988,8 +1008,10 @@ internal class TrackRecorderService : Service(), SensorEventListener {
         accelSensor?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL) }
         linearAccelSensor?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL) }
         magSensor?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_UI) }
-        gyroSensor?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL) }
-        pressureSensor?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL) }
+        if (BuildConfig.DEBUG) {
+            gyroSensor?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL) }
+            pressureSensor?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL) }
+        }
 
         val btGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
             ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) ==
@@ -1041,7 +1063,9 @@ internal class TrackRecorderService : Service(), SensorEventListener {
         val nowMs = System.currentTimeMillis()
         val monoNs = SystemClock.elapsedRealtimeNanos()
         val state = TrackRecorder.state.value
-        trackLog?.logLocation(source, isPrimary, state.phase, location, nowMs, monoNs)
+        if (BuildConfig.DEBUG) {
+            trackLog?.logLocation(source, isPrimary, state.phase, location, nowMs, monoNs)
+        }
 
         val altitude = if (location.hasAltitude()) location.altitude else null
         val mslAltitude = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && location.hasMslAltitude()) {
@@ -1057,9 +1081,9 @@ internal class TrackRecorderService : Service(), SensorEventListener {
         val accuracy = if (location.hasAccuracy()) location.accuracy else 999f
         val previousSource = sourceSelector.current
         if (!sourceSelector.accept(source, fixMonoMs, accuracy)) return
-        if (previousSource != source) {
+        if (BuildConfig.DEBUG && previousSource != source) {
             TrackRecorder.activeTrackSource = source
-            trackLog?.enqueue("track_source", mapOf("from" to previousSource, "to" to source), nowMs)
+            logEvent("track_source", nowMs) { mapOf("from" to previousSource, "to" to source) }
         }
 
         val currentMapPoint = geoPoint(location.latitude, location.longitude)
@@ -1077,11 +1101,13 @@ internal class TrackRecorderService : Service(), SensorEventListener {
 
         if (state.phase != RecordingPhase.RECORDING) return
 
-        val lastMotionAgeMs = if (lastAccelMotionMs > 0L) (nowMs - lastAccelMotionMs).coerceAtLeast(0L) else null
+        val lastMotionAgeMs = if (BuildConfig.DEBUG && lastAccelMotionMs > 0L) {
+            (nowMs - lastAccelMotionMs).coerceAtLeast(0L)
+        } else null
         val accelMoving = if (hasMotionSensor) {
             (nowMs - lastAccelMotionMs) <= 2_500L
         } else null
-        val imuSummary = imuTracker.snapshotAndReset()
+        val imuSummary = if (BuildConfig.DEBUG) imuTracker.snapshotAndReset() else null
 
         val sample = GpsSample(
             timestampMs = nowMs - fixAgeMs,
@@ -1116,15 +1142,24 @@ internal class TrackRecorderService : Service(), SensorEventListener {
             var speed = 0.0
             synchronized(fitLock) {
                 val writer = fitWriter ?: return@synchronized
-                val trace = filter.offerWithTrace(resolvedSample, state.sport, sensors, accelMoving, pollMs)
-                log?.logFilter(resolvedSample, state.sport, pollMs, accelMoving, lastMotionAgeMs, imuSummary, sensors, trace)
-                val accepted = trace.accepted
+                val accepted: FitRecord?
+                val splineUpdates: List<Pair<Int, FitRecord>>
+                if (BuildConfig.DEBUG) {
+                    val trace = filter.offerWithTrace(resolvedSample, state.sport, sensors, accelMoving, pollMs)
+                    log?.logFilter(resolvedSample, state.sport, pollMs, accelMoving, lastMotionAgeMs, imuSummary, sensors, trace)
+                    accepted = trace.accepted
+                    splineUpdates = trace.splineUpdates
+                } else {
+                    val res = filter.offer(resolvedSample, state.sport, sensors, accelMoving, pollMs)
+                    accepted = res.first
+                    splineUpdates = res.second
+                }
                 if (accepted != null) {
                     writer.appendRecord(accepted)
-                    for ((idx, fixed) in trace.splineUpdates) {
+                    for ((idx, fixed) in splineUpdates) {
                         writer.updateRecordInPlace(idx, fixed)
                     }
-                    if (writer.currentRecords().size % 5 == 0 || trace.splineUpdates.isNotEmpty()) {
+                    if (writer.currentRecords().size % 5 == 0 || splineUpdates.isNotEmpty()) {
                         writer.flushHeaderAndCrc()
                     }
                     updatedPoints = filter.currentPoints()
@@ -1150,6 +1185,7 @@ internal class TrackRecorderService : Service(), SensorEventListener {
     }
 
     private fun shouldLogSensor(type: Int, nowMs: Long, peakValue: Float? = null): Float? {
+        if (!BuildConfig.DEBUG) return null
         val prevPeak = peakValue?.let { cur ->
             val old = peakSinceLastLog[type]
             val combined = if (old != null && old > cur) old else cur
@@ -1173,7 +1209,7 @@ internal class TrackRecorderService : Service(), SensorEventListener {
                 SensorManager.getOrientation(rot, ori)
                 val deg = ((Math.toDegrees(ori[0].toDouble()) + 360.0) % 360.0).toFloat()
                 TrackRecorder.update { it.copy(compassAzimuthDeg = deg, hasCompass = true) }
-                if (shouldLogSensor(Sensor.TYPE_ROTATION_VECTOR, now) != null) {
+                if (BuildConfig.DEBUG && shouldLogSensor(Sensor.TYPE_ROTATION_VECTOR, now) != null) {
                     trackLog?.logSensorSample(
                         "rot",
                         mapOf(
@@ -1195,23 +1231,25 @@ internal class TrackRecorderService : Service(), SensorEventListener {
                 val mag = sqrt(x * x + y * y + z * z)
                 val triggered = mag > 1.1f
                 if (triggered) lastAccelMotionMs = now
-                imuTracker.recordLinearAccel(mag, triggered)
-                val peak = shouldLogSensor(Sensor.TYPE_LINEAR_ACCELERATION, now, mag)
-                if (peak != null) {
-                    trackLog?.logSensorSample(
-                        "lin_acc",
-                        mapOf(
-                            "x" to x,
-                            "y" to y,
-                            "z" to z,
-                            "mag" to mag,
-                            "maxMagSinceLast" to peak,
-                            "triggered" to triggered,
-                            "eventTsNs" to event.timestamp,
-                            "accuracy" to event.accuracy
-                        ),
-                        now
-                    )
+                if (BuildConfig.DEBUG) {
+                    imuTracker.recordLinearAccel(mag, triggered)
+                    val peak = shouldLogSensor(Sensor.TYPE_LINEAR_ACCELERATION, now, mag)
+                    if (peak != null) {
+                        trackLog?.logSensorSample(
+                            "lin_acc",
+                            mapOf(
+                                "x" to x,
+                                "y" to y,
+                                "z" to z,
+                                "mag" to mag,
+                                "maxMagSinceLast" to peak,
+                                "triggered" to triggered,
+                                "eventTsNs" to event.timestamp,
+                                "accuracy" to event.accuracy
+                            ),
+                            now
+                        )
+                    }
                 }
             }
             Sensor.TYPE_ACCELEROMETER -> {
@@ -1221,31 +1259,33 @@ internal class TrackRecorderService : Service(), SensorEventListener {
                 val devFromG = kotlin.math.abs(mag - 9.81f)
                 val triggered = linearAccelSensor == null && devFromG > 1.2f
                 if (triggered) lastAccelMotionMs = now
-                imuTracker.recordAccel(devFromG, devFromG > 1.2f)
-                val peakDev = shouldLogSensor(Sensor.TYPE_ACCELEROMETER, now, devFromG)
-                if (peakDev != null) {
-                    trackLog?.logSensorSample(
-                        "acc",
-                        mapOf(
-                            "x" to lastAccel[0],
-                            "y" to lastAccel[1],
-                            "z" to lastAccel[2],
-                            "mag" to mag,
-                            "devFromG" to devFromG,
-                            "maxDevSinceLast" to peakDev,
-                            "triggered" to triggered,
-                            "eventTsNs" to event.timestamp,
-                            "accuracy" to event.accuracy
-                        ),
-                        now
-                    )
+                if (BuildConfig.DEBUG) {
+                    imuTracker.recordAccel(devFromG, devFromG > 1.2f)
+                    val peakDev = shouldLogSensor(Sensor.TYPE_ACCELEROMETER, now, devFromG)
+                    if (peakDev != null) {
+                        trackLog?.logSensorSample(
+                            "acc",
+                            mapOf(
+                                "x" to lastAccel[0],
+                                "y" to lastAccel[1],
+                                "z" to lastAccel[2],
+                                "mag" to mag,
+                                "devFromG" to devFromG,
+                                "maxDevSinceLast" to peakDev,
+                                "triggered" to triggered,
+                                "eventTsNs" to event.timestamp,
+                                "accuracy" to event.accuracy
+                            ),
+                            now
+                        )
+                    }
                 }
                 if (rotationSensor == null && hasMag) updateFallbackCompass()
             }
             Sensor.TYPE_MAGNETIC_FIELD -> {
                 System.arraycopy(event.values, 0, lastMag, 0, 3)
                 hasMag = true
-                if (shouldLogSensor(Sensor.TYPE_MAGNETIC_FIELD, now) != null) {
+                if (BuildConfig.DEBUG && shouldLogSensor(Sensor.TYPE_MAGNETIC_FIELD, now) != null) {
                     trackLog?.logSensorSample(
                         "mag",
                         mapOf(
@@ -1261,6 +1301,7 @@ internal class TrackRecorderService : Service(), SensorEventListener {
                 if (rotationSensor == null && hasAccel) updateFallbackCompass()
             }
             Sensor.TYPE_GYROSCOPE -> {
+                if (!BuildConfig.DEBUG) return
                 val x = event.values[0]
                 val y = event.values[1]
                 val z = event.values[2]
@@ -1284,6 +1325,7 @@ internal class TrackRecorderService : Service(), SensorEventListener {
                 }
             }
             Sensor.TYPE_PRESSURE -> {
+                if (!BuildConfig.DEBUG) return
                 val hpa = event.values[0]
                 imuTracker.recordBaro(hpa)
                 if (shouldLogSensor(Sensor.TYPE_PRESSURE, now) != null) {

@@ -155,6 +155,37 @@ class TrainingTest {
         assertEquals(listOf("123","78","91",null,null), page.companions.map { it.id })
     }
 
+    @Test fun groupAthletesParseActivityTitlesAndLinks() {
+        val list = WorkoutHtml.parseGroupAthletes(
+            """
+            {"athletes":[
+              {"id":101,"id_str":"101","name":"Участник Один","avatar_url":"https://example.org/1.jpg",
+               "location":"Город","is_private":false,"is_following":true,
+               "activity_link":"<a href=\"/activities/5001\">Утренний темп</a>",
+               "activity_id":5001,"activity_id_str":"5001"},
+              {"id_str":"102","name":"Участник Два","avatar_url":"",
+               "location":"","is_private":true,"is_following":false,
+               "activity_link":"<a href=\"/activities/5002?ref=1\">Вечерний круг</a>"},
+              {"id":"bad","name":"Пропуск"}
+            ]}
+            """.trimIndent()
+        )
+        assertEquals(2, list.size)
+        assertEquals("101", list[0].id)
+        assertEquals("5001", list[0].activityId)
+        assertEquals("Утренний темп", list[0].activityTitle)
+        assertEquals("Город", list[0].location)
+        assertEquals(true, list[0].following)
+        assertFalse(list[0].isPrivate)
+
+        assertEquals("102", list[1].id)
+        assertNull(list[1].avatar)
+        assertEquals("5002", list[1].activityId)
+        assertEquals("Вечерний круг", list[1].activityTitle)
+        assertEquals(false, list[1].following)
+        assertTrue(list[1].isPrivate)
+    }
+
     @Test fun mapyUsesOutdoorRetinaTilesAndKeepsKeyOutOfUrlsAndOsm() {
         val tile = MapTile(5, 12, 17)
         val mapy = TileSource("test-only").request(tile)

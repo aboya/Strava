@@ -58,4 +58,24 @@ class NotificationsTest {
         assertTrue(parseNotifications("[]").isEmpty())
         assertThrows(IllegalArgumentException::class.java) { parseNotifications("""[{"other":1}]""") }
     }
+
+    @Test fun commentMentionAndReactionNotificationsOpenComments() {
+        val items = parseNotifications("""[
+            {"category":"comment-mentioned","text":"<strong>User A</strong> mentioned you.",
+             "icon":"https://phoots.strava.com/pictures/2/101/1/a.jpg",
+             "actionable_link":"/activities/9001#comments","display_date":"Today at 9:05 AM"},
+            {"category":"reaction-received","text":"<strong>User B</strong> liked your comment.",
+             "icon":"https://phoots.strava.com/pictures/2/102/1/b.jpg",
+             "actionable_link":"/activities/9001","display_date":"Today at 9:06 AM"},
+            {"category":"comment-created","text":"<strong>User C</strong> commented.",
+             "actionable_link":"/activities/9002#comments","display_date":"Today at 9:07 AM"},
+            {"category":"gave-kudos","text":"<strong>User D</strong> gave kudos.",
+             "actionable_link":"/activities/9003#kudos","display_date":"Today at 9:08 AM"},
+            {"category":"activity-pushed","text":"Ready",
+             "actionable_link":"/activities/9004","display_date":"Today at 9:09 AM"}
+        ]""")
+        assertEquals(listOf(true, true, true, false, false), items.map { it.opensComments })
+        assertEquals("User A", items[0].avatarProfile("999")?.name)
+        assertEquals("User B", items[1].avatarProfile("999")?.name)
+    }
 }

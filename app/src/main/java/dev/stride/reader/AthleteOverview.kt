@@ -108,7 +108,7 @@ internal data class Graph(
 internal data class AthleteOverview(
     val info: AthletePage, val mine: Boolean, val photos: List<Photo>, val morePhotos: Boolean,
     val graph: Graph?, val offsets: List<Int>, val photoWorkouts: Map<String, Workout>,
-    val recentTrophies: List<Trophy>
+    val recentTrophies: List<Trophy>, val viewerId: String? = null, val csrf: String? = null
 ) {
     private fun last(span: Span) = span.start(Span.WEEK.representative(requireNotNull(graph).bars.last().date))
 
@@ -144,6 +144,7 @@ internal object AthleteParser {
     private val offset = Regex("""[?&]year_offset=(\d+)""")
     private val height = Regex("""height:\s*([\d.]+)px""")
     private val bottom = Regex("""bottom:\s*([\d.]+)px""")
+    private val currentAthleteRegex = Regex(""""currentAthleteId"\s*:\s*"?([1-9][0-9]{0,19})"?""")
 
     fun overview(html: String, id: String): AthleteOverview {
         val page = Jsoup.parse(html)
@@ -157,6 +158,11 @@ internal object AthleteParser {
             photo
         }?.distinctBy { it.url }.orEmpty()
         val context = feedContext(page, id)
+        val viewerId = context?.get("currentAthleteId")?.takeIf { it.isJsonPrimitive }?.asString
+            ?.takeIf { it.matches(Regex("[1-9][0-9]{0,19}")) }
+            ?: currentAthleteRegex.find(html)?.groupValues?.get(1)
+        val csrf = page.selectFirst("meta[name=csrf-token][content], meta[name=csrf][content]")
+            ?.attr("content")?.trim()?.ifBlank { null }
         val offsets = page.select("#interval-date-range a[href*=graph_date_range]").mapNotNull {
             offset.find(it.attr("href"))?.groupValues?.get(1)?.toIntOrNull()?.takeIf { n -> n in 1..100 }
         }
@@ -167,9 +173,9 @@ internal object AthleteParser {
             IntervalChoice(date, 0)
         }
         val graph = choice?.let { graph(page, it, bars, context, id) }
-        return AthleteOverview(info, context?.get("currentAthleteId")?.asString == id, photos,
+        return AthleteOverview(info, viewerId == id, photos,
             media?.get("hasMore")?.asBoolean == true, graph, (listOf(0) + offsets).distinct().sorted(), photoWorkouts,
-            page.selectFirst("#trophy-case-summary")?.let(AthleteTabs::trophyItems).orEmpty())
+            page.selectFirst("#trophy-case-summary")?.let(AthleteTabs::trophyItems).orEmpty(), viewerId, csrf)
     }
 
     private fun photoWorkout(item: JsonObject, id: String, info: AthletePage): Workout? {

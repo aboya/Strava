@@ -23,6 +23,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -84,7 +85,7 @@ internal class TrainingState {
 }
 
 @Composable
-internal fun TrainingList(state: TimelineState, expired: () -> Unit) {
+internal fun TrainingList(state: TimelineState, expired: () -> Unit, compact: Boolean = false, bottomBar: Boolean = true) {
     val training = state.training
     val results = training.results
     val filter = results.filter
@@ -128,23 +129,44 @@ internal fun TrainingList(state: TimelineState, expired: () -> Unit) {
             results.error = profileError(e)
         }
     }
-    RoundedSearch(filter.keywords, "Поиск тренировок", "Поиск тренировок") {
-        training.apply(filter.copy(keywords = it))
-    }
-    TrainingFilters(filter, training.options ?: TrainingOptions()) {
-        focus.clearFocus()
-        training.apply(it)
-    }
-    TrainingSort(filter) { order ->
-        focus.clearFocus()
-        training.apply(filter.sortedBy(order))
+    if (compact) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            RoundedSearch(filter.keywords, "Поиск тренировок", "Поиск тренировок", modifier = Modifier.weight(1f).padding(start = 12.dp)) {
+                training.apply(filter.copy(keywords = it))
+            }
+            Box(Modifier.widthIn(max = 280.dp)) {
+                TrainingSort(filter) { order ->
+                    focus.clearFocus()
+                    training.apply(filter.sortedBy(order))
+                }
+            }
+        }
+    } else {
+        RoundedSearch(filter.keywords, "Поиск тренировок", "Поиск тренировок") {
+            training.apply(filter.copy(keywords = it))
+        }
+        TrainingFilters(filter, training.options ?: TrainingOptions()) {
+            focus.clearFocus()
+            training.apply(it)
+        }
+        TrainingSort(filter) { order ->
+            focus.clearFocus()
+            training.apply(filter.sortedBy(order))
+        }
     }
     if (training.optionsFailed) TextButton(onClick = { training.optionsFailed = false }) {
         Text("Не все фильтры загружены · Повторить")
     }
     val colors = MaterialTheme.colorScheme
     LazyColumn(Modifier.fillMaxSize().background(colors.surfaceVariant.copy(alpha = .38f)),
-        state = results.list, verticalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(start = 8.dp, top = 8.dp, end = 8.dp, bottom = 84.dp)) {
+        state = results.list, verticalArrangement = Arrangement.spacedBy(6.dp),
+        contentPadding = PaddingValues(start = 8.dp, top = 8.dp, end = 8.dp, bottom = if (bottomBar) 84.dp else 16.dp)) {
+        if (compact) item(key = "filters") {
+            TrainingFilters(filter, training.options ?: TrainingOptions()) {
+                focus.clearFocus()
+                training.apply(it)
+            }
+        }
         itemsIndexed(results.rows, key = { i, workout -> workout.id ?: "sample-$i" }) { _, workout ->
             TrainingCard(workout) {
                 focus.clearFocus()
@@ -257,7 +279,8 @@ private fun <T : Any> TrainingChoices(title: String, options: Map<T, String>, se
                 color = if (selected in options) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
             Icon(Icons.Default.KeyboardArrowDown, null, Modifier.size(16.dp))
         }
-        DropdownMenu(expanded, onDismissRequest = { expanded = false }, modifier = Modifier.heightIn(max = 360.dp)) {
+        val menuHeight = mainMenuMaxHeight(LocalConfiguration.current.screenHeightDp.dp)
+        DropdownMenu(expanded, onDismissRequest = { expanded = false }, modifier = Modifier.heightIn(max = menuHeight)) {
             options.forEach { (id, label) ->
                 DropdownMenuItem(text = { Text(label) }, leadingIcon = {
                     Checkbox(selected == id, onCheckedChange = null, colors = CheckboxDefaults.colors(checkedColor = Orange))

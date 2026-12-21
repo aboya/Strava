@@ -5,6 +5,7 @@ import dev.stride.reader.activity.ActivityRecord
 import dev.stride.reader.activity.ActivityStore
 import dev.stride.reader.activity.ManualWorkoutDraft
 import dev.stride.reader.activity.ManualWorkoutForm
+import dev.stride.reader.activity.ReportPrompt
 import com.google.gson.JsonParser
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -57,6 +58,7 @@ internal suspend fun probe(arg: (String) -> String?): Map<String, Any?> {
             mapOf("count" to clubs.size, "ids" to clubs.map { it.id })
         }
     }
+    if (arg("cmd") == "notifications") return notificationsProbe(offset())
     if (arg("cmd") == "mentions") {
         val parentId = arg("id")?.let {
             it.takeIf(flybyId::matches) ?: throw BadProbe("id")
@@ -72,6 +74,50 @@ internal suspend fun probe(arg: (String) -> String?): Map<String, Any?> {
     if (arg("cmd") == "recordreplay") return recordReplayProbe(requireNotNull(probeAppContext), offset(), arg("source"))
     if (arg("cmd") == "uploadtrack") return uploadTrackProbe(requireNotNull(probeAppContext), offset(), arg("source"))
     if (arg("cmd") == "manual") return manualProbe(arg("sports"), arg("source"))
+    if (arg("cmd") == "profilesettings") {
+        val snap = StravaSettingsApi.loadAll()
+        val emailItems = snap.email.groups.flatMap { it.items }
+        val checkboxes = emailItems.filterNot { it.isNewsletter }
+        val newsletter = emailItems.firstOrNull { it.isNewsletter }?.checked
+        return mapOf(
+            "hasAvatar" to !snap.profile.avatarUrl.isNullOrBlank(),
+            "hasFirstName" to snap.profile.firstName.isNotBlank(),
+            "hasLastName" to snap.profile.lastName.isNotBlank(),
+            "hasBirthday" to (snap.profile.birthYear.isNotBlank() && snap.profile.birthMonth.isNotBlank() && snap.profile.birthDay.isNotBlank()),
+            "gender" to snap.profile.gender,
+            "hasCountry" to snap.profile.country.isNotBlank(),
+            "hasCity" to snap.profile.city.isNotBlank(),
+            "hasTimezone" to snap.profile.timezone.isNotBlank(),
+            "hasWeight" to snap.profile.weight.isNotBlank(),
+            "weightLabel" to snap.profile.weightLabel,
+            "hasUsername" to snap.profile.username.isNotBlank(),
+            "measurement" to snap.display.measurementPreference,
+            "temperatureMetric" to snap.display.temperatureShowMetric,
+            "defaultSport" to snap.display.athleteType,
+            "chronologicalFeed" to snap.display.prioritizeRecentFeed,
+            "emailGroups" to snap.email.groups.size,
+            "emailCheckboxes" to checkboxes.size,
+            "emailChecked" to checkboxes.count { it.checked },
+            "newsletter" to newsletter
+        )
+    }
+    if (arg("cmd") == "gear") {
+        val data = GearApi.load()
+        return mapOf(
+            "metric" to data.metric,
+            "bikesTotal" to data.bikes.size,
+            "bikesActive" to data.bikes.count { it.active },
+            "bikesRetired" to data.bikes.count { !it.active },
+            "bikesWithDefaultSports" to data.bikes.count { it.defaultSports.isNotEmpty() },
+            "shoesTotal" to data.shoes.size,
+            "shoesActive" to data.shoes.count { it.active },
+            "shoesRetired" to data.shoes.count { !it.active },
+            "shoesWithDefaultSports" to data.shoes.count { it.defaultSports.isNotEmpty() },
+            "brandsCount" to data.brands.size,
+            "bikeDefaultSports" to data.bikeDefaultSports,
+            "shoeDefaultSports" to data.shoeDefaultSports
+        )
+    }
     if (arg("cmd") == "network") {
         val cfg = HttpTransport.config
         val vpn = VpnTransport.status
@@ -141,6 +187,7 @@ internal suspend fun probe(arg: (String) -> String?): Map<String, Any?> {
         }
         "splits" -> splitsProbe(Workout(id, "", "", "", "", emptyList(), 0, 0), offset())
         "matched" -> matchedProbe(id)
+        "comments" -> commentsProbe(id)
         "activity", "streams" -> {
             val streams = arg("cmd") == "streams"
             val start = offset()
@@ -169,11 +216,31 @@ internal suspend fun probe(arg: (String) -> String?): Map<String, Any?> {
         }
         "athlete" -> {
             val data = Workouts.athlete(Person(id, "", null))
+            val followStatus = when (val f = data.info.follow) {
+                is FollowStatus.Following -> "following"
+                is FollowStatus.Requested -> "requested"
+                FollowStatus.NotFollowing -> "not_following"
+                null -> if (data.mine) "mine" else "unknown"
+            }
+            val followId = when (val f = data.info.follow) {
+                is FollowStatus.Following -> f.followId
+                is FollowStatus.Requested -> f.followId
+                else -> null
+            }
             mapOf("mine" to data.mine, "hasAvatar" to (data.info.avatar != null),
                 "followers" to data.info.followers, "following" to data.info.following,
+                "followStatus" to followStatus, "hasFollowId" to (followId != null),
+                "requiresApproval" to data.info.requiresApproval,
+                "hasCsrf" to (data.csrf != null), "hasViewerId" to (data.viewerId != null),
                 "photos" to data.photos.size, "morePhotos" to data.morePhotos,
                 "photoWorkouts" to data.photoWorkouts.size, "trophies" to data.recentTrophies.size,
                 "graphBars" to data.graph?.bars?.size)
+        }
+        "report" -> reportProbeSummary(ActivityApi.reportQuestions(id))
+        "companions" -> {
+            val page = ActivityApi.details(Workout(id, "", "", "", "", emptyList(), 0, 0))
+            val group = Workouts.groupAthletes(id, page.streams)
+            companionsProbeSummary(page, group)
         }
         "labels" -> flybyLabelsProbe(id, probeClock(arg("time")), arg("viewport"))
         "flyby" -> if (arg("peer") == null && arg("time") == null) {
@@ -384,7 +451,8 @@ internal fun activityReport(page: Details): Map<String, Any?> = with(page.workou
         "hasDevice" to device.isNotBlank(), "hasGear" to gear.isNotBlank(), "hasRoute" to page.hasRoute,
         "hasMap" to (mapUrl != null), "hasAvatar" to (avatar != null), "hasStreams" to (page.streams != null),
         "showLaps" to page.showLaps, "segments" to page.segments.size, "companions" to page.companions.size,
-        "photos" to photos.size, "videos" to photos.count { it.video }, "comments" to comments, "kudos" to kudos,
+        "photos" to photos.size, "videos" to photos.count { it.video }, "comments" to comments,
+        "commentsEnabled" to commentsEnabled, "thread" to thread.size, "kudos" to kudos,
         "matchedCount" to page.matched?.count, "elevationSource" to page.elevationSource, "timeoutSeconds" to Workouts.timeoutSeconds)
 }
 
@@ -680,3 +748,81 @@ private suspend fun manualProbe(sportArg: String?, source: String?): Map<String,
     val activityId = ActivityApi.createManualWorkout(form, draft)
     return manualProbeReport(form, resolvedSport, date, time, createdActivityId = activityId)
 }
+
+internal fun reportProbeSummary(prompt: ReportPrompt): Map<String, Any?> {
+    val root = prompt.questions.firstOrNull()
+    val choices = root?.choices.orEmpty()
+    val nestedCount = choices.sumOf { it.nextQuestion?.choices?.size ?: 0 }
+    return mapOf(
+        "rootKey" to root?.key,
+        "questionsCount" to prompt.questions.size,
+        "choicesCount" to choices.size,
+        "choiceKeys" to choices.map { it.key },
+        "nestedCount" to nestedCount,
+        "hasConfirmation" to prompt.confirmationTitle.isNotBlank()
+    )
+}
+
+internal fun companionsProbeSummary(page: Details, group: List<CompanionAthlete>): Map<String, Any?> = mapOf(
+    "htmlCount" to page.companions.size,
+    "groupCount" to group.size,
+    "rows" to group.take(PAGE_SIZE).map {
+        mapOf(
+            "athleteId" to it.id,
+            "activityId" to it.activityId,
+            "hasTitle" to !it.activityTitle.isNullOrBlank(),
+            "hasAvatar" to (it.avatar != null),
+            "hasLocation" to it.location.isNotBlank(),
+            "following" to it.following,
+            "private" to it.isPrivate
+        )
+    }
+)
+
+internal fun notificationsReport(items: List<FeedNotification>, offset: Int): Map<String, Any?> = mapOf(
+    "total" to items.size,
+    "unread" to items.count { it.unread },
+    "offset" to offset,
+    "rows" to items.drop(offset).take(PAGE_SIZE).map { item ->
+        mapOf(
+            "category" to item.category,
+            "activityId" to item.activityId,
+            "opensComments" to item.opensComments,
+            "unread" to item.unread,
+            "hasTitle" to item.title.isNotBlank(),
+            "hasText" to item.text.isNotBlank(),
+            "hasDate" to item.date.isNotBlank(),
+            "athleteId" to item.athlete?.id
+        )
+    }
+)
+
+private suspend fun notificationsProbe(offset: Int): Map<String, Any?> =
+    notificationsReport(Workouts.notifications(null), offset)
+
+internal fun commentsReport(id: String, details: Details, offset: Int = 0): Map<String, Any?> = with(details.workout) {
+    mapOf(
+        "id" to id,
+        "commentsCount" to comments,
+        "commentsEnabled" to commentsEnabled,
+        "threadSize" to thread.size,
+        "kudos" to kudos,
+        "canLike" to canLike,
+        "offset" to offset,
+        "comments" to thread.drop(offset).take(PAGE_SIZE).map { c ->
+            mapOf(
+                "id" to c.id,
+                "hasText" to c.text.isNotBlank(),
+                "mentions" to c.mentions.size,
+                "likes" to c.likes,
+                "liked" to c.liked,
+                "deletable" to c.deletable,
+                "hasAthleteId" to (c.athlete?.id != null),
+                "hasTimestamp" to (c.posted != null)
+            )
+        }
+    )
+}
+
+private suspend fun commentsProbe(id: String): Map<String, Any?> =
+    commentsReport(id, ActivityApi.details(Workout(id, "", "", "", "", emptyList(), 0, 0)))

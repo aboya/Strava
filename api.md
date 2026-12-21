@@ -18,72 +18,9 @@
 
 ## Часть 1. Запросы из дампов, которых ЕЩЁ НЕТ в приложении
 
-### 1. Подписки на атлетов (Follow / Unfollow)
-
-#### `POST https://www.strava.com/athletes/{athlete_id}/follows`
-- **Что делает**: подписывается на атлета (или отправляет запрос на подписку, если профиль приватный).
-- **Где используется**: кнопка «Follow» в списке подписок/подписчиков и на странице профиля атлета (`flows_profile_folowers_comment`).
-- **Как слать**:
-  - Заголовки: `Content-Type: application/json`, `Accept: text/javascript, application/javascript, application/ecmascript, application/x-ecmascript`, `X-Requested-With: XMLHttpRequest`, `X-CSRF-Token: {csrf_token}`, `Origin: https://www.strava.com`, `Referer: https://www.strava.com/athletes/{owner_id}/follows?type=following`.
-  - Тело JSON:
-    ```json
-    {
-      "stm_source": "stm-source-follow-follows-index",
-      "follow": {
-        "following_id": 12345678,
-        "follower_id": 87654321
-      }
-    }
-    ```
-  - Ответ (`200 OK`, JSON): `approved`, `follow_id`, `follower` (`id`, `id_str`, `name`, `num_followings`), `following` (`id`, `id_str`, `name`, `num_followers`).
-
-#### `DELETE https://www.strava.com/athletes/{athlete_id}/follows/{follow_or_target_id}`
-- **Что делает**: отписывается от атлета.
-- **Где используется**: кнопка «Unfollow» в профиле и списке подписок (`flows_profile_folowers_comment`).
-- **Как слать**:
-  - Query: `stm_source=stm-source-follow-follows-index` (опционально).
-  - Заголовки: `Accept: text/javascript, application/javascript, ...`, `X-Requested-With: XMLHttpRequest`, `X-CSRF-Token: {csrf_token}`, `Origin`, `Referer`.
-  - Ответ: `204 No Content`.
-
 ---
 
-### 2. Жалобы (Abuse Reporting)
-
-#### `POST https://www.strava.com/api/next/data/reporting/report-questions`
-- **Что делает**: загружает дерево вопросов и вариантов причины для жалобы на сущность (например, тренировку).
-- **Где используется**: диалог «Flag / Report Activity» на странице тренировки (`flows_editActivity_clubs`).
-- **Как слать**:
-  - Заголовки: `Content-Type: application/json`, `Accept: application/json, text/plain, */*`, `X-Requested-With: XMLHttpRequest`, `X-CSRF-Token: {csrf_token}`, `Origin`, `Referer: https://www.strava.com/activities/{activity_id}`.
-  - Тело JSON:
-    ```json
-    {
-      "entityId": 1234567890,
-      "entityType": "Activity"
-    }
-    ```
-  - Ответ (`200 OK`, JSON): `reportQuestions` (`confirmationTitle`, `confirmationSubtitle`, `questions[]` с `key`, `questionType`, `title`, `choices`, `freeTextConfiguration`).
-
-#### `POST https://www.strava.com/api/next/data/reporting/create-abuse-report`
-- **Что делает**: отправляет жалобу с выбранными ответами на вопросы из `report-questions`.
-- **Где используется**: подтверждение отправки жалобы на тренировку (`flows_editActivity_clubs`).
-- **Как слать**:
-  - Заголовки: те же, что и для `report-questions`.
-  - Тело JSON:
-    ```json
-    {
-      "reportableId": 1234567890,
-      "reportableType": "Activity",
-      "questionResponses": [
-        { "questionKey": "report_parent_category", "choiceKey": "Questionable" },
-        { "questionKey": "report_category", "choiceKey": "BadGpsData" }
-      ]
-    }
-    ```
-  - Ответ (`200 OK`, JSON): `{"createAbuseReport":{"createAbuseReport":{}}}`.
-
----
-
-### 3. Тренировки, сегменты, усилия и массовое редактирование
+### 1. Тренировки, сегменты, усилия и массовое редактирование
 
 #### `POST https://www.strava.com/api/next/data/segments/get-segments`
 - **Что делает**: пакетно возвращает метаданные выбранных сегментов, метрики (`distance`, `avgGrade`, `elevHigh`, `elevLow`), статус верификации и URL картинки профиля рельефа.
@@ -123,13 +60,6 @@
   - Query: `entity=activity&id={activity_id}`
   - Заголовки: `Accept: application/json, text/plain, */*`, `X-Requested-With: XMLHttpRequest`, `X-CSRF-Token: {csrf_token}`, `Referer: https://www.strava.com/activities/{activity_id}`.
   - Ответ (`200 OK`, JSON): `{"flagged_efforts":[...]}`.
-
-#### `GET https://www.strava.com/feed/activity/{activity_id}/group_athletes`
-- **Что делает**: возвращает список участников групповой тренировки (и ссылки на их тренировки).
-- **Где используется**: раскрытие списка участников групповой активности в ленте (`flows_navigation`).
-- **Как слать**:
-  - Заголовки: `Accept: text/javascript, application/javascript, ...`, `X-Requested-With: XMLHttpRequest`, `X-CSRF-Token: {csrf_token}`, `Referer: https://www.strava.com/dashboard`.
-  - Ответ (`200 OK`, JSON): `{"athletes":[{"id","id_str","url","name","firstname","avatar_url","activity_id","activity_link","is_following","is_private","location","member_type"},...]}`.
 
 #### `POST https://www.strava.com/athlete/training_activities/bulk_update`
 - **Что делает**: пакетно обновляет метаданные одной или нескольких тренировок (название, описание, спорт, видимость, приватность метрик, теги, снаряжение).
@@ -185,17 +115,6 @@
 
 ### 4. Профиль атлета, статистика и снаряжение
 
-#### `GET https://www.strava.com/athletes/{athlete_id}/gear/bikes` и `GET https://www.strava.com/athletes/{athlete_id}/gear/shoes`
-- **Что делает**: возвращают JSON-список велосипедов и кроссовок атлета (с `id`, `display_name`, `default`, `active`, `total_distance`, для обуви также `brand_name`, `model_name`, `notification_distance`).
-- **Где используется**: подгрузка выпадающих списков снаряжения на форме создания/редактирования тренировки и в тренировках (`flows_upload` и большинство других дампов).
-- **Как слать**:
-  - Query: `_={timestamp_ms}` (cache-buster, опционально).
-  - Заголовки: `Accept: text/javascript, application/javascript, ...`, `X-Requested-With: XMLHttpRequest`, `X-CSRF-Token: {csrf_token}`.
-
-#### `GET https://www.strava.com/settings/gear`
-- **Что делает**: HTML-страница управления снаряжением в настройках аккаунта (`flows_upload`, `flows_editActivity_clubs` и др.).
-- **Как слать**: `GET` с cookie сессии (в браузере часто подгружается фоном / по клику на управление снаряжением).
-
 #### `GET https://www.strava.com/athletes/{athlete_id}/relative_effort`
 - **Что делает**: возвращает JSON с недельными баллами Relative Effort (разбивка по дням, бакетам, видам спорта и активностям).
 - **Где используется**: виджет/блок Relative Effort в профиле, дашборде и деталях тренировки (`flows_activitiesfilter_additionaldetails_mapNavigation`, `flows_profile_folowers_comment`, `flows_login` и др.).
@@ -225,6 +144,41 @@
   - Страница: `GET /athletes/{athlete_id}/posts` (`Accept: text/html`).
   - Лента: `GET /athletes/{athlete_id}/posts/feed?feed_type=athlete_posts&athlete_id={athlete_id}` с `Accept: application/json, text/plain, */*`, `X-Requested-With: XMLHttpRequest`, `X-CSRF-Token: {csrf_token}`.
   - Ответ (`200 OK`, JSON): `{"entries":[...],"pagination":{"hasMore":false}}`.
+
+#### `GET https://www.strava.com/account` и `GET https://www.strava.com/frontend/athletes/subscription_status`
+- **Что делает**: HTML-страница аккаунта и JSON статуса подписки атлета (`flows_profile`).
+- **Как слать**:
+  - Страница: `GET /account` с `Accept: text/html,...` и cookie сессии.
+  - JSON: `GET /frontend/athletes/subscription_status` с `Accept: application/json`, `X-Requested-With: XMLHttpRequest`, `Referer: https://www.strava.com/account`.
+  - Ответ (`200 OK`, JSON): `{"subscriptionStatus":{"athlete_id":...,"status":"FREE","sub_status":"EMPTY","subscribed":false,"expires_at":null,"subscription_id":null,"product_access":null,"athlete_id_str":"...","trial_eligibility":{"is_trial_eligible":false}}}`.
+
+#### `GET https://www.strava.com/settings/performance`
+- **Что делает**: HTML-страница настроек зон пульса, мощности и темпа (`flows_profile`).
+- **Как слать**: `GET` с `Accept: text/html,...` и cookie сессии.
+
+#### `GET https://www.strava.com/settings/privacy` и `POST https://www.strava.com/api/next/data/settings/athlete-settings`
+- **Что делает**: HTML-страница настроек приватности и Next.js JSON-эндпоинт видимости метрик по умолчанию (`flows_profile`). Изменение основных настроек приватности со страницы выполняется через `PUT /athletes/{athlete_id}` (`profile_visibility`, `activity_visibility`, `flyby_visibility`, `group_activity_visibility`, `mentions_visibility`, `local_legend_visibility`).
+- **Как слать**:
+  - Страница: `GET /settings/privacy` с `Accept: text/html,...` и cookie сессии.
+  - Метрики: `POST /api/next/data/settings/athlete-settings` с пустым телом, `X-CSRF-Token`, `X-Requested-With: XMLHttpRequest`, `Origin`, `Referer: https://www.strava.com/settings/privacy`.
+  - Ответ (`200 OK`, JSON): `{"id":"{athlete_id}","settingsV2":{"defaultCaloriesVisibility":"Everyone","defaultHrVisibility":"Everyone","defaultSpeedVisibility":"Everyone","defaultPowerVisibility":"Everyone","defaultStartTimeVisibility":"Everyone"}}`.
+
+#### `GET https://www.strava.com/settings/privacy/hide-address`, `POST https://www.strava.com/private_locations` и `DELETE https://www.strava.com/private_locations/{location_id}`
+- **Что делает**: управление скрытыми на карте адресами (приватными зонами; `flows_profile`).
+- **Как слать**:
+  - Страница: `GET /settings/privacy/hide-address` с `Accept: text/html,...`.
+  - Добавление: `POST /private_locations` с JSON `{"radius":600,"lat_lng":"{lat},{lng}","address":"{address}"}`, `Content-Type: application/json`, `X-CSRF-Token`, `X-Requested-With: XMLHttpRequest`, `Origin`, `Referer: https://www.strava.com/settings/privacy/hide-address`.
+  - Удаление: `DELETE /private_locations/{location_id}` с `X-CSRF-Token`, `X-Requested-With: XMLHttpRequest`, `Origin`, `Referer: https://www.strava.com/settings/privacy/hide-address`.
+
+#### `GET https://www.strava.com/settings/consent`, `GET https://www.strava.com/settings/badges` и `GET https://www.strava.com/settings/api`
+- **Что делает**: HTML-страницы согласия на обработку данных о здоровье (`/settings/consent`), партнёрских бейджей (`/settings/badges`) и управления OAuth API-приложением (`/settings/api`) (`flows_profile`).
+- **Дополнительные API для `/settings/api`**:
+  - `POST https://www.strava.com/api/next/data/athlete-applications/get-athlete-applications` — JSON `{ownerId, system: "active", overallOperation: "application_request", nonUploadOperation: "non_upload_request", fifteenMinuteDuration: 900, twentyFourHourDuration: 86400, endTimestamp, oneWeekAgo, twelveHoursAgo}`; возвращает список приложений, `secret`, лимиты запросов.
+  - `POST https://www.strava.com/api/next/data/athlete-applications/create-or-refresh-tokens` — JSON `{"applicationId":"{app_id}"}`; возвращает новые `accessToken` и `refreshToken`.
+
+#### `PUT https://www.strava.com/athletes/{athlete_id}` *(поля приватности и погоды, не вошедшие в настройки приложения)*
+- **Что делает**: обновляет видимость профиля (`profile_visibility`: `everyone` | `followers_only`), тренировок (`activity_visibility`: `everyone` | `followers_only` | `only_me`), Flyby (`flyby_visibility`: `everyone` | `no_one`), совместных тренировок (`group_activity_visibility`), упоминаний (`mentions_visibility`), Local Legends (`local_legend_visibility`), погоды (`weather_visibility`: `everyone` | `no_one`), а также `date_preference`, `view_preference`, `default_photo_enabled`, `description`, `primary_club_id` (`flows_profile`).
+- **Как слать**: `PUT /athletes/{athlete_id}` с JSON `{"athlete":{...}}`, `Content-Type: application/json`, `Accept: text/javascript, application/javascript, */*`, `X-CSRF-Token`, `X-Requested-With: XMLHttpRequest`, `Origin`, `Referer`. Ответ: `{"success":true}`.
 
 ---
 
@@ -288,8 +242,8 @@
 #### `GET https://www.strava.com/upload` и `GET https://www.strava.com/upload/device`
 - **Что делает**: `/upload` отдаёт `302` редирект на `/upload/device` (страница выбора способа загрузки с устройств; `flows_upload`). В приложении сразу открывается `/upload/select` или `/upload/manual`.
 
-#### `GET https://www.strava.com/api/next/session/getKey`
-- **Что делает**: служебный запрос клиентского веб-приложения с query `k`, `m`, `h` (base64 домена/ключа сессии); возвращает `{"matched":"true","n":{timestamp_ms}}` (встречается во всех браузерных дампах).
+#### `GET https://www.strava.com/api/next/session/getKey` и `POST https://www.strava.com/api/next/refresh-cookies`
+- **Что делает**: `getKey` — служебный запрос клиентского веб-приложения с query `k`, `m`, `h` (base64 домена/ключа сессии; возвращает `{"matched":"true","n":{timestamp_ms}}`). `refresh-cookies` — пустой `POST` с `X-CSRF-Token` и `Origin` для обновления cookies веб-приложения (`flows_profile`).
 
 #### `GET https://www.strava.com/cmp`, `GET https://www.strava.com/cmp.js`, `POST https://www.strava.com/cmp-t`
 - **Что делает**: Cookie Management Platform (CMP) веб-сайта Strava: загрузка конфигурации согласия и отправка события согласия (`POST /cmp-t` с JSON `event`, возвращает `{"success":true}`; `flows_login` и др.).
@@ -355,6 +309,9 @@
 | `PUT /photos/metadata` | JSON `{"athlete_id","uuid","taken_at","media_type","location":{...}}`; `X-CSRF-Token`, `X-Requested-With`, `Origin`, `Referer` | Регистрирует загрузку фото/видео и выдаёт presigned S3 URL + `max_size`. `ActivityApi.uploadMedia`, `Workouts.createClubPost`. |
 | `OPTIONS` / `PUT https://strava-photo-uploads-prod.s3-accelerate.amazonaws.com/{key}` | Чистый `PUT` с бинарным телом и `Content-Type` из `header` ответа `/photos/metadata`, без cookies и заголовков Strava | Загружает файл медиа на S3. `Workouts.upload`. |
 | `PUT /media/{media_type}/{media_uuid}/add_caption` | JSON `{"caption":"..."}`; `X-CSRF-Token`, `X-Requested-With`, `Origin`, `Referer` | Обновляет подпись к фото/видео (`204 No Content`). `ActivityApi.caption`. |
+| `GET /feed/activity/{activity_id}/group_athletes` | `Accept: text/javascript, ...`, `X-Requested-With`, `X-CSRF-Token`, `Referer` | Список участников совместной тренировки с названиями и ID их тренировок. `Workouts.groupAthletes`. |
+| `POST /api/next/data/reporting/report-questions` | JSON `{"entityId":id,"entityType":"Activity"}`; `X-CSRF-Token`, `X-Requested-With`, `Origin`, `Referer` | Дерево типов и причин жалоб на тренировку. `ActivityApi.reportQuestions`. |
+| `POST /api/next/data/reporting/create-abuse-report` | JSON `{"reportableId":id,"reportableType":"Activity","questionResponses":[...]}`; те же заголовки | Отправка жалобы на тренировку. `ActivityApi.createAbuseReport`. |
 
 ### 4. Список тренировок и календарь (`ActivityApi.kt`, `Training.kt`, `Calendar.kt`)
 
@@ -375,6 +332,8 @@
 | `GET /athletes/{athlete_id}/follows` | Query: `type=following|followers`, `page`, `page_uses_modern_javascript=true`; десктопный `User-Agent` | HTML-список подписок и подписчиков. `Workouts.connections`. |
 | `GET /athletes/{athlete_id}/segments/leader` | Query: `top_tens=true|false`, `activity_types[]`, `page`, `page_uses_modern_javascript=true` | HTML-список KOM/CR/Top-10 атлета. `Workouts.segments`. |
 | `GET /athletes/{athlete_id}/trophy-case` | Десктопный `User-Agent` | HTML-страница всех трофеев челленджей атлета. `Workouts.trophies`. |
+| `POST /athletes/{viewer_id}/follows` | JSON `{"stm_source":"stm-source-follow-follows-index","follow":{"following_id":targetId,"follower_id":viewerId}}`; `X-CSRF-Token`, `X-Requested-With`, `Origin`, `Referer` | Подписка на атлета (или запрос на подписку, возвращает `follow_id` и `approved`). `Workouts.followAthlete`. |
+| `DELETE /athletes/{viewer_id}/follows/{follow_id}` | Query `stm_source=stm-source-follow-follows-index`; `X-CSRF-Token`, `X-Requested-With`, `Origin`, `Referer` | Отписка от атлета (`204 No Content`). `Workouts.unfollowAthlete`. |
 
 ### 6. Клубы (`Workouts.kt`, `Clubs.kt`)
 
@@ -430,3 +389,28 @@
 | `GET https://d3o5xota0a1fcr.cloudfront.net/v6/maps/{hash}` | Чистый `GET` без cookies и заголовков Strava | Статические PNG/JPEG превью карт тренировок и маршрутов. `Workouts.map`. |
 | `GET https://d35tn3x5zm6xrc.cloudfront.net/{video_hash}/hls/.../*.m3u8` (+ `.ts`) и `https://stream.mux.com/{id}.m3u8` | Чистый `GET` | HLS-потоки видео в тренировках и постах (`VideoPage.kt`, `Feed.kt`). |
 | `GET https://dgtzuqphqg23d.cloudfront.net/...`, `dgalywyr863hv.cloudfront.net/...`, `d3nn82uaxijpm6.cloudfront.net/...`, `phoots.strava.com/...`, `sport-image.strava.com/...` | Чистый `GET` | Фото тренировок, аватары, бейджи челленджей и иконки (разрешены в `Photo.allowed` / `Workouts.thumbnail`). |
+
+### 9. Настройки аккаунта, профиля и снаряжения (`StravaSettings.kt`, `GearApi.kt`)
+
+*(Задокументировано по дампу `flows_profile`; редактирование уже существующего велосипеда в дампе не представлено — на сайте ссылка ведёт на `/bikes/{bike_id}`.)*
+
+| Метод и URL | Как слать | Что делает и где используется |
+| --- | --- | --- |
+| `GET /settings/profile` | Десктопный `User-Agent`, `Accept: text/html`, `Accept-Language: en-US` | HTML-страница профиля: `csrf-token`, `authenticity_token` формы загрузки фото, URL аватара и встроенные `athleteAttributes` (`firstname`, `lastname`, `dateofbirth(1i..3i)`, `gender`, `city`, `state`, `country`, `zone`, `weight`, `username`). `StravaSettingsApi.loadAll`. |
+| `GET /settings/display` | Десктопный `User-Agent`, `Accept: text/html`, `Accept-Language: en-US` | HTML-страница отображения: текущие `measurement_preference` (`meters`/`feet`), `temperature_show_metric`, `athlete_type` (`0`/`1`), `prioritize_recent_activities_feed`, `date_preference`, `view_preference`, `default_photo_enabled`. `StravaSettingsApi.loadAll`. |
+| `GET /settings/email` | Десктопный `User-Agent`, `Accept: text/html`, `Accept-Language: en-US` | HTML-страница email-уведомлений (`#my-email-preferences`): 31 чекбокс по группам (Social, Challenges, Clubs, Events, Segment, Data Permissions, Strava Research) и переключатель `receive_newsletter`. `StravaSettingsApi.loadAll`. |
+| `PUT /athletes/{athlete_id}` | `Content-Type: application/json`, `Accept: text/javascript, ...`, `X-CSRF-Token`, `X-Requested-With`, `Origin`, `Referer: /settings/{profile\|display\|email}`; JSON `{"athlete":{...}}` | Сохраняет поля профиля (`firstname`, `lastname`, `dateofbirth(1i|2i|3i)`, `gender`, `city`, `state`, `country`, `lat_lng`, `is_updating_zone`, `weight`, `username`), отображения (`measurement_preference`, `temperature_show_metric`, `athlete_type`, `prioritize_recent_activities_feed`) или любые флаги email-уведомлений (`{"success":true}`). `StravaSettingsApi.updateAthlete`. |
+| `GET /api/v3/map-search` | Query: `q`, `entity_types=poi,locality`, `lang=en-US`, опционально `location=lat,lng` | Автодополнение местоположения (`city`, `state`/`region`, `country`, `lat_lng`) для профиля (а также поиска клубов). `StravaSettingsApi.searchLocations`. |
+| `POST /athletes/{athlete_id}` *(фото)* | `multipart/form-data`: `utf8=✓`, `_method=patch`, `authenticity_token`, `athlete[image]` (JPEG), `from=new_settings`; `Origin`, `Referer: /settings/profile` | Загружает новое фото профиля и отдаёт `302 Location: /pictures/{picture_id}/edit?from=new_settings`. `StravaSettingsApi.uploadAvatar`. |
+| `GET /pictures/{picture_id}/edit?from=new_settings` и `GET /pictures/{picture_id}.jpg` | Cookie сессии | Страница кадрирования аватара (токен формы) и исходное изображение для вычисления размеров квадрата. `StravaSettingsApi.uploadAvatar`. |
+| `POST /pictures/{picture_id}` | `application/x-www-form-urlencoded`: `utf8=✓`, `_method=patch`, `authenticity_token`, `picture[x]`, `picture[y]`, `picture[width]`, `picture[height]`, `from=new_settings`, `commit=Save`; `Referer: .../edit?from=new_settings` | Сохраняет квадратную обрезку аватара и отдаёт `302 Location: /settings/profile`. `StravaSettingsApi.uploadAvatar`. |
+| `POST /settings/remove_picture` | `application/x-www-form-urlencoded`: `utf8=✓`, `_method=delete`, `authenticity_token`; `Origin`, `Referer: /settings/profile` | Удаляет текущее фото профиля (`a[data-method=delete]`). `StravaSettingsApi.removeAvatar`. |
+| `GET /settings/gear` | Десктопный `User-Agent`, `Accept: text/html`, `Accept-Language: en-US` | HTML-страница снаряжения: `csrf-token`, `currentAthleteId`, `currentDefaultGear` (`"0"` — велосипеды, `"1"` — кроссовки), `defaultShoeSports`, список брендов `brands`, единицы измерения. `GearApi.load`. |
+| `GET /athletes/{athlete_id}/gear/bikes` и `GET /athletes/{athlete_id}/gear/shoes` | `Accept: application/json`, `X-Requested-With`, `X-CSRF-Token`, `Referer: /settings/gear` | JSON-списки велосипедов и кроссовок (`id`, `default`, `active`, `display_name`, `total_distance`, `description`, для обуви также `brand_name`, `model_name`, `name`, `notification_distance`). `GearApi.load`. |
+| `GET /brands/running` | `Accept: application/json`, `X-Requested-With` | JSON `{"brands":[...]}` со списком брендов беговой обуви (резерв, если нет в HTML). `GearApi.load`. |
+| `POST /bikes` | `application/x-www-form-urlencoded`: `name`, `frame_type` (`3`=Road, `1`=MTB, `4`=TT, `2`=Cross, `5`=Gravel), `weight`, `brand_name`, `model_name`, `notes`, `default_sports[]`; `X-CSRF-Token`, `X-Requested-With`, `Origin`, `Referer: /settings/gear` | Создаёт велосипед (с видами спорта по умолчанию) и возвращает `{"success":true,"id":...,"display_name":"...","current_default_gear":...}`. `GearApi.createBike`. |
+| `PUT /bikes/{bike_id}/retire` и `PUT /bikes/{bike_id}/unretire` | Пустой `PUT`, `X-CSRF-Token`, `X-Requested-With`, `Origin`, `Referer: /settings/gear` | Переводит велосипед в архив (retired) или возвращает из архива (`{"success":true}`). `GearApi.setBikeRetired`. |
+| `DELETE /bikes/{bike_id}` | `X-CSRF-Token`, `X-Requested-With`, `Origin`, `Referer: /settings/gear` | Удаляет велосипед (`{"success":true}`). `GearApi.deleteBike`. |
+| `POST /athletes/{athlete_id}/gear` и `PUT /athletes/{athlete_id}/gear/{shoe_id}` | `application/x-www-form-urlencoded`: `brandName`, `modelName`, `name`, `description`, `default_sports[]`, `notification_distance` (метры или пусто), при редактировании также `shoeId`; `X-CSRF-Token`, `X-Requested-With`, `Origin`, `Referer: /settings/gear` | Создаёт или обновляет кроссовки и их виды спорта по умолчанию (`{"success":true,"id":...,"display_name":"...","current_default_gear":...}`). `GearApi.createShoe`, `GearApi.updateShoe`. |
+| `PUT /athletes/{athlete_id}/gear/{shoe_id}/retire` и `.../unretire` | Пустой `PUT`, `X-CSRF-Token`, `X-Requested-With`, `Origin`, `Referer: /settings/gear` | Переводит кроссовки в архив или возвращает из архива. `GearApi.setShoeRetired`. |
+| `DELETE /athletes/{athlete_id}/gear/{shoe_id}` | `X-CSRF-Token`, `X-Requested-With`, `Origin`, `Referer: /settings/gear` | Удаляет кроссовки (`{"success":true}`). `GearApi.deleteShoe`. |

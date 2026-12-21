@@ -265,4 +265,53 @@ class ProbesTest {
         assertEquals("6:20 PM", formatted["activity[start_time_of_day]"])
         assertEquals("Ride", formatted["activity[sport_type]"])
     }
+
+    @Test fun reportAndCompanionsProbesOmitNamesAndSecrets() {
+        val report = reportProbeSummary(dev.stride.reader.activity.ActivityReportParser.demoPrompt())
+        assertEquals("report_parent_category", report["rootKey"])
+        assertEquals(3, report["choicesCount"])
+        assertEquals(3, report["nestedCount"])
+        assertEquals(true, report["hasConfirmation"])
+
+        val companions = companionsProbeSummary(
+            Details(Workout("10", "private_owner", "private_title", "Бег", "", emptyList(), 0, 0), false,
+                companions = listOf(CompanionAthlete("private_name", null, "22"))),
+            listOf(CompanionAthlete("private_name", "https://example.org/a.jpg", "22", "33", "private_workout", "private_city", true, false))
+        )
+        val json = Gson().toJson(companions)
+        assertFalse(json.contains("private_name"))
+        assertFalse(json.contains("private_workout"))
+        assertFalse(json.contains("private_city"))
+        assertEquals(1, companions["htmlCount"])
+        assertEquals(1, companions["groupCount"])
+    }
+
+    @Test fun notificationsAndCommentsProbesOmitNamesAndTexts() {
+        val items = parseNotifications("""[
+            {"category":"comment-mentioned","title":"Private Title","text":"<strong>Secret Name</strong> mentioned you",
+             "icon":"https://phoots.strava.com/pictures/2/555/1/a.jpg","read":false,
+             "actionable_link":"/activities/999#comments","display_date":"Today at 9:05 AM"}
+        ]""")
+        val notifReport = notificationsReport(items, 0)
+        val notifJson = Gson().toJson(notifReport)
+        assertFalse(notifJson.contains("Private Title"))
+        assertFalse(notifJson.contains("Secret Name"))
+        assertEquals(1, notifReport["total"])
+        assertEquals(1, notifReport["unread"])
+        val row = (notifReport["rows"] as List<*>).single() as Map<*, *>
+        assertEquals(true, row["opensComments"])
+        assertEquals("999", row["activityId"])
+        assertEquals("555", row["athleteId"])
+
+        val comment = Comment("44", "Secret Author", null, "Secret comment text", null, 2, true,
+            Person("555", "Secret Author", null), listOf(0..5), deletable = false)
+        val details = Details(Workout("999", "Secret Owner", "Secret Run", "Бег", "", emptyList(), 5, 1,
+            commentsEnabled = true, canLike = true, thread = listOf(comment)), false)
+        val commReport = commentsReport("999", details)
+        val commJson = Gson().toJson(commReport)
+        assertFalse(commJson.contains("Secret"))
+        assertEquals(1, commReport["commentsCount"])
+        assertEquals(1, commReport["threadSize"])
+        assertEquals(true, commReport["commentsEnabled"])
+    }
 }

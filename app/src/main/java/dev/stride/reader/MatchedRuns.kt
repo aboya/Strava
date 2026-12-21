@@ -9,6 +9,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -345,7 +346,8 @@ internal fun MatchedRunsScreen(
 
     Overlay {
         TopBar(screen.title, ::back)
-        Box(Modifier.widthIn(max = 680.dp).fillMaxSize()) {
+        val landscape = isCompactLandscape(LocalConfiguration.current)
+        Box(Modifier.widthIn(max = if (landscape) 860.dp else 680.dp).fillMaxSize()) {
             when (screen) {
                 MatchedView.HISTORY -> EffortHistoryView(historySource, allowCompare = true)
                 MatchedView.PICK -> EffortHistoryView(historySource, allowCompare = false)

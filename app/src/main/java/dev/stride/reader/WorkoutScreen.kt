@@ -1,21 +1,35 @@
 package dev.stride.reader
 
 import dev.stride.reader.activity.ActivityApi
+import dev.stride.reader.activity.ActivityReportParser
+import dev.stride.reader.activity.ReportAnswer
+import dev.stride.reader.activity.ReportChoice
+import dev.stride.reader.activity.ReportPrompt
+import dev.stride.reader.activity.ReportQuestion
+import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.ui.window.Dialog
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -23,6 +37,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -43,9 +58,20 @@ internal val WorkoutColors = darkColorScheme(surface = Color(0xFF141412), onSurf
 
 @Composable
 internal fun WorkoutMap(item: Workout, demo: Boolean, modifier: Modifier = Modifier) {
-    val size = modifier.fillMaxWidth().aspectRatio(400f / 210f)
+    val cfg = LocalConfiguration.current
+    val maxHeight = mediaMaxHeight(cfg.screenHeightDp.dp, cfg.screenWidthDp.dp)
+    @Composable
+    fun MapBody(content: @Composable (Modifier) -> Unit) {
+        if (maxHeight == androidx.compose.ui.unit.Dp.Unspecified) {
+            content(modifier.fillMaxWidth().aspectRatio(400f / 210f))
+        } else {
+            BoxWithConstraints(modifier.fillMaxWidth()) {
+                content(Modifier.fillMaxWidth().height(minOf(maxWidth * (210f / 400f), maxHeight)))
+            }
+        }
+    }
     if (demo) {
-        if (item.mine) Image(painterResource(R.drawable.sample_route), "Пример маршрута", size)
+        if (item.mine) MapBody { size -> Image(painterResource(R.drawable.sample_route), "Пример маршрута", size, contentScale = ContentScale.Crop) }
         return
     }
     val url = (if (isSystemInDarkTheme()) item.darkMapUrl else null) ?: item.mapUrl ?: return
@@ -60,10 +86,8 @@ internal fun WorkoutMap(item: Workout, demo: Boolean, modifier: Modifier = Modif
             // A missing preview must not prevent reading the activity.
         }
     }
-    image?.let { Image(it, "Маршрут", size, contentScale = ContentScale.Crop) }
+    image?.let { bmp -> MapBody { size -> Image(bmp, "Маршрут", size, contentScale = ContentScale.Crop) } }
 }
-
-internal val Workout.hasEfforts get() = sport in setOf("Бег", "Трейл", "VirtualRun", "Велосипед", "Велотренажёр")
 
 internal const val DETAIL_MAP_HEIGHT = 260
 internal const val DETAIL_PROGRESS_HEIGHT = 4
@@ -98,6 +122,8 @@ internal fun WorkoutScreen(
         }
     }
     var editMenuOpen by remember { mutableStateOf(false) }
+    var moreMenuOpen by remember { mutableStateOf(false) }
+    var showReport by remember { mutableStateOf(false) }
     var editSubScreen by remember { mutableStateOf<EditSubScreen?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
     var showAdjustElevation by remember { mutableStateOf(false) }
@@ -116,17 +142,39 @@ internal fun WorkoutScreen(
     val lapSelection = remember(item.id, attempt, retry) { SplitSelection() }
     val kmSelection = remember(item.id, attempt, retry) { SplitSelection() }
     LaunchedEffect(load) {
+        val id = item.id
+        if (!demo && id != null) timeline.setDetailLoading(id, true)
         try {
             if (demo) load.demo(item) else load.load(item, fresh)
         } catch (_: LoginRequired) {
             expired()
+        } finally {
+            if (!demo && id != null) timeline.setDetailLoading(id, false, failed = load.failed)
         }
     }
 
     val page = load.page
     val failed = load.failed
     val activity = page?.workout?.copy(kudos = item.kudos, comments = item.comments, liked = item.liked,
-        canLike = item.canLike, thread = item.thread) ?: item
+        canLike = item.canLike, thread = item.thread.ifEmpty { page.workout.thread }) ?: item
+    val exportGpx = rememberGpxExport({ scope.launch { snackbar.showSnackbar(it) } }) {
+        val currentPage = page ?: return@rememberGpxExport
+        if (actionBusy) return@rememberGpxExport
+        actionBusy = true
+        scope.launch {
+            try {
+                snackbar.showSnackbar(context.saveAndOpenGpx(activity.title, ActivityApi.activityGpx(currentPage).track))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: LoginRequired) {
+                expired()
+            } catch (_: Exception) {
+                snackbar.showSnackbar("Не удалось получить трек тренировки с отметками времени")
+            } finally {
+                actionBusy = false
+            }
+        }
+    }
     val mediaPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { uris ->
         if (uris.isEmpty() || actionBusy) return@rememberLauncherForActivityResult
         actionBusy = true
@@ -208,7 +256,18 @@ internal fun WorkoutScreen(
         return
     }
     if (showingGroup) {
-        CompanionList(page?.companions.orEmpty(), timeline::openAthlete) { showingGroup = false }
+        CompanionList(
+            activityId = activity.id,
+            sport = activity.sport,
+            date = activity.date,
+            headers = page?.streams,
+            people = page?.companions.orEmpty(),
+            demo = demo,
+            expired = expired,
+            athlete = timeline::openAthlete,
+            workout = timeline::openLinkedWorkout,
+            close = { showingGroup = false }
+        )
         return
     }
     val selected = segment
@@ -366,20 +425,42 @@ internal fun WorkoutScreen(
             }
         )
     }
+    if (showReport) {
+        ReportActivityDialog(
+            activityId = activity.id,
+            csrfToken = page?.streams?.token,
+            demo = demo,
+            expired = expired,
+            onDismiss = { showReport = false },
+            onSent = { message ->
+                showReport = false
+                scope.launch { snackbar.showSnackbar(message) }
+            }
+        )
+    }
     BackHandler(onBack = back)
     val dark = WorkoutColors
+    val cfg = LocalConfiguration.current
+    val landscape = isCompactLandscape(cfg)
+    val contentMaxWidth = if (landscape) 860.dp else 680.dp
+    val mapHeight = detailMapHeight(cfg.screenHeightDp.dp, cfg.screenWidthDp.dp)
     MaterialTheme(colorScheme = dark) {
         Surface(Modifier.fillMaxSize()) {
             Box(contentAlignment = Alignment.BottomCenter) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Row(Modifier.widthIn(max = 680.dp).fillMaxWidth().heightIn(min = 52.dp),
+                    Row(Modifier.widthIn(max = contentMaxWidth).fillMaxWidth().heightIn(min = if (landscape) 48.dp else 52.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         BackButton(back)
                         Text(activity.sport, fontWeight = FontWeight.Bold, fontSize = 19.sp,
                             modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (page != null && page.hasRoute && !demo) {
-                            GpxButton(activity.title, "Не удалось получить трек тренировки с отметками времени",
-                                { scope.launch { snackbar.showSnackbar(it) } }, expired) { ActivityApi.activityGpx(page).track }
+                        if (activity.id != null && !demo) {
+                            IconButton(onClick = {
+                                context.shareUrl(Workouts.activity(activity.id), "Поделиться тренировкой") {
+                                    scope.launch { snackbar.showSnackbar("Не удалось открыть окно отправки") }
+                                }
+                            }) {
+                                Icon(Icons.Default.Share, "Поделиться")
+                            }
                         }
                         if (page?.editable == true) {
                             Box {
@@ -465,11 +546,36 @@ internal fun WorkoutScreen(
                                 }
                             }
                         }
+                        if (page != null && activity.id != null) {
+                            Box {
+                                IconButton(enabled = !busy && !actionBusy, onClick = { moreMenuOpen = true }) {
+                                    Icon(Icons.Default.MoreVert, "Ещё")
+                                }
+                                DropdownMenu(expanded = moreMenuOpen, onDismissRequest = { moreMenuOpen = false }) {
+                                    if (page.hasRoute && !demo) {
+                                        DropdownMenuItem(
+                                            text = { Text("Экспорт GPX") },
+                                            onClick = {
+                                                moreMenuOpen = false
+                                                exportGpx()
+                                            }
+                                        )
+                                    }
+                                    DropdownMenuItem(
+                                        text = { Text("Жалоба") },
+                                        onClick = {
+                                            moreMenuOpen = false
+                                            showReport = true
+                                        }
+                                    )
+                                }
+                            }
+                        }
                     }
                     Box(Modifier.fillMaxWidth().height(DETAIL_PROGRESS_HEIGHT.dp)) {
                         if (page == null && !failed || busy || actionBusy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
                     }
-                    LazyColumn(Modifier.widthIn(max = 680.dp).fillMaxWidth(), state = scroll,
+                    LazyColumn(Modifier.widthIn(max = contentMaxWidth).fillMaxWidth(), state = scroll,
                         contentPadding = PaddingValues(bottom = 24.dp)) {
                         if (failed) item {
                             TextButton(onClick = { attempt++ }, modifier = Modifier.fillMaxWidth()) {
@@ -530,7 +636,7 @@ internal fun WorkoutScreen(
                             }
                         }
                         if (hasRoute) item(key = "route") {
-                            Box(Modifier.fillMaxWidth().height(DETAIL_MAP_HEIGHT.dp), contentAlignment = Alignment.Center) {
+                            Box(Modifier.fillMaxWidth().height(mapHeight), contentAlignment = Alignment.Center) {
                                 when {
                                     demo || source != null -> RouteMap(route, source, { fullMap = true }, Modifier.fillMaxSize())
                                     load.routeFailed -> {
@@ -744,6 +850,253 @@ internal fun Choice(label: String, selected: String, options: List<String>, name
             options.forEach { option ->
                 DropdownMenuItem(text = { Text(names[option] ?: option) },
                     onClick = { expanded = false; choose(option) })
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReportActivityDialog(
+    activityId: String?,
+    csrfToken: String?,
+    demo: Boolean,
+    expired: () -> Unit,
+    onDismiss: () -> Unit,
+    onSent: (String) -> Unit
+) {
+    var attempt by remember { mutableIntStateOf(0) }
+    var prompt by remember { mutableStateOf<ReportPrompt?>(null) }
+    var loadError by remember { mutableStateOf<String?>(null) }
+    var sendError by remember { mutableStateOf<String?>(null) }
+    var sending by remember { mutableStateOf(false) }
+    var stack by remember { mutableStateOf<List<Pair<ReportQuestion, ReportChoice?>>>(emptyList()) }
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(activityId, attempt) {
+        loadError = null
+        sendError = null
+        try {
+            val loaded = if (demo) {
+                ActivityReportParser.demoPrompt()
+            } else {
+                ActivityApi.reportQuestions(requireNotNull(activityId), csrfToken)
+            }
+            prompt = loaded
+            stack = listOf(loaded.questions.first() to null)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: LoginRequired) {
+            onDismiss()
+            expired()
+        } catch (_: Exception) {
+            loadError = "Не удалось загрузить типы жалоб."
+        }
+    }
+
+    val current = stack.lastOrNull()
+    val selected = current?.second
+    val nextQuestion = selected?.nextQuestion
+    val hasNext = nextQuestion != null
+
+    MaterialTheme(colorScheme = WorkoutColors) {
+        Dialog(onDismissRequest = { if (!sending) onDismiss() }) {
+            Surface(
+                Modifier.fillMaxWidth().widthIn(max = 420.dp),
+                shape = RoundedCornerShape(20.dp),
+                color = Color(0xFF1D1D1B),
+                tonalElevation = 6.dp
+            ) {
+                Column(Modifier.fillMaxWidth()) {
+                    Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 12.dp)) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "ЖАЛОБА",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.8.sp,
+                                color = Orange
+                            )
+                            if (stack.size > 1) {
+                                Text(
+                                    "Шаг ${stack.size}",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            current?.first?.title ?: "Жалоба на тренировку",
+                            fontSize = 18.sp,
+                            lineHeight = 23.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        current?.first?.subtitle?.let { sub ->
+                            Text(
+                                sub,
+                                fontSize = 13.sp,
+                                lineHeight = 17.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 4.dp)
+                            )
+                        }
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    when {
+                        loadError != null -> Column(Modifier.padding(20.dp)) {
+                            Text(loadError!!, color = MaterialTheme.colorScheme.error)
+                            Spacer(Modifier.height(8.dp))
+                            TextButton(onClick = { attempt++ }) { Text("Повторить", color = Orange) }
+                        }
+                        prompt == null || current == null -> Box(
+                            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 28.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
+                        }
+                        else -> {
+                            val question = current.first
+                            Column(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 360.dp)
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                question.choices.forEach { choice ->
+                                    val isSelected = selected?.key == choice.key
+                                    Row(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(if (isSelected) Orange.copy(alpha = 0.14f) else Color(0xFF262624))
+                                            .border(
+                                                1.dp,
+                                                if (isSelected) Orange.copy(alpha = 0.65f) else Color.Transparent,
+                                                RoundedCornerShape(12.dp)
+                                            )
+                                            .clickable(enabled = !sending) {
+                                                sendError = null
+                                                stack = stack.dropLast(1) + (question to choice)
+                                            }
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Box(
+                                            Modifier
+                                                .size(20.dp)
+                                                .border(
+                                                    2.dp,
+                                                    if (isSelected) Orange else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    CircleShape
+                                                )
+                                                .padding(4.dp)
+                                        ) {
+                                            if (isSelected) Box(Modifier.fillMaxSize().background(Orange, CircleShape))
+                                        }
+                                        Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                                            Text(
+                                                choice.text,
+                                                fontSize = 14.sp,
+                                                lineHeight = 19.sp,
+                                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                                            )
+                                            val note = choice.description?.takeIf { isSelected } ?: choice.subtext
+                                            if (!note.isNullOrBlank()) {
+                                                Text(
+                                                    note,
+                                                    fontSize = 12.sp,
+                                                    lineHeight = 16.sp,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.padding(top = 3.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if (sending) {
+                                LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 12.dp), color = Orange)
+                            }
+                            sendError?.let { err ->
+                                Text(
+                                    err,
+                                    color = MaterialTheme.colorScheme.error,
+                                    fontSize = 13.sp,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(
+                            enabled = !sending,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                            onClick = {
+                                if (stack.size > 1) {
+                                    sendError = null
+                                    stack = stack.dropLast(1)
+                                } else {
+                                    onDismiss()
+                                }
+                            }
+                        ) { Text(if (stack.size > 1) "Назад" else "Отмена") }
+                        if (current != null && loadError == null) {
+                            Spacer(Modifier.width(6.dp))
+                            Button(
+                                enabled = !sending && selected != null,
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Orange,
+                                    contentColor = Color.Black,
+                                    disabledContainerColor = Orange.copy(alpha = 0.28f),
+                                    disabledContentColor = Color.White.copy(alpha = 0.5f)
+                                ),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                                onClick = {
+                                    val choice = selected ?: return@Button
+                                    if (choice.nextQuestion != null) {
+                                        sendError = null
+                                        stack = stack + (choice.nextQuestion to null)
+                                    } else {
+                                        val answers = stack.mapNotNull { (q, c) ->
+                                            c?.let { ReportAnswer(q.key, it.key) }
+                                        }
+                                        sending = true
+                                        sendError = null
+                                        scope.launch {
+                                            try {
+                                                if (!demo) {
+                                                    ActivityApi.createAbuseReport(requireNotNull(activityId), answers, csrfToken)
+                                                }
+                                                onSent("Жалоба отправлена")
+                                            } catch (e: CancellationException) {
+                                                throw e
+                                            } catch (_: LoginRequired) {
+                                                onDismiss()
+                                                expired()
+                                            } catch (_: Exception) {
+                                                sendError = "Не удалось отправить жалобу."
+                                            } finally {
+                                                sending = false
+                                            }
+                                        }
+                                    }
+                                }
+                            ) { Text(if (hasNext) "Далее" else "Отправить", fontWeight = FontWeight.SemiBold) }
+                        }
+                    }
+                }
             }
         }
     }

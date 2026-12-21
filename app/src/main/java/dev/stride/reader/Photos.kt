@@ -40,7 +40,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
@@ -74,8 +76,11 @@ internal fun FeedMedia(item: Workout, demo: Boolean, open: (Int) -> Unit, expand
     val tap = if (expand == null) Modifier else Modifier.clickable(onClickLabel = "Открыть карту", onClick = expand)
     if (item.photos.isEmpty()) return WorkoutMap(item, demo, tap)
     val map = if (demo) item.mine else item.mapUrl != null || item.darkMapUrl != null
+    val cfg = LocalConfiguration.current
+    val maxHeight = mediaMaxHeight(cfg.screenHeightDp.dp, cfg.screenWidthDp.dp)
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val height = maxWidth * (210f / 400f)
+        val naturalHeight = maxWidth * (210f / 400f)
+        val height = if (maxHeight != Dp.Unspecified) minOf(naturalHeight, maxHeight) else naturalHeight
         LazyRow(Modifier.fillMaxWidth().height(height), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             if (map) item(key = "map") {
                 Box(Modifier.width(maxWidth * .86f).fillMaxHeight().then(tap)) {

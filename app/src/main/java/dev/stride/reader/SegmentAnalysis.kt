@@ -193,62 +193,81 @@ internal fun SegmentAnalysis(state: AnalysisState, attempts: List<Attempt>, curr
             MapPin(route.at(at), attempt.name, attempt.avatar, if (i == 0) reference else Color.White)
         }
     }
-    val map: (@Composable () -> Unit)? = if (route != null && tiles != null || demo) ({
+    val hasMap = route != null && tiles != null || demo
+    val map: (@Composable () -> Unit)? = if (hasMap) ({
         RouteMap(route, tiles, expand, Modifier.fillMaxWidth().aspectRatio(2f), pins)
     }) else null
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        if (base != null) {
-            AnalysisGraph(base, gap, state, map)
-        } else {
-            Text("Нет доступных измерений на этом отрезке.", Modifier.padding(16.dp), color = Color.LightGray)
-        }
-        if (history != null && !history.incomplete) BoardStatus(history, false)
-        if (loading) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
-        val shown = preview ?: attempts
-        val ids = attempts.map { it.effort.id }
-        shown.forEachIndexed { i, attempt ->
-            val id = attempt.effort.id
-            key(id) {
-                val own = traceOf(attempt.effort)
-                val lifted = dragged == id
-                fun move(by: Int) {
-                    val list = attempts.map { it.effort }.toMutableList()
-                    Collections.swap(list, i, i + by)
-                    reorder(list)
+
+    @Composable
+    fun AnalysisDetailsColumn(modifier: Modifier, inlineMap: (@Composable () -> Unit)?) {
+        Column(modifier.verticalScroll(rememberScrollState())) {
+            if (base != null) {
+                AnalysisGraph(base, gap, state, inlineMap, hasMapToggle = hasMap)
+            } else {
+                Text("Нет доступных измерений на этом отрезке.", Modifier.padding(16.dp), color = Color.LightGray)
+            }
+            if (history != null && !history.incomplete) BoardStatus(history, false)
+            if (loading) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
+            val shown = preview ?: attempts
+            val ids = attempts.map { it.effort.id }
+            shown.forEachIndexed { i, attempt ->
+                val id = attempt.effort.id
+                key(id) {
+                    val own = traceOf(attempt.effort)
+                    val lifted = dragged == id
+                    fun move(by: Int) {
+                        val list = attempts.map { it.effort }.toMutableList()
+                        Collections.swap(list, i, i + by)
+                        reorder(list)
+                    }
+                    ComparisonLine(attempt, i == 0, own?.elapsed(fraction), own, fraction,
+                        delta = if (shown.size > 2 && i > 0) shown[0].effort.seconds - attempt.effort.seconds else null,
+                        add = if (i == shown.lastIndex && attempts.size < MAX_ATTEMPTS && dragged == null)
+                            ({ replace(attempts.size) }) else null,
+                        removable = attempts.size > 2 && dragged == null, lifted = lifted,
+                        modifier = Modifier.zIndex(if (lifted) 1f else 0f)
+                            .graphicsLayer { translationY = if (lifted) lift else 0f }
+                            .onSizeChanged { heights[id] = it.height },
+                        start = {
+                            preview = attempts
+                            dragged = id
+                            lift = 0f
+                        },
+                        drag = { drag(id, it) }, drop = ::drop,
+                        up = if (i > 0 && dragged == null) ({ move(-1) }) else null,
+                        down = if (i < ids.lastIndex && dragged == null) ({ move(1) }) else null,
+                        replace = { replace(i) }, remove = { remove(attempt.effort) }, details = { details = attempt })
                 }
-                ComparisonLine(attempt, i == 0, own?.elapsed(fraction), own, fraction,
-                    delta = if (shown.size > 2 && i > 0) shown[0].effort.seconds - attempt.effort.seconds else null,
-                    add = if (i == shown.lastIndex && attempts.size < MAX_ATTEMPTS && dragged == null)
-                        ({ replace(attempts.size) }) else null,
-                    removable = attempts.size > 2 && dragged == null, lifted = lifted,
-                    modifier = Modifier.zIndex(if (lifted) 1f else 0f)
-                        .graphicsLayer { translationY = if (lifted) lift else 0f }
-                        .onSizeChanged { heights[id] = it.height },
-                    start = {
-                        preview = attempts
-                        dragged = id
-                        lift = 0f
-                    },
-                    drag = { drag(id, it) }, drop = ::drop,
-                    up = if (i > 0 && dragged == null) ({ move(-1) }) else null,
-                    down = if (i < ids.lastIndex && dragged == null) ({ move(1) }) else null,
-                    replace = { replace(i) }, remove = { remove(attempt.effort) }, details = { details = attempt })
             }
-        }
-        if (attempts.size < 2 && (complete || state.order != null)) Text(when {
-            state.order != null -> "Добавьте попытку для сравнения."
-            current.start == null -> "Для сравнения не хватает даты прохождения."
-            history?.incomplete == true -> "В доступной истории нет более раннего результата."
-            else -> "Более ранних личных результатов нет."
-        }, Modifier.padding(horizontal = 16.dp, vertical = 6.dp), fontSize = 13.sp, lineHeight = 17.sp, color = Color.LightGray)
-        if (attempts.size > 1) {
-            HorizontalDivider()
-            if (base != null) gap.interpolate(base.meters * fraction)?.let {
-                Difference(if (attempts.size > 2) "В выбранной точке, 1 и 2" else "В выбранной точке", it)
+            if (attempts.size < 2 && (complete || state.order != null)) Text(when {
+                state.order != null -> "Добавьте попытку для сравнения."
+                current.start == null -> "Для сравнения не хватает даты прохождения."
+                history?.incomplete == true -> "В доступной истории нет более раннего результата."
+                else -> "Более ранних личных результатов нет."
+            }, Modifier.padding(horizontal = 16.dp, vertical = 6.dp), fontSize = 13.sp, lineHeight = 17.sp, color = Color.LightGray)
+            if (attempts.size > 1) {
+                HorizontalDivider()
+                if (base != null) gap.interpolate(base.meters * fraction)?.let {
+                    Difference(if (attempts.size > 2) "В выбранной точке, 1 и 2" else "В выбранной точке", it)
+                }
+                if (attempts.size == 2) Difference("На финише", attempts[0].effort.seconds - attempts[1].effort.seconds)
             }
-            if (attempts.size == 2) Difference("На финише", attempts[0].effort.seconds - attempts[1].effort.seconds)
+            Spacer(Modifier.height(20.dp))
         }
-        Spacer(Modifier.height(20.dp))
+    }
+
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val sideMap = isCompactLandscape(maxWidth, maxHeight) && hasMap && Chart.MAP !in state.hidden
+        val mapWidth = minOf(maxWidth * 0.44f, 360.dp)
+        if (sideMap) {
+            Row(Modifier.fillMaxSize()) {
+                RouteMap(route, tiles, expand, Modifier.width(mapWidth).fillMaxHeight(), pins)
+                VerticalDivider(color = Color.Black)
+                AnalysisDetailsColumn(Modifier.weight(1f).fillMaxHeight(), inlineMap = null)
+            }
+        } else {
+            AnalysisDetailsColumn(Modifier.fillMaxSize(), inlineMap = map)
+        }
     }
     details?.let { attempt ->
         AttemptDialog(attempt, page.workout.sport, demo, expired, { details = null },
@@ -457,7 +476,13 @@ private fun DialogValue(label: String, value: String) {
 }
 
 @Composable
-private fun AnalysisGraph(trace: SegmentTrace, gap: List<Point>, state: AnalysisState, map: (@Composable () -> Unit)?) {
+private fun AnalysisGraph(
+    trace: SegmentTrace,
+    gap: List<Point>,
+    state: AnalysisState,
+    map: (@Composable () -> Unit)?,
+    hasMapToggle: Boolean = map != null
+) {
     val fraction = state.fraction
     val change: (Float) -> Unit = { state.fraction = it }
     val at = fraction * trace.meters
@@ -479,7 +504,7 @@ private fun AnalysisGraph(trace: SegmentTrace, gap: List<Point>, state: Analysis
             if (trace.heart.isNotEmpty()) toggle(Chart.HEART, "Пульс", red)
             if (trace.power.isNotEmpty()) toggle(Chart.POWER, if (trace.estimated) "≈ Вт" else "Мощность", violet)
             if (gap.isNotEmpty()) toggle(Chart.DIFF, "Diff", ahead)
-            if (map != null) toggle(Chart.MAP, "Map", Orange)
+            if (hasMapToggle) toggle(Chart.MAP, "Map", Orange)
         }
         if (map != null && shown(Chart.MAP)) map()
         Box {

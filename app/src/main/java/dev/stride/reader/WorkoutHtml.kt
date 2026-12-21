@@ -21,7 +21,16 @@ internal fun plainDescription(raw: String): String {
     return text.ifBlank { body.text().trim() }
 }
 
-internal data class CompanionAthlete(val name: String, val avatar: String?, val id: String? = null)
+internal data class CompanionAthlete(
+    val name: String,
+    val avatar: String?,
+    val id: String? = null,
+    val activityId: String? = null,
+    val activityTitle: String? = null,
+    val location: String = "",
+    val following: Boolean? = null,
+    val isPrivate: Boolean = false
+)
 
 internal data class Details(val workout: Workout, val editable: Boolean, val streams: StreamHeaders? = null,
                             val showLaps: Boolean = false, val segments: List<ResultRow> = emptyList(),
@@ -173,13 +182,24 @@ internal object WorkoutHtml {
             ?.get("activeSource")?.takeIf { it.isJsonPrimitive }?.asString?.trim()?.takeIf { it.isNotEmpty() }
         val canEdit = mine && item.id != null &&
             page.select("a[href]").any { it.attr("href") == "/activities/${item.id}/edit" }
+        val commentsArray = social?.get("comments")?.takeIf { it.isJsonArray }?.asJsonArray
+        val parsedComments = commentsArray?.mapNotNull { Comment.parse(it) }
+        val commentsCount = text("commentsCount")?.toIntOrNull() ?: parsedComments?.size ?: item.comments
+        val thread = when {
+            parsedComments == null -> item.thread
+            parsedComments.isNotEmpty() || commentsCount == 0 -> parsedComments
+            else -> item.thread
+        }
+        val canLike = text("canKudo")?.toBooleanStrictOrNull()?.let { it && !mine } ?: item.canLike
         val workout = item.copy(mine = mine, title = title, description = description, gear = gear, mapUrl = map,
             device = item.device.ifBlank { page.selectFirst(".device-section .device")?.text().orEmpty() },
             photos = Photo.parseList(media?.get("items")).ifEmpty { item.photos },
             metrics = stats.ifEmpty { item.metrics },
             kudos = text("kudosCount")?.toIntOrNull() ?: item.kudos,
-            comments = text("commentsCount")?.toIntOrNull() ?: item.comments,
+            comments = commentsCount,
             commentsEnabled = text("commentsEnabled")?.toBooleanStrictOrNull() ?: item.commentsEnabled,
+            canLike = canLike,
+            thread = thread,
             athleteId = text("ownerAthleteId")?.takeIf { it.matches(Regex("[0-9]{1,20}")) } ?: item.athleteId,
             author = text("ownerName")?.takeIf { it.isNotEmpty() } ?: item.author,
             avatar = text("ownerAvatarUrl")?.takeIf { it.startsWith("https://") } ?: item.avatar,
@@ -197,6 +217,38 @@ internal object WorkoutHtml {
             ResultParser.segments(scripts, page.selectFirst(".details time")?.text().orEmpty()),
             companions, map != null || item.darkMapUrl != null || scripts.any { ".mbr([[" in it || """"has_latlng":true""" in it },
             start(scripts, item.id), MatchedRuns.parse(scripts), elevationSource)
+    }
+
+    private val activityHref = Regex("""^/activities/([1-9][0-9]{0,19})(?:[/?#]|$)""")
+
+    fun parseGroupAthletes(body: String): List<CompanionAthlete> {
+        val root = JsonParser.parseString(body).asJsonObject
+        val athletes = root.getAsJsonArray("athletes") ?: return emptyList()
+        return athletes.mapNotNull { element ->
+            val obj = element.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapNotNull null
+            fun str(key: String) = obj.get(key)?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
+            val id = str("id_str").ifEmpty { str("id") }.takeIf { athleteId.matches(it) }
+            val name = str("name").ifEmpty { str("firstname") }
+            if (name.isEmpty()) return@mapNotNull null
+            val avatar = str("avatar_url").takeIf { it.startsWith("https://") }
+            val rawLink = str("activity_link")
+            val linkEl = rawLink.takeIf { it.isNotEmpty() }?.let { Jsoup.parseBodyFragment(it).selectFirst("a") }
+            val title = linkEl?.text()?.trim()?.ifBlank { null }
+                ?: rawLink.takeIf { it.isNotEmpty() && '<' !in it }
+            val activityId = str("activity_id_str").ifEmpty { str("activity_id") }.takeIf { athleteId.matches(it) }
+                ?: linkEl?.attr("href")?.let { activityHref.find(it)?.groupValues?.get(1) }
+            if (id == null && activityId == null) return@mapNotNull null
+            CompanionAthlete(
+                name = name,
+                avatar = avatar,
+                id = id,
+                activityId = activityId,
+                activityTitle = title,
+                location = str("location"),
+                following = obj.get("is_following")?.takeIf { it.isJsonPrimitive }?.asBoolean,
+                isPrivate = obj.get("is_private")?.takeIf { it.isJsonPrimitive }?.asBoolean == true
+            )
+        }
     }
 
     // Only carry controls belonging to this activity's live edit form.

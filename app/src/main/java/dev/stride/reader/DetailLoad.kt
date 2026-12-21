@@ -23,6 +23,7 @@ internal data class Measurements(val profile: Profile?, val device: List<Split> 
                                  val error: String? = null, val splitsPending: Boolean = false)
 
 internal val Workout.hasMapPreview get() = mapUrl != null || darkMapUrl != null
+internal val Workout.hasEfforts get() = sport in setOf("Бег", "Трейл", "VirtualRun", "Велосипед", "Велотренажёр")
 
 internal fun detailError(failure: Throwable) = when (failure) {
     is HttpFailure -> "HTTP ${failure.status}"
@@ -56,8 +57,12 @@ internal class DetailLoad(private val requests: DetailRequests = ActivityApi) {
         private set
 
     fun demo(item: Workout) {
+        val sampleTitles = listOf("Утренняя пробежка", "Темповый бег", "Восстановительная")
         page = Details(item, item.mine, segments = if (item.mine) sampleSegments() else emptyList(),
-            companions = if (item.mine) demoPeople.map { CompanionAthlete(it.name, it.avatar, it.id) } else emptyList(),
+            companions = if (item.mine) demoPeople.mapIndexed { idx, person ->
+                CompanionAthlete(person.name, person.avatar, person.id, "900${idx + 1}", sampleTitles[idx % sampleTitles.size],
+                    person.location, person.following, person.private)
+            } else emptyList(),
             hasRoute = item.mine, matched = if (item.mine && item.usesShoes) sampleMatchedRuns(item.id) else null)
         val data = if (item.mine) sampleProfile() else null
         measured = Measurements(data, data?.let { sampleLaps(it) }.orEmpty())

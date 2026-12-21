@@ -56,6 +56,26 @@ internal fun Feed.filteredWorkouts(query: String, favorites: Set<String>?): List
 }
 
 @Composable
+internal fun FavoriteStar(profileId: String, name: String, modifier: Modifier = Modifier.size(34.dp, 40.dp)) {
+    val favorites = LocalFavorites.current
+    if (profileId == favorites.ownerId) return
+    val selected = profileId in favorites.ids
+    Box(
+        modifier
+            .clip(CircleShape)
+            .toggleable(selected, role = Role.Checkbox) { favorites.toggle(profileId) },
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            Icons.Default.Star,
+            if (selected) "Убрать из избранного · $name" else "В избранное · $name",
+            Modifier.size(22.dp),
+            if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
 internal fun AthleteName(
     name: String, fontSize: TextUnit, modifier: Modifier = Modifier,
     weight: FontWeight = FontWeight.Normal, maxLines: Int = 1, profileId: String? = null
@@ -63,16 +83,6 @@ internal fun AthleteName(
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
         Text(name, Modifier.weight(1f, fill = false), fontSize = fontSize,
             lineHeight = (fontSize.value + 4).sp, fontWeight = weight, maxLines = maxLines, overflow = TextOverflow.Ellipsis)
-        if (profileId == null) return@Row
-        val favorites = LocalFavorites.current
-        if (profileId == favorites.ownerId) return@Row
-        val selected = profileId in favorites.ids
-        Box(Modifier.padding(start = 4.dp).size(32.dp).clip(CircleShape)
-            .toggleable(selected, role = Role.Checkbox) { favorites.toggle(profileId) },
-            contentAlignment = Alignment.Center) {
-            Icon(Icons.Default.Star,
-                if (selected) "Убрать из избранного · $name" else "В избранное · $name",
-                Modifier.size(24.dp), if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-        }
+        if (profileId != null) FavoriteStar(profileId, name, Modifier.padding(start = 4.dp).size(32.dp))
     }
 }

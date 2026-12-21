@@ -14,6 +14,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
@@ -116,7 +117,16 @@ internal fun AthleteScreen(layer: Layer.Athlete, state: TimelineState, expired: 
     val person = layer.person
     val context = LocalContext.current
     var tab by remember { mutableStateOf(AthleteTab.OVERVIEW) }
-    var overview by remember { mutableStateOf<AthleteOverview?>(null) }
+    var overview by remember(person.id) { mutableStateOf<AthleteOverview?>(null) }
+    var followState by remember(person.id) {
+        mutableStateOf<FollowStatus?>(
+            if (state.demo && person.id != state.store.ownerId) {
+                if (person.following == true) FollowStatus.Following("demo") else FollowStatus.NotFollowing
+            } else null
+        )
+    }
+    var followBusy by remember(person.id) { mutableStateOf(false) }
+    val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val people = remember(layer) {
         Connections.entries.associateWith { type ->
@@ -142,11 +152,14 @@ internal fun AthleteScreen(layer: Layer.Athlete, state: TimelineState, expired: 
     }
     Overlay {
         val info = overview?.info
+        val isOwn = overview?.mine == true || person.id == state.store.ownerId
+        val effectiveFollow = followState ?: info?.follow
+        val isFollowing = effectiveFollow is FollowStatus.Following || (effectiveFollow == null && person.following == true)
         Row(Modifier.widthIn(max = 680.dp).fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             BackButton(state::pop)
             Avatar(person.name, info?.avatar ?: person.avatar, Modifier.size(44.dp))
-            Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
-                AthleteName(info?.name ?: person.name, 19.sp, weight = FontWeight.Bold, profileId = person.id)
+            Column(Modifier.weight(1f).padding(start = 10.dp, end = 4.dp)) {
+                AthleteName(info?.name ?: person.name, 19.sp, weight = FontWeight.Bold)
                 state.store.statsFor(person.id)?.let { stats ->
                     val streak = stats.streakWeeks?.let {
                         val weeks = quantity(it.toLong(), "неделя", "недели", "недель")
@@ -156,17 +169,113 @@ internal fun AthleteScreen(layer: Layer.Athlete, state: TimelineState, expired: 
                     Text(listOfNotNull(streak, total).joinToString(" · "), fontWeight = FontWeight.Medium,
                         fontSize = 13.sp, lineHeight = 17.sp)
                 }
+                val followSubtitle = when (effectiveFollow) {
+                    is FollowStatus.Following -> "Вы подписаны"
+                    is FollowStatus.Requested -> "Запрос отправлен"
+                    FollowStatus.NotFollowing -> null
+                    null -> if (person.following == true) "Вы подписаны" else null
+                }
                 val subtitle = listOfNotNull(
                     (info?.location ?: person.location).ifBlank { null },
-                    if (person.private) "Закрытый профиль" else if (person.following == true) "Вы подписаны" else null
+                    if (person.private) "Закрытый профиль" else followSubtitle
                 )
                 if (subtitle.isNotEmpty()) Text(subtitle.joinToString(" · "), fontSize = 12.sp,
                     maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            if (!state.demo) IconButton(onClick = {
-                launch(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
-                    .putExtra(Intent.EXTRA_TEXT, person.url), "Поделиться профилем"))
-            }) { Icon(Icons.Default.Share, "Поделиться") }
+            Row(Modifier.padding(end = 6.dp), horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                if (!isOwn && isFollowing) {
+                    FavoriteStar(person.id, info?.name ?: person.name, Modifier.size(34.dp, 40.dp))
+                }
+                if (!isOwn && (state.demo || effectiveFollow != null)) {
+                    val label = when (effectiveFollow) {
+                        is FollowStatus.Following -> "Отписаться"
+                        is FollowStatus.Requested -> "Отменить запрос"
+                        FollowStatus.NotFollowing, null -> "Подписаться"
+                    }
+                    Box(
+                        Modifier
+                            .size(34.dp, 40.dp)
+                            .clip(CircleShape)
+                            .clickable(enabled = !followBusy, onClickLabel = label) {
+                                val currentFollow = effectiveFollow ?: return@clickable
+                                if (state.demo) {
+                                    followState = when (currentFollow) {
+                                        is FollowStatus.Following, is FollowStatus.Requested -> FollowStatus.NotFollowing
+                                        FollowStatus.NotFollowing -> FollowStatus.Following("demo")
+                                    }
+                                    return@clickable
+                                }
+                                val viewerId = overview?.viewerId ?: state.store.ownerId
+                                val csrf = overview?.csrf ?: state.store.actions?.token
+                                if (viewerId == null || csrf == null) {
+                                    scope.launch { snackbar.showSnackbar("Не удалось определить данные сессии.") }
+                                    return@clickable
+                                }
+                                followBusy = true
+                                scope.launch {
+                                    try {
+                                        followState = when (currentFollow) {
+                                            is FollowStatus.Following -> {
+                                                val fid = currentFollow.followId
+                                                    ?: (Workouts.athlete(person).info.follow as? FollowStatus.Following)?.followId
+                                                    ?: throw IllegalStateException("Missing followId")
+                                                Workouts.unfollowAthlete(person.id, viewerId, fid, csrf)
+                                                FollowStatus.NotFollowing
+                                            }
+                                            is FollowStatus.Requested -> {
+                                                val fid = currentFollow.followId
+                                                    ?: (Workouts.athlete(person).info.follow as? FollowStatus.Requested)?.followId
+                                                    ?: throw IllegalStateException("Missing followId")
+                                                Workouts.unfollowAthlete(person.id, viewerId, fid, csrf)
+                                                FollowStatus.NotFollowing
+                                            }
+                                            FollowStatus.NotFollowing -> Workouts.followAthlete(person.id, viewerId, csrf)
+                                        }
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (_: LoginRequired) {
+                                        expired()
+                                    } catch (_: Exception) {
+                                        snackbar.showSnackbar("Не удалось изменить подписку.")
+                                    } finally {
+                                        followBusy = false
+                                    }
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (followBusy) {
+                            CircularProgressIndicator(Modifier.size(18.dp), color = Orange, strokeWidth = 2.dp)
+                        } else {
+                            val iconRes = when (effectiveFollow) {
+                                is FollowStatus.Following, is FollowStatus.Requested -> R.drawable.ic_person_check
+                                FollowStatus.NotFollowing, null -> R.drawable.ic_person_add
+                            }
+                            val tint = when (effectiveFollow) {
+                                is FollowStatus.Following -> Orange
+                                is FollowStatus.Requested -> MaterialTheme.colorScheme.onSurfaceVariant
+                                FollowStatus.NotFollowing, null -> LocalContentColor.current
+                            }
+                            Icon(painterResource(iconRes), label, Modifier.size(22.dp), tint = tint)
+                        }
+                    }
+                }
+                if (!state.demo) {
+                    Box(
+                        Modifier
+                            .size(34.dp, 40.dp)
+                            .clip(CircleShape)
+                            .clickable(onClickLabel = "Поделиться") {
+                                launch(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
+                                    .putExtra(Intent.EXTRA_TEXT, person.url), "Поделиться профилем"))
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Default.Share, "Поделиться", Modifier.size(22.dp))
+                    }
+                }
+            }
         }
         ScrollableTabRow(tab.ordinal, edgePadding = 0.dp, modifier = Modifier.widthIn(max = 680.dp)) {
             AthleteTab.entries.forEach { option ->
@@ -174,7 +283,8 @@ internal fun AthleteScreen(layer: Layer.Athlete, state: TimelineState, expired: 
                     selectedContentColor = Orange, unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        Column(Modifier.widthIn(max = 680.dp).fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(Modifier.widthIn(max = 680.dp).fillMaxSize()) {
+        Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
             if (state.pending != null) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
             if (state.demo) {
                 if (tab == AthleteTab.OVERVIEW) {
@@ -189,7 +299,11 @@ internal fun AthleteScreen(layer: Layer.Athlete, state: TimelineState, expired: 
                 return@Column
             }
             LoadTab(person.id, expired, {
-                Workouts.athlete(person).also { overview = it; layer.graph = it.graph }
+                Workouts.athlete(person).also {
+                    overview = it
+                    layer.graph = it.graph
+                    if (followState == null) followState = it.info.follow
+                }
             }) { profile ->
                 when (tab) {
                     AthleteTab.OVERVIEW -> OverviewTab(profile, layer, state, expired,
@@ -258,6 +372,8 @@ internal fun AthleteScreen(layer: Layer.Athlete, state: TimelineState, expired: 
                     }
                 }
             }
+        }
+        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
         }
     }
 }

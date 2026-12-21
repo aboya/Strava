@@ -10,6 +10,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -82,11 +83,16 @@ internal fun ResultsSummary(results: WorkoutResults, retry: () -> Unit, segment:
             val counts = listOf("Best Efforts" to results.best.size.takeIf { known },
                 "Segments" to results.segments.size, "Achievements" to results.achievements.takeIf { known },
                 "Challenges" to results.challenges)
-            for (pair in counts.chunked(2)) {
-                Row(Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
-                    for ((label, count) in pair) Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(label, fontSize = 12.sp, lineHeight = 16.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(count?.toString() ?: "—", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val columns = if (maxWidth >= 480.dp) 4 else 2
+                Column(Modifier.fillMaxWidth()) {
+                    for (pair in counts.chunked(columns)) {
+                        Row(Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
+                            for ((label, count) in pair) Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(label, fontSize = 12.sp, lineHeight = 16.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(count?.toString() ?: "—", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
                     }
                 }
             }
@@ -112,14 +118,16 @@ private fun ResultHeader(title: String, count: Int?) {
 internal fun ResultsScreen(results: WorkoutResults, retry: () -> Unit, segment: (Segment) -> Unit,
                            scroll: androidx.compose.foundation.lazy.LazyListState, back: () -> Unit) {
     BackHandler(onBack = back)
+    val landscape = isCompactLandscape(LocalConfiguration.current)
+    val maxWidthLimit = if (landscape) 860.dp else 680.dp
     Surface(Modifier.fillMaxSize()) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Row(Modifier.widthIn(max = 680.dp).fillMaxWidth().heightIn(min = 52.dp),
+            Row(Modifier.widthIn(max = maxWidthLimit).fillMaxWidth().heightIn(min = if (landscape) 48.dp else 52.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 BackButton(back)
                 Text("Results", fontWeight = FontWeight.Bold, fontSize = 20.sp)
             }
-            LazyColumn(Modifier.widthIn(max = 680.dp).fillMaxWidth(), state = scroll, contentPadding = PaddingValues(bottom = 24.dp)) {
+            LazyColumn(Modifier.widthIn(max = maxWidthLimit).fillMaxWidth(), state = scroll, contentPadding = PaddingValues(bottom = 24.dp)) {
                 item {
                     Column(Modifier.padding(horizontal = 16.dp)) {
                         val known = !results.failed && !results.loading

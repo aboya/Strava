@@ -22,7 +22,7 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 internal class LoginRequired : IOException()
-internal class HttpFailure(val status: Int) : IOException()
+internal class HttpFailure(val status: Int, val detail: String? = null) : IOException()
 
 internal object Workouts {
     internal val timeoutSeconds: Int get() = HttpTransport.timeoutSeconds
@@ -57,11 +57,8 @@ internal object Workouts {
 
     internal suspend fun request(url: String, edit: EditForm? = null, changes: Changes? = null,
                                 client: OkHttpClient? = null, activityRedirect: Boolean = false,
-                                configure: Request.Builder.() -> Unit = {}): String {
-        val httpClient = client ?: HttpTransport.http
-        val cookies = CookieManager.getInstance()
-        val session = cookies.getCookie(url) ?: throw LoginRequired()
-        val request = Request.Builder().url(url).header("Cookie", session).apply {
+                                configure: Request.Builder.() -> Unit = {}): String =
+        executeRequest(url, client, configure = {
             if (edit != null) {
                 header("Origin", ORIGIN)
                 header("Referer", "$url/edit")
@@ -71,40 +68,70 @@ internal object Workouts {
                 header("X-Requested-With", "XMLHttpRequest")
             }
             configure()
-        }.build()
-        val (body, updates) = withContext(Dispatchers.IO) {
+        }) { response, target, requestUrl ->
+            when {
+                edit != null -> {
+                    check(response.code == 302 && target == requestUrl)
+                    ""
+                }
+                activityRedirect && response.isRedirect && target != null && Navigation.allowed(target.toString()) ->
+                    target.encodedPath
+                else -> requireNotNull(response.body).string()
+            }
+        }
+
+    internal suspend fun requestRedirectLocation(
+        url: String,
+        client: OkHttpClient? = null,
+        configure: Request.Builder.() -> Unit = {}
+    ): String? = executeRequest(url, client, allowRedirect = true, configure = configure) { response, target, _ ->
+        if (response.isRedirect) target?.takeIf { Navigation.allowed(it.toString()) }?.toString() else null
+    }
+
+    internal suspend fun requestBytes(
+        url: String,
+        client: OkHttpClient? = null,
+        configure: Request.Builder.() -> Unit = {}
+    ): ByteArray = executeRequest(url, client, configure = configure) { response, _, _ ->
+        requireNotNull(response.body).bytes()
+    }
+
+    private suspend fun <T> executeRequest(
+        url: String,
+        client: OkHttpClient? = null,
+        allowRedirect: Boolean = false,
+        configure: Request.Builder.() -> Unit = {},
+        read: (okhttp3.Response, okhttp3.HttpUrl?, okhttp3.HttpUrl) -> T
+    ): T {
+        val httpClient = client ?: HttpTransport.http
+        val cookies = CookieManager.getInstance()
+        val session = cookies.getCookie(url) ?: throw LoginRequired()
+        val request = Request.Builder().url(url).header("Cookie", session).apply(configure).build()
+        val (result, updates) = withContext(Dispatchers.IO) {
             HttpTransport.execute(request, httpClient) { response ->
                 val target = response.header("Location")?.let { request.url.resolve(it) }
                 if (response.code == 401 || target?.let { Navigation.loginPage(it.toString()) || it.toString() == "$ORIGIN/" } == true)
                     throw LoginRequired()
-                val result = if (edit != null) {
-                    check(response.code == 302 && target == request.url)
-                    ""
-                } else if (activityRedirect && response.isRedirect && target != null && Navigation.allowed(target.toString())) {
-                    target.encodedPath
-                } else {
-                    if (!response.isSuccessful) {
-                        val raw = runCatching { response.body?.string().orEmpty() }.getOrDefault("")
-                        val preview = if ('<' in raw) {
-                            val d = org.jsoup.Jsoup.parse(raw)
-                            listOfNotNull(
-                                d.title().takeIf { it.isNotBlank() },
-                                d.selectFirst("h1, h2, .error, [role=alert]")?.text()?.takeIf { it.isNotBlank() }
-                            ).joinToString(" | ").ifBlank { d.body().text() }
-                        } else raw
-                        val safe = preview.replace(Regex("\\s+"), " ")
-                            .replace(Regex("[A-Za-z0-9+/=_-]{40,}"), "…")
-                            .take(400)
-                        runCatching { Debug.log("HTTP ${response.code} ${request.method} ${request.url.encodedPath}: $safe") }
-                        throw HttpFailure(response.code)
-                    }
-                    requireNotNull(response.body).string()
+                if (!response.isSuccessful && !(allowRedirect && response.isRedirect)) {
+                    val raw = runCatching { response.body?.string().orEmpty() }.getOrDefault("")
+                    val preview = if ('<' in raw) {
+                        val d = org.jsoup.Jsoup.parse(raw)
+                        listOfNotNull(
+                            d.title().takeIf { it.isNotBlank() },
+                            d.selectFirst("h1, h2, .error, [role=alert]")?.text()?.takeIf { it.isNotBlank() }
+                        ).joinToString(" | ").ifBlank { d.body().text() }
+                    } else raw
+                    val safe = preview.replace(Regex("\\s+"), " ")
+                        .replace(Regex("[A-Za-z0-9+/=_-]{40,}"), "…")
+                        .take(400)
+                    runCatching { Debug.log("HTTP ${response.code} ${request.method} ${request.url.encodedPath}: $safe") }
+                    throw HttpFailure(response.code, safe.takeIf { it.isNotBlank() })
                 }
-                result to response.headers("Set-Cookie")
+                read(response, target, request.url) to response.headers("Set-Cookie")
             }
         }
         updates.forEach { cookies.setCookie(url, it) }
-        return body
+        return result
     }
 
     suspend fun submit(item: Workout, actions: FeedActions, action: SocialAction): Workout {
@@ -173,6 +200,62 @@ internal object Workouts {
     }
 
     suspend fun athlete(person: Person) = athleteData(person, "") { AthleteParser.overview(it, person.id) }
+
+    internal fun followRequestBody(targetId: String, viewerId: String): String {
+        val numeric = Regex("[1-9][0-9]{0,19}")
+        require(targetId.matches(numeric) && viewerId.matches(numeric))
+        return JsonObject().apply {
+            addProperty("stm_source", "stm-source-follow-follows-index")
+            add("follow", JsonObject().apply {
+                addProperty("following_id", targetId.toLong())
+                addProperty("follower_id", viewerId.toLong())
+            })
+        }.toString()
+    }
+
+    internal fun parseFollowResponse(body: String): FollowStatus {
+        val json = com.google.gson.JsonParser.parseString(body).asJsonObject
+        val followId = json["follow_id"]?.takeIf { it.isJsonPrimitive }?.asString?.trim()
+            ?.takeIf { it.matches(Regex("[1-9][0-9]{0,19}")) }
+        val approved = json["approved"]?.takeIf { it.isJsonPrimitive }?.asBoolean ?: true
+        return if (approved) FollowStatus.Following(followId) else FollowStatus.Requested(followId)
+    }
+
+    suspend fun followAthlete(targetId: String, viewerId: String, csrf: String): FollowStatus {
+        val payload = followRequestBody(targetId, viewerId)
+        val body = request("$ORIGIN/athletes/$viewerId/follows", client = profileHttp) {
+            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
+            header("Accept", "text/javascript, application/javascript, application/ecmascript, application/x-ecmascript")
+            header("Accept-Language", "en-US")
+            header("X-Requested-With", "XMLHttpRequest")
+            header("X-CSRF-Token", csrf)
+            header("Origin", ORIGIN)
+            header("Referer", "$ORIGIN/athletes/$targetId")
+            post(payload.toRequestBody("application/json".toMediaType()))
+        }
+        return withContext(Dispatchers.Default) { parseFollowResponse(body) }
+    }
+
+    suspend fun unfollowAthlete(targetId: String, viewerId: String, followId: String, csrf: String) {
+        val numeric = Regex("[1-9][0-9]{0,19}")
+        require(targetId.matches(numeric) && viewerId.matches(numeric) && followId.matches(numeric))
+        request("$ORIGIN/athletes/$viewerId/follows/$followId?stm_source=stm-source-follow-follows-index", client = profileHttp) {
+            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
+            header("Accept", "text/javascript, application/javascript, application/ecmascript, application/x-ecmascript")
+            header("Accept-Language", "en-US")
+            header("X-Requested-With", "XMLHttpRequest")
+            header("X-CSRF-Token", csrf)
+            header("Origin", ORIGIN)
+            header("Referer", "$ORIGIN/athletes/$targetId")
+            delete()
+        }
+    }
+
+    suspend fun groupAthletes(activityId: String, headers: StreamHeaders?): List<CompanionAthlete> {
+        require(activityId.matches(Regex("[1-9][0-9]{0,19}")))
+        val body = activityData("$ORIGIN/feed/activity/$activityId/group_athletes", activityId, headers)
+        return withContext(Dispatchers.Default) { WorkoutHtml.parseGroupAthletes(body) }
+    }
 
     suspend fun interval(person: Person, previous: Graph, choice: IntervalChoice) =
         athleteData(person, choice.path(previous.choice) + "&_=" + System.currentTimeMillis(), true) {

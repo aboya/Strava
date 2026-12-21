@@ -118,11 +118,19 @@ internal fun ago(time: Instant, now: Instant = Instant.now()): String {
     }
 }
 
+internal sealed interface FollowStatus {
+    data object NotFollowing : FollowStatus
+    data class Following(val followId: String?) : FollowStatus
+    data class Requested(val followId: String?) : FollowStatus
+}
+
 internal data class AthletePage(
     val name: String? = null, val avatar: String? = null, val location: String? = null,
-    val bio: String? = null, val followers: Int? = null, val following: Int? = null
+    val bio: String? = null, val followers: Int? = null, val following: Int? = null,
+    val follow: FollowStatus? = null, val requiresApproval: Boolean = false
 ) {
-    val empty get() = this == AthletePage()
+    val empty get() = name == null && avatar == null && location == null && bio == null &&
+        followers == null && following == null && follow == null
 }
 
 internal fun parseAthletePage(html: String, id: String): AthletePage {
@@ -137,6 +145,17 @@ internal fun parseAthletePage(page: Element, id: String): AthletePage {
         Regex("""\d[\d,.\s]*""").find(it.text())?.value?.filter(Char::isDigit)?.toIntOrNull()
     }
     val heading = page.selectFirst(".profile-heading")
+    val action = heading?.selectFirst(".follow-action") ?: page.selectFirst(".follow-action")
+    val button = action?.selectFirst("button[data-state], button.follow, button.unfollow, button[data-follow]")
+    val state = button?.attr("data-state")?.trim().orEmpty()
+    val followId = button?.attr("data-follow")?.trim()?.takeIf { it.matches(numericId) }
+    val requiresApproval = action?.attr("data-requires-approval") == "true" || state == "follow_with_approval"
+    val follow = if (button == null) null else when {
+        state.startsWith("unfollow") || button.hasClass("unfollow") -> FollowStatus.Following(followId)
+        state == "cancel" || state == "pending" || state == "requested" -> FollowStatus.Requested(followId)
+        state.startsWith("follow") || button.hasClass("follow") -> FollowStatus.NotFollowing
+        else -> null
+    }
     return AthletePage(
         name = heading?.selectFirst(".athlete-name")?.text()?.ifBlank { null }
             ?: meta("og:title")?.substringBefore(" | ")?.ifBlank { null },
@@ -145,7 +164,9 @@ internal fun parseAthletePage(page: Element, id: String): AthletePage {
         location = heading?.selectFirst(".location")?.text()?.ifBlank { null },
         bio = heading?.selectFirst(".description-content")?.text()?.ifBlank { null },
         followers = count("followers"),
-        following = count("following")
+        following = count("following"),
+        follow = follow,
+        requiresApproval = requiresApproval
     )
 }
 

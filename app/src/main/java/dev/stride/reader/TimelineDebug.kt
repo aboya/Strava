@@ -31,6 +31,8 @@ internal suspend fun TimelineState.handle(command: DebugCommand, screen: Screen)
                         Layer.Maps -> "maps"
                         Layer.Tracks -> "tracks"
                         Layer.ManualWorkout -> "manual-workout"
+                        Layer.StravaSettings -> "strava-settings"
+                        Layer.Gear -> "gear"
                         Layer.Segments -> "segments"
                         Layer.Routes -> "routes"
                         is Layer.SegmentMap -> "segment-map"

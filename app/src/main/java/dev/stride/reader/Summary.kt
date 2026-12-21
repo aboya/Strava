@@ -1,5 +1,6 @@
 package dev.stride.reader
 
+import android.content.Context
 import android.content.Intent
 import androidx.core.net.toUri
 import androidx.compose.foundation.BorderStroke
@@ -20,6 +21,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+
+internal fun Context.shareUrl(url: String, title: String, onUnavailable: () -> Unit) {
+    try {
+        startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, url), title))
+    } catch (_: android.content.ActivityNotFoundException) {
+        onUnavailable()
+    }
+}
 
 @Composable
 internal fun Section(content: @Composable ColumnScope.() -> Unit) {
@@ -78,14 +87,23 @@ internal fun Summary(item: Workout, profile: Profile?, pending: Boolean, busy: B
             }
         }
         val metrics = summaryMetrics(item, profile)
-        for (pair in metrics.chunked(2)) {
-            Row(Modifier.fillMaxWidth().padding(top = 14.dp)) {
-                for (metric in pair) Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(metric.label, fontSize = 12.sp, lineHeight = 16.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(metric.value, fontSize = 18.sp, lineHeight = 22.sp, fontWeight = FontWeight.Bold,
-                        maxLines = if (item.usesShoes) 1 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val columns = when {
+                maxWidth >= 560.dp -> 4
+                maxWidth >= 420.dp -> 3
+                else -> 2
+            }
+            Column(Modifier.fillMaxWidth()) {
+                for (row in metrics.chunked(columns)) {
+                    Row(Modifier.fillMaxWidth().padding(top = 14.dp)) {
+                        for (metric in row) Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(metric.label, fontSize = 12.sp, lineHeight = 16.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(metric.value, fontSize = 18.sp, lineHeight = 22.sp, fontWeight = FontWeight.Bold,
+                                maxLines = if (item.usesShoes) 1 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
+                        }
+                        if (row.size < columns) Spacer(Modifier.weight((columns - row.size).toFloat()))
+                    }
                 }
-                if (pair.size == 1) Spacer(Modifier.weight(1f))
             }
         }
         // The HTML determines the presence of gear, photos, companions and free-form text.

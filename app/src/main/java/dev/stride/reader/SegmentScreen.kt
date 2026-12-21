@@ -16,6 +16,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -237,73 +238,98 @@ internal fun SegmentScreens(segment: Segment, page: Details, profile: Profile?, 
             }) { Icon(Icons.Default.Share, "Поделиться сегментом") }
         }
         if (opening) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
-        Box(Modifier.widthIn(max = 680.dp).fillMaxSize()) {
+        val landscape = isCompactLandscape(LocalConfiguration.current)
+        Box(Modifier.widthIn(max = if (landscape) 860.dp else 680.dp).fillMaxSize()) {
             when (screen) {
-                SegmentView.DETAIL -> Column(Modifier.fillMaxWidth().verticalScroll(scroll)) {
-                    val mapSize = Modifier.fillMaxWidth().aspectRatio(1.5f)
-                    Box {
-                        if (demo || path != null && tiles != null) {
-                            RouteMap(path, tiles, { screen = SegmentView.MAP }, mapSize)
-                        } else SegmentMap(segment.map, mapSize)
-                        overview?.stars?.let { count ->
-                            val initial = overview?.starred
-                            val active = LocalSegmentStars.current.value(segment.id, initial)
-                            val delta = if (initial == null || initial == active) 0 else if (active == true) 1 else -1
-                            Row(Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = 40.dp)
-                                .background(Color.Black.copy(alpha = .8f), androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
-                                .padding(horizontal = 6.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Default.Star, "В любимых у спортсменов", Modifier.size(22.dp), tint = Orange)
-                                Text((count + delta).coerceAtLeast(0).toString(), Modifier.padding(start = 4.dp), fontSize = 12.sp)
+                SegmentView.DETAIL -> {
+                    @Composable
+                    fun SegmentDetailMap(mapModifier: Modifier) {
+                        Box(mapModifier) {
+                            if (demo || path != null && tiles != null) {
+                                RouteMap(path, tiles, { screen = SegmentView.MAP }, Modifier.fillMaxSize())
+                            } else SegmentMap(segment.map, Modifier.fillMaxSize())
+                            overview?.stars?.let { count ->
+                                val initial = overview?.starred
+                                val active = LocalSegmentStars.current.value(segment.id, initial)
+                                val delta = if (initial == null || initial == active) 0 else if (active == true) 1 else -1
+                                Row(Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = 40.dp)
+                                    .background(Color.Black.copy(alpha = .8f), androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
+                                    .padding(horizontal = 6.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Default.Star, "В любимых у спортсменов", Modifier.size(22.dp), tint = Orange)
+                                    Text((count + delta).coerceAtLeast(0).toString(), Modifier.padding(start = 4.dp), fontSize = 12.sp)
+                                }
                             }
                         }
                     }
-                    SegmentInfo(overview?.segment ?: segment, activity, trace,
-                        overview?.starred ?: page.segments.firstOrNull { it.segment?.id == segment.id }?.starred)
-                    HorizontalDivider(thickness = 4.dp, color = Color.Black)
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        SegmentSymbol(false)
-                        Column(Modifier.weight(1f).padding(start = 8.dp)) {
-                            Text(selected.time, fontSize = 16.sp)
-                            Text(selected.day, fontSize = 12.sp, lineHeight = 16.sp)
+
+                    @Composable
+                    fun SegmentDetailDetails() {
+                        SegmentInfo(overview?.segment ?: segment, activity, trace,
+                            overview?.starred ?: page.segments.firstOrNull { it.segment?.id == segment.id }?.starred)
+                        HorizontalDivider(thickness = 4.dp, color = Color.Black)
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            SegmentSymbol(false)
+                            Column(Modifier.weight(1f).padding(start = 8.dp)) {
+                                Text(selected.time, fontSize = 16.sp)
+                                Text(selected.day, fontSize = 12.sp, lineHeight = 16.sp)
+                            }
+                            ResultBadge(ResultRow("", "", rank = 1), personalRecord = true)
+                            Column(Modifier.weight(1.3f)) {
+                                Text(if (history.more && overview?.record == null) "Лучшее из загруженных" else "Personal Record", fontSize = 15.sp)
+                                Text(best?.let { listOf(it.time, it.day).filter(String::isNotBlank).joinToString(" · ") } ?: "—",
+                                    fontSize = 12.sp, lineHeight = 16.sp)
+                            }
                         }
-                        ResultBadge(ResultRow("", "", rank = 1), personalRecord = true)
-                        Column(Modifier.weight(1.3f)) {
-                            Text(if (history.more && overview?.record == null) "Лучшее из загруженных" else "Personal Record", fontSize = 15.sp)
-                            Text(best?.let { listOf(it.time, it.day).filter(String::isNotBlank).joinToString(" · ") } ?: "—",
-                                fontSize = 12.sp, lineHeight = 16.sp)
+                        val estimate = trace?.watts?.takeIf { trace.estimated && selected.watts == null }
+                        val stats = listOfNotNull(selected.stats().ifBlank { null }, estimate?.let { "≈ $it W" }).joinToString(", ")
+                        SegmentLink("Analyze Effort", stats, true) {
+                            analysisReturn = SegmentView.DETAIL
+                            screen = SegmentView.ANALYSIS
                         }
-                    }
-                    val estimate = trace?.watts?.takeIf { trace.estimated && selected.watts == null }
-                    val stats = listOfNotNull(selected.stats().ifBlank { null }, estimate?.let { "≈ $it W" }).joinToString(", ")
-                    SegmentLink("Analyze Effort", stats, true) {
-                        analysisReturn = SegmentView.DETAIL
-                        screen = SegmentView.ANALYSIS
-                    }
-                    val efforts = count?.coerceAtLeast(rows.size)?.toString() ?: "${rows.size}${if (history.more) "+" else ""}"
-                    SegmentLink("Your Results", "$efforts Efforts", false) {
-                        screen = SegmentView.HISTORY
-                    }
-                    if (!history.incomplete) BoardStatus(history, false)
-                    HorizontalDivider(thickness = 4.dp, color = Color.Black)
-                    Text("All Leaderboards", Modifier.fillMaxWidth().clickable {
-                        filter = BoardFilter.ALL
-                        screen = SegmentView.LEADERS
-                    }.padding(16.dp), fontWeight = FontWeight.Bold, fontSize = 21.sp)
-                    boardFilters.forEach { choice ->
-                        Row(Modifier.fillMaxWidth().clickable {
-                            filter = choice
+                        val efforts = count?.coerceAtLeast(rows.size)?.toString() ?: "${rows.size}${if (history.more) "+" else ""}"
+                        SegmentLink("Your Results", "$efforts Efforts", false) {
+                            screen = SegmentView.HISTORY
+                        }
+                        if (!history.incomplete) BoardStatus(history, false)
+                        HorizontalDivider(thickness = 4.dp, color = Color.Black)
+                        Text("All Leaderboards", Modifier.fillMaxWidth().clickable {
+                            filter = BoardFilter.ALL
                             screen = SegmentView.LEADERS
-                        }.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(when (choice) {
-                                BoardFilter.MEN -> "All-Time (Men)"
-                                BoardFilter.WOMEN -> "All-Time (Women)"
-                                else -> "All-Time"
-                            }, Modifier.weight(1f))
-                            Chevron()
+                        }.padding(16.dp), fontWeight = FontWeight.Bold, fontSize = 21.sp)
+                        boardFilters.forEach { choice ->
+                            Row(Modifier.fillMaxWidth().clickable {
+                                filter = choice
+                                screen = SegmentView.LEADERS
+                            }.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text(when (choice) {
+                                    BoardFilter.MEN -> "All-Time (Men)"
+                                    BoardFilter.WOMEN -> "All-Time (Women)"
+                                    else -> "All-Time"
+                                }, Modifier.weight(1f))
+                                Chevron()
+                            }
+                        }
+                        Spacer(Modifier.height(20.dp))
+                    }
+
+                    BoxWithConstraints(Modifier.fillMaxSize()) {
+                        val mapWidth = minOf(maxWidth * 0.44f, 360.dp)
+                        if (isCompactLandscape(maxWidth, maxHeight)) {
+                            Row(Modifier.fillMaxSize()) {
+                                SegmentDetailMap(Modifier.width(mapWidth).fillMaxHeight())
+                                VerticalDivider(color = Color.Black)
+                                Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(scroll)) {
+                                    SegmentDetailDetails()
+                                }
+                            }
+                        } else {
+                            Column(Modifier.fillMaxWidth().verticalScroll(scroll)) {
+                                SegmentDetailMap(Modifier.fillMaxWidth().aspectRatio(1.5f))
+                                SegmentDetailDetails()
+                            }
                         }
                     }
-                    Spacer(Modifier.height(20.dp))
                 }
                 SegmentView.MAP -> RouteMap(path, tiles, null, Modifier.fillMaxSize(), rotatable = true)
                 SegmentView.ANALYSIS -> SegmentAnalysis(analysis, slots.map(::attempt), selected, trace, !history.more,

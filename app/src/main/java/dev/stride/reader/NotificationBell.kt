@@ -20,6 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -64,16 +65,18 @@ internal fun NotificationBell(state: TimelineState, expired: () -> Unit) {
         }, close = { visible = false }, openProfile = { person ->
             visible = false
             state.openAthlete(person)
-        }) { id ->
+        }) { item ->
+            val id = item.activityId ?: return@NotificationDialog
             visible = false
-            state.openLinkedWorkout(Workout(id, "", "Тренировка", "", "", emptyList(), 0, 0))
+            state.openLinkedWorkout(Workout(id, "", "Тренировка", "", "", emptyList(), 0, 0),
+                openComments = item.opensComments)
         }
     }
 }
 
 @Composable
 private fun NotificationDialog(store: FeedStore, expired: () -> Unit, onLoaded: suspend (List<FeedNotification>) -> Unit,
-                               close: () -> Unit, openProfile: (Person) -> Unit, open: (String) -> Unit) {
+                               close: () -> Unit, openProfile: (Person) -> Unit, open: (FeedNotification) -> Unit) {
     var attempt by remember { mutableIntStateOf(0) }
     var notifications by remember { mutableStateOf<List<FeedNotification>?>(null) }
     var failed by remember(attempt) { mutableStateOf(false) }
@@ -92,8 +95,12 @@ private fun NotificationDialog(store: FeedStore, expired: () -> Unit, onLoaded: 
         }
     }
 
+    val landscape = isCompactLandscape(LocalConfiguration.current)
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.padding(horizontal = 16.dp).widthIn(max = 480.dp).fillMaxWidth().fillMaxHeight(.82f),
+        Surface(Modifier.padding(horizontal = 16.dp)
+            .widthIn(max = if (landscape) 560.dp else 480.dp)
+            .fillMaxWidth()
+            .fillMaxHeight(if (landscape) .88f else .82f),
             shape = RoundedCornerShape(24.dp)) {
             Column {
                 Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
@@ -127,10 +134,12 @@ private fun NotificationDialog(store: FeedStore, expired: () -> Unit, onLoaded: 
 }
 
 @Composable
-private fun NotificationRow(item: FeedNotification, profile: Person?, openProfile: (Person) -> Unit, open: (String) -> Unit) {
+private fun NotificationRow(item: FeedNotification, profile: Person?, openProfile: (Person) -> Unit, open: (FeedNotification) -> Unit) {
     val colors = MaterialTheme.colorScheme
     val link = item.activityId
-    val action = if (link == null) Modifier else Modifier.clickable(onClickLabel = "Открыть тренировку") { open(link) }
+    val action = if (link == null) Modifier else Modifier.clickable(
+        onClickLabel = if (item.opensComments) "Открыть комментарии" else "Открыть тренировку"
+    ) { open(item) }
     Row(Modifier.fillMaxWidth().then(if (item.unread) Modifier.background(Orange.copy(alpha = .09f)) else Modifier)
         .then(action).padding(horizontal = 14.dp, vertical = 14.dp)) {
         NotificationIcon(item, profile, openProfile)
@@ -159,7 +168,7 @@ private fun NotificationIcon(item: FeedNotification, profile: Person?, openProfi
         else CompositionLocalProvider(LocalContentColor provides colors.primary) {
             when (item.category) {
                 "gave-kudos", "reaction-received" -> Icon(painterResource(R.drawable.ic_kudos_filled), null)
-                "comment-created" -> Icon(painterResource(R.drawable.ic_comments), null)
+                "comment-created", "comment-mentioned" -> Icon(painterResource(R.drawable.ic_comments), null)
                 "after-complete", "after-complete-reward" -> Icon(Icons.Default.Star, null)
                 "kom-lost" -> Icon(painterResource(R.drawable.ic_crown), null)
                 "activity-pushed", "shoe-mileage-threshold-met" -> Icon(painterResource(R.drawable.ic_shoe), null)

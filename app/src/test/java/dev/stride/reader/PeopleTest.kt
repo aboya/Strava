@@ -125,4 +125,43 @@ class PeopleTest {
         assertEquals(listOf("athletes/1", "athletes/10", "athletes/11", "athletes/12"),
             filterMentionMatches(people, "участник 1").map { it.id })
     }
+
+    @Test fun followActionStatesAndApiResponsesAreParsed() {
+        val followingPage = parseAthletePage("""<html><body>
+            <div class="profile-heading">
+              <div class="follow-action" data-athlete-id="77" data-requires-approval="false">
+                <button class="primary button fixed-small unfollow" data-follow="555123" data-state="unfollow">Following</button>
+              </div>
+            </div></body></html>""", "77")
+        assertEquals(FollowStatus.Following("555123"), followingPage.follow)
+        assertFalse(followingPage.requiresApproval)
+
+        val requestToFollowPage = parseAthletePage("""<html><body>
+            <div class="profile-heading">
+              <div class="follow-action" data-athlete-id="77" data-requires-approval="true">
+                <button class="primary button follow" data-athlete-id="77" data-state="follow_with_approval">Request to Follow</button>
+              </div>
+            </div></body></html>""", "77")
+        assertEquals(FollowStatus.NotFollowing, requestToFollowPage.follow)
+        assertTrue(requestToFollowPage.requiresApproval)
+
+        val overview = AthleteParser.overview("""<html><head><meta name="csrf-token" content="tok123"></head><body>
+            <div class="profile-heading"><h1 class="athlete-name">Тест</h1>
+              <div class="follow-action" data-athlete-id="77" data-requires-approval="false">
+                <button class="follow" data-state="follow">Follow</button>
+              </div>
+            </div>
+            <script>var x = {"currentAthleteId": 99};</script>
+            </body></html>""", "77")
+        assertFalse(overview.mine)
+        assertEquals("99", overview.viewerId)
+        assertEquals("tok123", overview.csrf)
+        assertEquals(FollowStatus.NotFollowing, overview.info.follow)
+
+        val body = JsonParser.parseString(Workouts.followRequestBody("77", "99")).asJsonObject
+        assertEquals(77L, body.getAsJsonObject("follow")["following_id"].asLong)
+        assertEquals(99L, body.getAsJsonObject("follow")["follower_id"].asLong)
+        assertEquals(FollowStatus.Following("888"), Workouts.parseFollowResponse("""{"follow_id":888,"approved":true}"""))
+        assertEquals(FollowStatus.Requested("889"), Workouts.parseFollowResponse("""{"follow_id":"889","approved":false}"""))
+    }
 }

@@ -27,10 +27,12 @@ internal object Debug {
         "segment_check | probe_streams id=A | probe_activity id=A | probe_manual | calendar [id=YEAR] | calendar_open id=A"
 
     fun log(text: String) {
+        if (!BuildConfig.DEBUG) return
         text.chunked(3500).forEach { Log.i(TAG, it) }
     }
 
     fun register(context: Context, screen: () -> Screen): BroadcastReceiver? {
+        if (!BuildConfig.DEBUG) return null
         if (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE == 0) return null
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {

@@ -57,4 +57,40 @@ class CalendarTest {
         // Without the block the entry keeps what it had.
         assertEquals(stub.copy(title = "Утро"), WorkoutHtml.details(html.substringBefore("<div data"), stub).workout)
     }
+
+    @Test fun activityPageParsesCommentsAndCanKudoFromSocialProps() {
+        val props = """{&quot;kudosCount&quot;:5,&quot;canKudo&quot;:true,&quot;commentsCount&quot;:2,
+            &quot;ownedByCurrentAthlete&quot;:false,&quot;commentsEnabled&quot;:true,
+            &quot;comments&quot;:[
+              {&quot;comment_id&quot;:101,&quot;comment&quot;:&quot;Первый&quot;,&quot;deletable&quot;:true,
+               &quot;timestamp&quot;:&quot;2026-12-20T10:00:00Z&quot;,
+               &quot;athlete&quot;:{&quot;id&quot;:11,&quot;name&quot;:&quot;Аня&quot;},
+               &quot;reactions_summary&quot;:{&quot;reaction_count&quot;:1,&quot;has_reacted&quot;:true}},
+              {&quot;comment_id&quot;:102,&quot;comment&quot;:&quot;&lt;a class=\&quot;mention\&quot;&gt;@Аня&lt;/a&gt; привет&quot;,
+               &quot;deletable&quot;:false,&quot;athlete&quot;:{&quot;id&quot;:12,&quot;name&quot;:&quot;Боря&quot;}}
+            ]}"""
+        val html = """<div class="activity-summary"><h1 class="activity-name">Вечер</h1></div>
+            <div data-react-class='ADPKudosAndComments' data-react-props='$props'></div>"""
+        val stub = Workout("77", "", "Тренировка", "", "", emptyList(), 0, 0)
+        val parsed = WorkoutHtml.details(html, stub).workout
+        assertEquals(5, parsed.kudos)
+        assertTrue(parsed.canLike)
+        assertEquals(2, parsed.comments)
+        assertTrue(parsed.commentsEnabled)
+        assertEquals(2, parsed.thread.size)
+        assertEquals("Первый", parsed.thread[0].text)
+        assertTrue(parsed.thread[0].liked)
+        assertEquals(1, parsed.thread[0].likes)
+        assertEquals("@Аня привет", parsed.thread[1].text)
+        assertEquals(listOf(0..3), parsed.thread[1].mentions)
+
+        // When commentsCount drops to 0 and comments array is empty, stale thread entries are cleared.
+        val clearedProps = """{&quot;kudosCount&quot;:5,&quot;canKudo&quot;:false,&quot;commentsCount&quot;:0,
+            &quot;ownedByCurrentAthlete&quot;:false,&quot;commentsEnabled&quot;:true,&quot;comments&quot;:[]}"""
+        val clearedHtml = """<div class="activity-summary"><h1 class="activity-name">Вечер</h1></div>
+            <div data-react-class='ADPKudosAndComments' data-react-props='$clearedProps'></div>"""
+        val cleared = WorkoutHtml.details(clearedHtml, parsed).workout
+        assertEquals(0, cleared.comments)
+        assertTrue(cleared.thread.isEmpty())
+    }
 }

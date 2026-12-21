@@ -380,7 +380,7 @@ internal object VpnTransport {
 
     private val connector by lazy {
         VpnCoreConnector(
-            log = TunnelLog { Log.d(TAG, it) },
+            log = TunnelLog { if (BuildConfig.DEBUG) Log.d(TAG, it) },
             idleTimeoutMs = IDLE_TIMEOUT_MS
         )
     }
@@ -406,7 +406,7 @@ internal object VpnTransport {
             source = src,
             connector = connector,
             poolSize = POOL_SIZE,
-            log = TunnelLog { Log.d(TAG, it) }
+            log = TunnelLog { if (BuildConfig.DEBUG) Log.d(TAG, it) }
         ).also { rotator = it }
     }
 
