@@ -30,6 +30,7 @@ internal suspend fun TimelineState.handle(command: DebugCommand, screen: Screen)
                         is Layer.ProfileSegment -> if (it.compare) "comparison" else "segment"
                         Layer.Maps -> "maps"
                         Layer.Tracks -> "tracks"
+                        Layer.ManualWorkout -> "manual-workout"
                         Layer.Segments -> "segments"
                         Layer.Routes -> "routes"
                         is Layer.SegmentMap -> "segment-map"
