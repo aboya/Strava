@@ -296,6 +296,36 @@ internal object ActivityApi : DetailRequests {
         throw TrackUploadException("Превышено время ожидания обработки трека")
     }
 
+    suspend fun manualWorkoutForm(): ManualWorkoutForm {
+        val html = Workouts.request("$ORIGIN/upload/manual") {
+            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
+            header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            header("Accept-Language", "en-US")
+            header("Referer", "$ORIGIN/upload/select")
+        }
+        return withContext(Dispatchers.Default) {
+            ManualWorkoutParser.parseForm(html)
+        }
+    }
+
+    suspend fun createManualWorkout(form: ManualWorkoutForm, draft: ManualWorkoutDraft): String {
+        val body = form.buildBody(draft)
+        val url = ORIGIN + form.actionPath
+        val response = Workouts.request(url, activityRedirect = true) {
+            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
+            header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            header("Origin", ORIGIN)
+            header("Referer", "$ORIGIN/upload/manual")
+            header("X-CSRF-Token", form.csrfToken)
+            post(body)
+        }
+        return ManualWorkoutParser.parseRedirectActivityId(response)
+            ?: throw ManualWorkoutException(
+                ManualWorkoutParser.parseFormError(response)
+                    ?: "Strava не создала тренировку. Проверьте введённые данные."
+            )
+    }
+
     private suspend fun activityCsrf(activityId: String): String {
         val html = Workouts.request(Workouts.activity(activityId))
         return withContext(Dispatchers.Default) {

@@ -73,7 +73,7 @@ jobs:
         working-directory: Strava
         run: |
           chmod +x gradlew
-          ./gradlew :app:assembleDebug --no-daemon --console=plain
+          ./gradlew :app:testDebugUnitTest --tests dev.stride.reader.ManualWorkoutTest :app:assembleDebug --no-daemon --console=plain
 
       - name: Prepare APK artifact
         working-directory: Strava

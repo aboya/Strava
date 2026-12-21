@@ -1,6 +1,8 @@
 package dev.stride.reader
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -133,6 +135,7 @@ private fun Layers(session: Session, state: TimelineState) {
             when (layer) {
                 Layer.Maps -> MapsScreen(state, session::expired)
                 Layer.Tracks -> dev.stride.reader.record.TracksScreen(state::pop)
+                Layer.ManualWorkout -> ManualWorkoutScreen(state, session::expired)
                 Layer.Segments -> SavedSegmentsScreen(state, session::expired)
                 Layer.Routes -> SavedRoutesScreen(state, session::expired)
                 is Layer.SegmentMap -> MapsScreen(state, session::expired, layer)
@@ -201,6 +204,17 @@ private fun FeedPage(session: Session, state: TimelineState, settings: () -> Uni
             }
             FeedHeader(title, state, session, settings, ::refresh, if (feedOpen) ({ view.searching = true }) else null)
         }
+        state.trackUploadStatus?.let { status ->
+            LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
+            Text(
+                status,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
         val index = when {
             state.favoritesOpen -> store.tabs.size
             training.open -> store.tabs.size + 1
@@ -218,6 +232,9 @@ private fun FeedPage(session: Session, state: TimelineState, settings: () -> Uni
                         ProfileNotice("Нажмите на сердечко в профиле спортсмена. Здесь появятся тренировки избранных из «Подписок».")
                     else -> key(view) { FeedList(session, state) }
                 }
+            }
+            if (!feedOpen && !state.pinned) {
+                SnackbarHost(state.snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 68.dp))
             }
             FeedBottomBar(
                 selectedIndex = index,
@@ -454,7 +471,11 @@ private fun FeedEnd(tab: FeedTab, retry: () -> Unit) {
 private fun FeedHeader(title: String, state: TimelineState, session: Session, settings: () -> Unit,
                        refresh: () -> Unit, search: (() -> Unit)?) {
     val demo = state.demo
+    val context = androidx.compose.ui.platform.LocalContext.current
     var menu by remember { mutableStateOf(false) }
+    val trackPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) state.uploadTrackUri(context.applicationContext, uri, session::expired)
+    }
     Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(end = 4.dp),
         verticalAlignment = Alignment.CenterVertically) {
         if (demo) BackButton(session::back) else Spacer(Modifier.width(16.dp))
@@ -489,6 +510,14 @@ private fun FeedHeader(title: String, state: TimelineState, session: Session, se
                     DropdownMenuItem(text = { Text("Настройки") },
                         leadingIcon = { Icon(Icons.Default.Settings, null) },
                         onClick = { menu = false; settings() })
+                    HorizontalDivider()
+                    DropdownMenuItem(text = { Text("Загрузить из файла") },
+                        leadingIcon = { Icon(painterResource(R.drawable.ic_upload), null) },
+                        enabled = state.trackUploadStatus == null,
+                        onClick = { menu = false; trackPicker.launch(arrayOf("*/*")) })
+                    DropdownMenuItem(text = { Text("Добавить вручную") },
+                        leadingIcon = { Icon(Icons.Default.Edit, null) },
+                        onClick = { menu = false; state.layers += Layer.ManualWorkout })
                 }
             }
         }

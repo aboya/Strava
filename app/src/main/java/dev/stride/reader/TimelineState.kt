@@ -1,18 +1,28 @@
 package dev.stride.reader
 
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import dev.stride.reader.activity.ActivityApi
+import dev.stride.reader.record.TrackUploadException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 internal sealed interface Layer {
     data object Maps : Layer
     data object Tracks : Layer
+    data object ManualWorkout : Layer
     data object Segments : Layer
     data object Routes : Layer
     class SegmentMap(val collection: SegmentCollection, val single: SavedSegment? = null) : Layer {
@@ -105,6 +115,7 @@ internal class TimelineState(
     var pending by mutableStateOf<Workout?>(null)
         private set
     var demoChanges by mutableStateOf<Changes?>(null)
+    var trackUploadStatus by mutableStateOf<String?>(null)
     // Discussion, likers and profiles stack above the feed or the open workout.
     val layers = mutableStateListOf<Layer>()
     val pinned get() = selected != null || layers.isNotEmpty()
@@ -141,6 +152,66 @@ internal class TimelineState(
         outside = if (known == null) entry.id else null
         mapFirst = null
         selected = known ?: Workout(entry.id, "Вы", entry.name, entry.sport, calendarDate(date), emptyList(), 0, 0, mine = true)
+    }
+
+    fun openCreatedActivity(id: String, title: String, sport: String) {
+        val loaded = store.tabs.flatMap { it.feed?.workouts.orEmpty() }
+        val known = loaded.firstOrNull { it.id == id }
+        outside = if (known == null) id else null
+        mapFirst = null
+        selected = known ?: Workout(id, "Вы", title, sport, "", emptyList(), 0, 0, mine = true)
+    }
+
+    fun uploadTrackUri(appContext: Context, uri: Uri, expired: () -> Unit) {
+        if (trackUploadStatus != null) return
+        trackUploadStatus = "Чтение файла…"
+        scope.launch {
+            try {
+                val (fileName, bytes) = withContext(Dispatchers.IO) {
+                    val name = runCatching {
+                        appContext.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                            ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+                    }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() } ?: "track.fit"
+                    val data = appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: throw TrackUploadException("Не удалось открыть выбранный файл")
+                    if (data.isEmpty()) throw TrackUploadException("Выбранный файл пустой")
+                    name to data
+                }
+                trackUploadStatus = "Загрузка $fileName…"
+                val result = ActivityApi.uploadFitTrack(fileName, bytes) { progress, _ ->
+                    trackUploadStatus = "Загрузка $fileName ($progress%)…"
+                }
+                trackUploadStatus = null
+                store.refreshInBackground(store[FeedType.MINE], expired, forceWeek = true)
+                val label = result.activityName?.takeIf { it.isNotBlank() } ?: "#${result.activityId}"
+                val action = snackbar.showSnackbar(
+                    message = "Тренировка загружена: $label",
+                    actionLabel = "Открыть",
+                    duration = SnackbarDuration.Short
+                )
+                if (action == SnackbarResult.ActionPerformed) {
+                    openCreatedActivity(
+                        result.activityId,
+                        label,
+                        result.activityType?.let { FeedParser.sports[it] ?: it } ?: "Тренировка"
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                trackUploadStatus = null
+                throw cancelled
+            } catch (_: LoginRequired) {
+                trackUploadStatus = null
+                expired()
+            } catch (err: Exception) {
+                trackUploadStatus = null
+                val msg = when (err) {
+                    is HttpFailure -> "Ошибка сервера (${err.status})"
+                    is TrackUploadException -> err.message ?: "Ошибка загрузки трека"
+                    else -> err.message ?: "Не удалось загрузить файл"
+                }
+                snackbar.showSnackbar(msg)
+            }
+        }
     }
 
     // Id of an open activity that no feed has. Its counters come from its page.

@@ -551,7 +551,7 @@ internal fun WorkoutScreen(
     }
 }
 
-private val visibilityNames = mapOf(
+internal val visibilityNames = mapOf(
     "everyone" to "Все", "followers_only" to "Подписчики", "only_me" to "Только я"
 )
 private val tagNames = mapOf(
