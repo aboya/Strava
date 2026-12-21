@@ -77,10 +77,67 @@ internal data class EmailSettingsData(
     val groups: List<EmailSettingGroup>
 )
 
+internal data class PrivacyVisibilityOption(
+    val value: String,
+    val title: String
+)
+
+internal data class PrivacyVisibilitySetting(
+    val name: String,
+    val title: String,
+    val selectedValue: String,
+    val options: List<PrivacyVisibilityOption>
+)
+
+internal data class MapVisibilitySettings(
+    val numPrivateLocations: Int,
+    val defaultStreamPrivacy: String,
+    val defaultActivityMapVisibility: String,
+    val hideAddressPath: String = "/settings/privacy/hide-address",
+    val hideAnywherePath: String = "/settings/privacy/hide-anywhere",
+    val athleteSettingsPath: String = "/athlete_settings",
+    val isAthleteUnder18: Boolean = false
+) {
+    val hideAllMaps: Boolean get() = defaultActivityMapVisibility != "everyone"
+}
+
+internal data class PrivacySettingsData(
+    val athleteId: String,
+    val csrfToken: String,
+    val settings: List<PrivacyVisibilitySetting>,
+    val mapVisibility: MapVisibilitySettings?
+)
+
+internal data class RadiusOption(
+    val meters: Int,
+    val labelKey: String
+)
+
+internal data class PrivateLocationItem(
+    val id: String,
+    val address: String,
+    val mapUrl: String?,
+    val repositionRateLimited: Boolean,
+    val regeneratePath: String,
+    val deletePath: String,
+    val radiusMeters: Int?
+)
+
+internal data class HideAddressData(
+    val csrfToken: String,
+    val radiiOptions: List<RadiusOption>,
+    val privateLocations: List<PrivateLocationItem>,
+    val createPath: String,
+    val isAthleteUnder18: Boolean,
+    val athleteLat: Double?,
+    val athleteLng: Double?
+)
+
 internal data class StravaSettingsSnapshot(
     val athleteId: String,
     val profile: ProfileSettingsData,
     val display: DisplaySettingsData,
+    val privacy: PrivacySettingsData,
     val email: EmailSettingsData
 )
 
@@ -91,10 +148,13 @@ internal data class LocationSuggestion(
     val state: String,
     val country: String,
     val lat: Double,
-    val lng: Double
+    val lng: Double,
+    val formattedAddress: String = ""
 ) {
     val displayLabel: String
-        get() = locationText.ifBlank { listOf(title, state, country).filter { it.isNotBlank() }.joinToString(", ") }
+        get() = formattedAddress.ifBlank {
+            locationText.ifBlank { listOf(title, state, country).filter { it.isNotBlank() }.joinToString(", ") }
+        }
 }
 
 internal data class PictureEditForm(
@@ -111,6 +171,26 @@ internal object StravaSettingsParser {
     private val weightLabelRegex = Regex("""\{\s*label:\s*["']([^"']+)["']\s*,\s*range:\s*weight_range\s*\}""")
     private val genderAssignRegex = Regex("""athleteAttributes\[['"]gender['"]]\s*=\s*["']([^"']*)["']""")
     private val displayOptRegex = Regex("""options\.([a-zA-Z0-9_]+)\s*=\s*("[^"]*"|true|false|-?\d+)\s*;""")
+    private val radiusMetersRegex = Regex("""(\d+)_m$""")
+
+    private val privacySettingTitles = mapOf(
+        "profile_visibility" to "Кто видит профиль",
+        "activity_visibility" to "Тренировки",
+        "group_activity_visibility" to "Групповые тренировки",
+        "flyby_visibility" to "Flyby",
+        "local_legend_visibility" to "Локальные легенды",
+        "mentions_visibility" to "Упоминания"
+    )
+
+    private val privacyOptionTitles = mapOf(
+        "everyone" to "Все",
+        "followers_only" to "Подписчики",
+        "only_me" to "Только я",
+        "no_one" to "Никто"
+    )
+
+    private val defaultRadiiOptions = listOf(200, 400, 600, 800, 1000, 1200, 1400, 1600)
+        .map { RadiusOption(it, "strava.settings.privacy.radii.${it}_m") }
 
     private val emailGroupTitles = mapOf(
         "Social Emails" to "Социальные уведомления",
@@ -331,21 +411,175 @@ internal object StravaSettingsParser {
         return EmailSettingsData(csrfToken = csrf, groups = groups)
     }
 
+    private fun com.google.gson.JsonObject?.str(key: String): String =
+        this?.get(key)?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
+
+    private fun com.google.gson.JsonObject?.intOrNull(key: String): Int? =
+        this?.get(key)?.takeIf { it.isJsonPrimitive }?.let { runCatching { it.asInt }.getOrNull() }
+
+    private fun com.google.gson.JsonObject?.boolOrNull(key: String): Boolean? =
+        this?.get(key)?.takeIf { it.isJsonPrimitive }?.let { runCatching { it.asBoolean }.getOrNull() }
+
+    private fun com.google.gson.JsonObject?.doubleOrNull(key: String): Double? =
+        this?.get(key)?.takeIf { it.isJsonPrimitive }?.let { runCatching { it.asDouble }.getOrNull() }
+
+    fun parsePrivacy(html: String, fallbackAthleteId: String? = null): PrivacySettingsData {
+        val doc = Jsoup.parse(html)
+        val csrf = parseCsrf(html)
+        var athleteId: String? = null
+        val settings = mutableListOf<PrivacyVisibilitySetting>()
+
+        for (el in doc.select("[data-react-class=VisibilitySetting]")) {
+            val rawProps = el.attr("data-react-props").ifBlank { continue }
+            val props = runCatching { JsonParser.parseString(rawProps).asJsonObject }.getOrNull() ?: continue
+            if (athleteId == null) {
+                athleteId = props.str("athleteId").ifBlank { null }
+            }
+            val name = props.str("name").ifBlank { continue }
+            val title = privacySettingTitles[name] ?: props.str("title").ifBlank { name }
+            val selectedValue = props.str("selectedValue")
+            val options = props.getAsJsonArray("options")?.mapNotNull { item ->
+                val obj = item.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapNotNull null
+                val value = obj.str("value").ifBlank { return@mapNotNull null }
+                val optTitle = privacyOptionTitles[value] ?: obj.str("title").ifBlank { value }
+                PrivacyVisibilityOption(value = value, title = optTitle)
+            }.orEmpty()
+            if (options.isNotEmpty()) {
+                settings += PrivacyVisibilitySetting(
+                    name = name,
+                    title = title,
+                    selectedValue = selectedValue,
+                    options = options
+                )
+            }
+        }
+
+        val resolvedAthleteId = athleteId
+            ?: athletePathRegex.find(html)?.groupValues?.getOrNull(1)
+            ?: fallbackAthleteId
+            ?: error("Missing athlete ID on privacy page")
+
+        val mapControlsEl = doc.selectFirst("[data-react-class=MapVisibilityControls]")
+            ?: doc.selectFirst("script#my-privacy-template")?.data()?.takeIf { it.isNotBlank() }
+                ?.let { Jsoup.parse(it).selectFirst("[data-react-class=MapVisibilityControls]") }
+
+        val mapVisibility = mapControlsEl?.attr("data-react-props")?.takeIf { it.isNotBlank() }?.let { raw ->
+            runCatching { JsonParser.parseString(raw).asJsonObject }.getOrNull()?.let { props ->
+                val paths = props.getAsJsonObject("paths")
+                val streamPrivacy = props.get("defaultStreamPrivacy")?.let { el ->
+                    if (el.isJsonPrimitive) el.asString else el.toString()
+                }.orEmpty().ifBlank { "disabled" }
+                MapVisibilitySettings(
+                    numPrivateLocations = props.intOrNull("numPrivateLocations") ?: 0,
+                    defaultStreamPrivacy = streamPrivacy,
+                    defaultActivityMapVisibility = props.str("defaultActivityMapVisibility").ifBlank { "everyone" },
+                    hideAddressPath = paths.str("hideAddress").ifBlank { "/settings/privacy/hide-address" },
+                    hideAnywherePath = paths.str("hideAnywhere").ifBlank { "/settings/privacy/hide-anywhere" },
+                    athleteSettingsPath = paths.str("athleteSettings").ifBlank { "/athlete_settings" },
+                    isAthleteUnder18 = props.boolOrNull("isAthleteUnder18") ?: false
+                )
+            }
+        }
+
+        return PrivacySettingsData(
+            athleteId = resolvedAthleteId,
+            csrfToken = csrf,
+            settings = settings,
+            mapVisibility = mapVisibility
+        )
+    }
+
+    fun parseHideAddress(html: String): HideAddressData {
+        val doc = Jsoup.parse(html)
+        val csrf = parseCsrf(html)
+        val rawProps = doc.selectFirst("[data-react-class=HideAddressApp]")?.attr("data-react-props")
+            ?.takeIf { it.isNotBlank() } ?: error("Missing HideAddressApp")
+        val props = JsonParser.parseString(rawProps).asJsonObject
+
+        val radii = props.getAsJsonArray("radiiOptions")?.mapNotNull { item ->
+            val obj = item.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapNotNull null
+            val meters = obj.intOrNull("value") ?: return@mapNotNull null
+            val labelKey = obj.str("label_key")
+            RadiusOption(meters = meters, labelKey = labelKey)
+        }.orEmpty().ifEmpty { defaultRadiiOptions }
+
+        val locations = props.getAsJsonArray("privateLocations")?.mapNotNull { item ->
+            val obj = item.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapNotNull null
+            val id = obj.str("id").ifBlank { return@mapNotNull null }
+            val distanceHidden = obj.getAsJsonObject("distanceHidden")
+            val valueKey = distanceHidden.str("value_key")
+            val radiusMeters = radiusMetersRegex.find(valueKey)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            PrivateLocationItem(
+                id = id,
+                address = obj.str("address"),
+                mapUrl = obj.str("mapUrl").takeIf { it.startsWith("https://") },
+                repositionRateLimited = obj.boolOrNull("repositionRateLimited") ?: false,
+                regeneratePath = obj.str("regeneratePrivateLocationPath").ifBlank { "/private_locations/$id/regenerate" },
+                deletePath = obj.str("deletePrivateLocationPath").ifBlank { "/private_locations/$id" },
+                radiusMeters = radiusMeters
+            )
+        }.orEmpty()
+
+        val athleteLoc = props.getAsJsonObject("athleteLocation")
+        return HideAddressData(
+            csrfToken = csrf,
+            radiiOptions = radii,
+            privateLocations = locations,
+            createPath = props.str("createPrivateLocationPath").ifBlank { "/private_locations" },
+            isAthleteUnder18 = props.boolOrNull("isAthleteUnder18") ?: false,
+            athleteLat = athleteLoc.doubleOrNull("lat"),
+            athleteLng = athleteLoc.doubleOrNull("lng")
+        )
+    }
+
+    fun formatPrivacyRadius(meters: Int, metric: Boolean): String {
+        if (metric) return "$meters м"
+        return when (meters) {
+            200 -> "1/8 миль"
+            400 -> "1/4 миль"
+            600 -> "3/8 миль"
+            800 -> "1/2 миль"
+            1000 -> "5/8 миль"
+            1200 -> "3/4 миль"
+            1400 -> "7/8 миль"
+            1600 -> "1 миля"
+            else -> "$meters м"
+        }
+    }
+
+    fun formatScoutAddress(details: com.google.gson.JsonObject?): String {
+        if (details == null) return ""
+        val layer = details.str("layer")
+        val primary = if (layer == "house" || layer == "street") {
+            listOf(details.str("housenumber"), details.str("street"))
+                .filter { it.isNotBlank() }.joinToString(" ")
+                .ifBlank { details.str("name") }
+        } else {
+            details.str("name")
+        }
+        val district = details.str("district").ifBlank { details.str("neighbourhood") }
+        val city = details.str("city").ifBlank { details.str("locality") }
+        val region = details.str("region_a").ifBlank { details.str("region") }
+        val country = details.str("country")
+        return listOf(primary, district, city, region, country)
+            .filter { it.isNotBlank() }
+            .joinToString(", ")
+    }
+
     fun parseMapSearchList(json: String): List<LocationSuggestion> = runCatching {
         val entries = JsonParser.parseString(json).asJsonObject.getAsJsonArray("entries") ?: return emptyList()
         entries.mapNotNull { item ->
             val obj = item.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapNotNull null
             val loc = obj.getAsJsonObject("location") ?: return@mapNotNull null
-            val lat = loc.get("lat")?.takeIf { it.isJsonPrimitive }?.asDouble ?: return@mapNotNull null
-            val lng = loc.get("lng")?.takeIf { it.isJsonPrimitive }?.asDouble ?: return@mapNotNull null
+            val lat = loc.doubleOrNull("lat") ?: return@mapNotNull null
+            val lng = loc.doubleOrNull("lng") ?: return@mapNotNull null
             val details = obj.getAsJsonObject("locality_details")
-            fun com.google.gson.JsonObject?.str(k: String) =
-                this?.get(k)?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
             val title = obj.str("title")
             val locationText = obj.str("location_text")
             val city = details.str("city").ifBlank { details.str("locality") }
             val state = details.str("state").ifBlank { details.str("region") }
             val country = details.str("country")
+            val formatted = formatScoutAddress(details).ifBlank { locationText.ifBlank { title } }
             LocationSuggestion(
                 title = title,
                 locationText = locationText,
@@ -353,7 +587,8 @@ internal object StravaSettingsParser {
                 state = state,
                 country = country,
                 lat = lat,
-                lng = lng
+                lng = lng,
+                formattedAddress = formatted
             )
         }
     }.getOrDefault(emptyList())
@@ -374,10 +609,25 @@ internal object StravaSettingsParser {
     fun buildUpdateAthleteBody(fields: Map<String, Any?>): String =
         gson.toJson(mapOf("athlete" to fields))
 
+    fun buildUpdateAthleteSettingsBody(settings: Map<String, Any?>): String =
+        gson.toJson(mapOf("settings" to settings))
+
+    fun buildCreatePrivateLocationBody(radius: Int, lat: Double, lng: Double, address: String): String =
+        gson.toJson(
+            mapOf(
+                "radius" to radius,
+                "lat_lng" to String.format(Locale.ROOT, "%s,%s", lat, lng),
+                "address" to address
+            )
+        )
+
     fun parseErrorMessage(detail: String?): String? {
         if (detail.isNullOrBlank()) return null
         return runCatching {
             val obj = JsonParser.parseString(detail).asJsonObject
+            if (obj.get("is_duplicate_error")?.takeIf { it.isJsonPrimitive }?.asBoolean == true) {
+                return@runCatching "Этот адрес уже добавлен"
+            }
             val messages = obj.getAsJsonObject("messages")
             if (messages != null && messages.size() > 0) {
                 val firstEntry = messages.entrySet().first()
@@ -385,6 +635,7 @@ internal object StravaSettingsParser {
                 if (arr.size() > 0) return@runCatching arr[0].asString
             }
             obj.get("error")?.takeIf { it.isJsonPrimitive }?.asString
+                ?: obj.get("message")?.takeIf { it.isJsonPrimitive }?.asString
         }.getOrNull()?.takeIf { it.isNotBlank() }
     }
 
@@ -442,21 +693,29 @@ internal object StravaSettingsApi {
     suspend fun loadAll(): StravaSettingsSnapshot = coroutineScope {
         val profileHtml = async { getSettingsHtml("/settings/profile") }
         val displayHtml = async { getSettingsHtml("/settings/display") }
+        val privacyHtml = async { getSettingsHtml("/settings/privacy") }
         val emailHtml = async { getSettingsHtml("/settings/email") }
         val pHtml = profileHtml.await()
         val dHtml = displayHtml.await()
+        val privHtml = privacyHtml.await()
         val eHtml = emailHtml.await()
         withContext(Dispatchers.Default) {
             val profile = StravaSettingsParser.parseProfile(pHtml)
             val display = StravaSettingsParser.parseDisplay(dHtml)
+            val privacy = StravaSettingsParser.parsePrivacy(privHtml, profile.athleteId)
             val email = StravaSettingsParser.parseEmail(eHtml)
-            StravaSettingsSnapshot(profile.athleteId, profile, display, email)
+            StravaSettingsSnapshot(profile.athleteId, profile, display, privacy, email)
         }
     }
 
     suspend fun loadProfile(): ProfileSettingsData {
         val html = getSettingsHtml("/settings/profile")
         return withContext(Dispatchers.Default) { StravaSettingsParser.parseProfile(html) }
+    }
+
+    suspend fun loadHideAddress(path: String = "/settings/privacy/hide-address"): HideAddressData {
+        val html = getSettingsHtml(path)
+        return withContext(Dispatchers.Default) { StravaSettingsParser.parseHideAddress(html) }
     }
 
     suspend fun updateAthlete(
@@ -482,18 +741,104 @@ internal object StravaSettingsApi {
         check(ok) { "Strava rejected athlete update" }
     }
 
-    suspend fun searchLocations(query: String): List<LocationSuggestion> {
+    suspend fun updateAthleteSettings(
+        csrfToken: String,
+        path: String = "/athlete_settings",
+        settings: Map<String, Any?>
+    ) {
+        val payload = StravaSettingsParser.buildUpdateAthleteSettingsBody(settings)
+        val body = Workouts.request("$ORIGIN$path", client = Workouts.profileHttp) {
+            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
+            header("Accept", "application/json, text/plain, */*")
+            header("Accept-Language", "en-US,en;q=0.9")
+            header("X-Requested-With", "XMLHttpRequest")
+            header("X-CSRF-Token", csrfToken)
+            header("Origin", ORIGIN)
+            header("Referer", "$ORIGIN/settings/privacy")
+            put(payload.toRequestBody(jsonMediaType))
+        }
+        checkOptionalSuccess(body, "Strava rejected map visibility update")
+    }
+
+    suspend fun createPrivateLocation(
+        csrfToken: String,
+        path: String = "/private_locations",
+        radiusMeters: Int,
+        lat: Double,
+        lng: Double,
+        address: String
+    ) {
+        val payload = StravaSettingsParser.buildCreatePrivateLocationBody(radiusMeters, lat, lng, address)
+        val body = Workouts.request("$ORIGIN$path", client = Workouts.profileHttp) {
+            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
+            header("Accept", "application/json, text/plain, */*")
+            header("Accept-Language", "en-US,en;q=0.9")
+            header("X-Requested-With", "XMLHttpRequest")
+            header("X-CSRF-Token", csrfToken)
+            header("Origin", ORIGIN)
+            header("Referer", "$ORIGIN/settings/privacy/hide-address")
+            post(payload.toRequestBody(jsonMediaType))
+        }
+        checkOptionalSuccess(body, "Strava rejected address")
+    }
+
+    suspend fun deletePrivateLocation(csrfToken: String, deletePath: String) {
+        val body = Workouts.request("$ORIGIN$deletePath", client = Workouts.profileHttp) {
+            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
+            header("Accept", "application/json, text/plain, */*")
+            header("Accept-Language", "en-US,en;q=0.9")
+            header("X-Requested-With", "XMLHttpRequest")
+            header("X-CSRF-Token", csrfToken)
+            header("Origin", ORIGIN)
+            header("Referer", "$ORIGIN/settings/privacy/hide-address")
+            delete()
+        }
+        checkOptionalSuccess(body, "Strava rejected address deletion")
+    }
+
+    suspend fun regeneratePrivateLocation(csrfToken: String, regeneratePath: String) {
+        val body = Workouts.request("$ORIGIN$regeneratePath", client = Workouts.profileHttp) {
+            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
+            header("Accept", "application/json, text/plain, */*")
+            header("Accept-Language", "en-US,en;q=0.9")
+            header("X-Requested-With", "XMLHttpRequest")
+            header("X-CSRF-Token", csrfToken)
+            header("Origin", ORIGIN)
+            header("Referer", "$ORIGIN/settings/privacy/hide-address")
+            put("{}".toRequestBody(jsonMediaType))
+        }
+        checkOptionalSuccess(body, "Strava rejected address reposition")
+    }
+
+    private fun checkOptionalSuccess(body: String, errorMessage: String) {
+        if (body.isBlank()) return
+        val rejected = runCatching {
+            val obj = JsonParser.parseString(body).asJsonObject
+            obj["success"]?.takeIf { it.isJsonPrimitive }?.asBoolean == false ||
+                !obj["error"]?.takeIf { it.isJsonPrimitive }?.asString.isNullOrBlank()
+        }.getOrDefault(false)
+        check(!rejected) { StravaSettingsParser.parseErrorMessage(body) ?: errorMessage }
+    }
+
+    suspend fun searchLocations(
+        query: String,
+        nearLat: Double? = null,
+        nearLng: Double? = null,
+        refererPath: String = "/settings/profile"
+    ): List<LocationSuggestion> {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return emptyList()
-        val url = "$ORIGIN/api/v3/map-search".toHttpUrl().newBuilder()
+        val urlBuilder = "$ORIGIN/api/v3/map-search".toHttpUrl().newBuilder()
             .addQueryParameter("q", trimmed)
             .addQueryParameter("entity_types", "poi,locality")
             .addQueryParameter("lang", "en-US")
-            .build().toString()
-        val json = Workouts.request(url, client = Workouts.profileHttp) {
+        if (nearLat != null && nearLng != null) {
+            urlBuilder.addQueryParameter("location", String.format(Locale.ROOT, "%s,%s", nearLat, nearLng))
+        }
+        val json = Workouts.request(urlBuilder.build().toString(), client = Workouts.profileHttp) {
             header("User-Agent", RecaptchaMinter.DESKTOP_UA)
             header("Accept", "application/json, text/plain, */*")
-            header("Referer", "$ORIGIN/settings/profile")
+            header("Referer", "$ORIGIN$refererPath")
         }
         return withContext(Dispatchers.Default) { StravaSettingsParser.parseMapSearchList(json) }
     }

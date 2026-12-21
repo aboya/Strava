@@ -156,18 +156,20 @@
 - **Что делает**: HTML-страница настроек зон пульса, мощности и темпа (`flows_profile`).
 - **Как слать**: `GET` с `Accept: text/html,...` и cookie сессии.
 
-#### `GET https://www.strava.com/settings/privacy` и `POST https://www.strava.com/api/next/data/settings/athlete-settings`
-- **Что делает**: HTML-страница настроек приватности и Next.js JSON-эндпоинт видимости метрик по умолчанию (`flows_profile`). Изменение основных настроек приватности со страницы выполняется через `PUT /athletes/{athlete_id}` (`profile_visibility`, `activity_visibility`, `flyby_visibility`, `group_activity_visibility`, `mentions_visibility`, `local_legend_visibility`).
+#### `GET https://www.strava.com/settings/privacy`, `PUT https://www.strava.com/athlete_settings` и `POST https://www.strava.com/api/next/data/settings/athlete-settings`
+- **Что делает**: HTML-страница настроек приватности, обновление видимости карт (`PUT /athlete_settings`) и Next.js JSON-эндпоинт видимости метрик по умолчанию (`flows_profile`). Изменение 6 основных настроек приватности со страницы выполняется через `PUT /athletes/{athlete_id}` (`profile_visibility`, `activity_visibility`, `flyby_visibility`, `group_activity_visibility`, `mentions_visibility`, `local_legend_visibility`). Видимость карты и число скрытых адресов задаются в `MapVisibilityControls` (`StravaSettings.kt`).
 - **Как слать**:
   - Страница: `GET /settings/privacy` с `Accept: text/html,...` и cookie сессии.
+  - Видимость карт: `PUT /athlete_settings` с JSON `{"settings":{"default_activity_map_visibility":"everyone"|"only_me"}}`, `Content-Type: application/json`, `X-CSRF-Token`, `X-Requested-With: XMLHttpRequest`, `Origin`, `Referer: https://www.strava.com/settings/privacy`.
   - Метрики: `POST /api/next/data/settings/athlete-settings` с пустым телом, `X-CSRF-Token`, `X-Requested-With: XMLHttpRequest`, `Origin`, `Referer: https://www.strava.com/settings/privacy`.
   - Ответ (`200 OK`, JSON): `{"id":"{athlete_id}","settingsV2":{"defaultCaloriesVisibility":"Everyone","defaultHrVisibility":"Everyone","defaultSpeedVisibility":"Everyone","defaultPowerVisibility":"Everyone","defaultStartTimeVisibility":"Everyone"}}`.
 
-#### `GET https://www.strava.com/settings/privacy/hide-address`, `POST https://www.strava.com/private_locations` и `DELETE https://www.strava.com/private_locations/{location_id}`
-- **Что делает**: управление скрытыми на карте адресами (приватными зонами; `flows_profile`).
+#### `GET https://www.strava.com/settings/privacy/hide-address`, `POST https://www.strava.com/private_locations`, `PUT https://www.strava.com/private_locations/{location_id}/regenerate` и `DELETE https://www.strava.com/private_locations/{location_id}`
+- **Что делает**: управление скрытыми на карте адресами (приватными зонами; `flows_profile`, `StravaSettings.kt`).
 - **Как слать**:
-  - Страница: `GET /settings/privacy/hide-address` с `Accept: text/html,...`.
+  - Страница: `GET /settings/privacy/hide-address` с `Accept: text/html,...` (props `HideAddressApp`: `radiiOptions`, `privateLocations`, `athleteLocation`).
   - Добавление: `POST /private_locations` с JSON `{"radius":600,"lat_lng":"{lat},{lng}","address":"{address}"}`, `Content-Type: application/json`, `X-CSRF-Token`, `X-Requested-With: XMLHttpRequest`, `Origin`, `Referer: https://www.strava.com/settings/privacy/hide-address`.
+  - Смещение зоны: `PUT /private_locations/{location_id}/regenerate` с `X-CSRF-Token`, `X-Requested-With: XMLHttpRequest`, `Origin`, `Referer: https://www.strava.com/settings/privacy/hide-address`.
   - Удаление: `DELETE /private_locations/{location_id}` с `X-CSRF-Token`, `X-Requested-With: XMLHttpRequest`, `Origin`, `Referer: https://www.strava.com/settings/privacy/hide-address`.
 
 #### `GET https://www.strava.com/settings/consent`, `GET https://www.strava.com/settings/badges` и `GET https://www.strava.com/settings/api`

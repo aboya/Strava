@@ -76,30 +76,10 @@ internal suspend fun probe(arg: (String) -> String?): Map<String, Any?> {
     if (arg("cmd") == "manual") return manualProbe(arg("sports"), arg("source"))
     if (arg("cmd") == "profilesettings") {
         val snap = StravaSettingsApi.loadAll()
-        val emailItems = snap.email.groups.flatMap { it.items }
-        val checkboxes = emailItems.filterNot { it.isNewsletter }
-        val newsletter = emailItems.firstOrNull { it.isNewsletter }?.checked
-        return mapOf(
-            "hasAvatar" to !snap.profile.avatarUrl.isNullOrBlank(),
-            "hasFirstName" to snap.profile.firstName.isNotBlank(),
-            "hasLastName" to snap.profile.lastName.isNotBlank(),
-            "hasBirthday" to (snap.profile.birthYear.isNotBlank() && snap.profile.birthMonth.isNotBlank() && snap.profile.birthDay.isNotBlank()),
-            "gender" to snap.profile.gender,
-            "hasCountry" to snap.profile.country.isNotBlank(),
-            "hasCity" to snap.profile.city.isNotBlank(),
-            "hasTimezone" to snap.profile.timezone.isNotBlank(),
-            "hasWeight" to snap.profile.weight.isNotBlank(),
-            "weightLabel" to snap.profile.weightLabel,
-            "hasUsername" to snap.profile.username.isNotBlank(),
-            "measurement" to snap.display.measurementPreference,
-            "temperatureMetric" to snap.display.temperatureShowMetric,
-            "defaultSport" to snap.display.athleteType,
-            "chronologicalFeed" to snap.display.prioritizeRecentFeed,
-            "emailGroups" to snap.email.groups.size,
-            "emailCheckboxes" to checkboxes.size,
-            "emailChecked" to checkboxes.count { it.checked },
-            "newsletter" to newsletter
-        )
+        val hideAddress = snap.privacy.mapVisibility?.let {
+            StravaSettingsApi.loadHideAddress(it.hideAddressPath)
+        }
+        return profileSettingsReport(snap, hideAddress)
     }
     if (arg("cmd") == "gear") {
         val data = GearApi.load()
@@ -826,3 +806,40 @@ internal fun commentsReport(id: String, details: Details, offset: Int = 0): Map<
 
 private suspend fun commentsProbe(id: String): Map<String, Any?> =
     commentsReport(id, ActivityApi.details(Workout(id, "", "", "", "", emptyList(), 0, 0)))
+
+internal fun profileSettingsReport(snap: StravaSettingsSnapshot, hideAddress: HideAddressData?): Map<String, Any?> {
+    val emailItems = snap.email.groups.flatMap { it.items }
+    val checkboxes = emailItems.filterNot { it.isNewsletter }
+    val newsletter = emailItems.firstOrNull { it.isNewsletter }?.checked
+    return mapOf(
+        "hasAvatar" to !snap.profile.avatarUrl.isNullOrBlank(),
+        "hasFirstName" to snap.profile.firstName.isNotBlank(),
+        "hasLastName" to snap.profile.lastName.isNotBlank(),
+        "hasBirthday" to (snap.profile.birthYear.isNotBlank() && snap.profile.birthMonth.isNotBlank() && snap.profile.birthDay.isNotBlank()),
+        "gender" to snap.profile.gender,
+        "hasCountry" to snap.profile.country.isNotBlank(),
+        "hasCity" to snap.profile.city.isNotBlank(),
+        "hasTimezone" to snap.profile.timezone.isNotBlank(),
+        "hasWeight" to snap.profile.weight.isNotBlank(),
+        "weightLabel" to snap.profile.weightLabel,
+        "hasUsername" to snap.profile.username.isNotBlank(),
+        "measurement" to snap.display.measurementPreference,
+        "temperatureMetric" to snap.display.temperatureShowMetric,
+        "defaultSport" to snap.display.athleteType,
+        "chronologicalFeed" to snap.display.prioritizeRecentFeed,
+        "privacyCount" to snap.privacy.settings.size,
+        "privacy" to snap.privacy.settings.associate { it.name to it.selectedValue },
+        "defaultActivityMapVisibility" to snap.privacy.mapVisibility?.defaultActivityMapVisibility,
+        "defaultStreamPrivacy" to snap.privacy.mapVisibility?.defaultStreamPrivacy,
+        "numPrivateLocations" to snap.privacy.mapVisibility?.numPrivateLocations,
+        "hideAddressCount" to hideAddress?.privateLocations?.size,
+        "hideAddressRadii" to hideAddress?.radiiOptions?.map { it.meters },
+        "hideAddressHasMaps" to hideAddress?.privateLocations?.count { !it.mapUrl.isNullOrBlank() },
+        "hideAddressRateLimited" to hideAddress?.privateLocations?.count { it.repositionRateLimited },
+        "hasAthleteLocation" to (hideAddress?.athleteLat != null && hideAddress.athleteLng != null),
+        "emailGroups" to snap.email.groups.size,
+        "emailCheckboxes" to checkboxes.size,
+        "emailChecked" to checkboxes.count { it.checked },
+        "newsletter" to newsletter
+    )
+}

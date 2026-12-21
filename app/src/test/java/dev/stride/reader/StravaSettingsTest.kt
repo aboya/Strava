@@ -220,6 +220,112 @@ class StravaSettingsTest {
             "has already been taken",
             StravaSettingsParser.parseErrorMessage("""{"messages":{"athlete[username]":["has already been taken"]}}""")
         )
+        assertEquals(
+            "Этот адрес уже добавлен",
+            StravaSettingsParser.parseErrorMessage("""{"is_duplicate_error":true}""")
+        )
         assertNull(StravaSettingsParser.parseErrorMessage("not json"))
+    }
+
+    @Test
+    fun parsesPrivacyControlsAndMapVisibility() {
+        val html = """
+            <html>
+              <head><meta name="csrf-token" content="csrf-priv" /></head>
+              <body>
+                <div class="privacy-visibility-setting" data-react-class="VisibilitySetting" data-react-props="{&quot;athleteId&quot;:100001,&quot;name&quot;:&quot;profile_visibility&quot;,&quot;title&quot;:&quot;Profile Page&quot;,&quot;selectedValue&quot;:&quot;followers_only&quot;,&quot;options&quot;:[{&quot;title&quot;:&quot;Everyone&quot;,&quot;value&quot;:&quot;everyone&quot;},{&quot;title&quot;:&quot;Followers&quot;,&quot;value&quot;:&quot;followers_only&quot;}]}"></div>
+                <div class="privacy-visibility-setting" data-react-class="VisibilitySetting" data-react-props="{&quot;athleteId&quot;:100001,&quot;name&quot;:&quot;activity_visibility&quot;,&quot;title&quot;:&quot;Activities&quot;,&quot;selectedValue&quot;:&quot;only_me&quot;,&quot;options&quot;:[{&quot;title&quot;:&quot;Everyone&quot;,&quot;value&quot;:&quot;everyone&quot;},{&quot;title&quot;:&quot;Followers&quot;,&quot;value&quot;:&quot;followers_only&quot;},{&quot;title&quot;:&quot;Only You&quot;,&quot;value&quot;:&quot;only_me&quot;}]}"></div>
+                <div class="privacy-visibility-setting" data-react-class="VisibilitySetting" data-react-props="{&quot;athleteId&quot;:100001,&quot;name&quot;:&quot;group_activity_visibility&quot;,&quot;title&quot;:&quot;Group Activities&quot;,&quot;selectedValue&quot;:&quot;everyone&quot;,&quot;options&quot;:[{&quot;title&quot;:&quot;Everyone&quot;,&quot;value&quot;:&quot;everyone&quot;},{&quot;title&quot;:&quot;Followers&quot;,&quot;value&quot;:&quot;followers_only&quot;},{&quot;title&quot;:&quot;No One&quot;,&quot;value&quot;:&quot;no_one&quot;}]}"></div>
+                <div class="privacy-visibility-setting" data-react-class="VisibilitySetting" data-react-props="{&quot;athleteId&quot;:100001,&quot;name&quot;:&quot;flyby_visibility&quot;,&quot;title&quot;:&quot;Flyby&quot;,&quot;selectedValue&quot;:&quot;no_one&quot;,&quot;options&quot;:[{&quot;title&quot;:&quot;Everyone&quot;,&quot;value&quot;:&quot;everyone&quot;},{&quot;title&quot;:&quot;No One&quot;,&quot;value&quot;:&quot;no_one&quot;}]}"></div>
+                <div class="privacy-visibility-setting" data-react-class="VisibilitySetting" data-react-props="{&quot;athleteId&quot;:100001,&quot;name&quot;:&quot;local_legend_visibility&quot;,&quot;title&quot;:&quot;Local Legends&quot;,&quot;selectedValue&quot;:&quot;everyone&quot;,&quot;options&quot;:[{&quot;title&quot;:&quot;Everyone&quot;,&quot;value&quot;:&quot;everyone&quot;},{&quot;title&quot;:&quot;No One&quot;,&quot;value&quot;:&quot;no_one&quot;}]}"></div>
+                <div class="privacy-visibility-setting" data-react-class="VisibilitySetting" data-react-props="{&quot;athleteId&quot;:100001,&quot;name&quot;:&quot;mentions_visibility&quot;,&quot;title&quot;:&quot;Mentions&quot;,&quot;selectedValue&quot;:&quot;followers_only&quot;,&quot;options&quot;:[{&quot;title&quot;:&quot;Everyone&quot;,&quot;value&quot;:&quot;everyone&quot;},{&quot;title&quot;:&quot;Followers&quot;,&quot;value&quot;:&quot;followers_only&quot;},{&quot;title&quot;:&quot;No One&quot;,&quot;value&quot;:&quot;no_one&quot;}]}"></div>
+                <script id="my-privacy-template" type="text/template">
+                  <div data-react-class="MapVisibilityControls" data-react-props="{&quot;numPrivateLocations&quot;:2,&quot;defaultStreamPrivacy&quot;:&quot;disabled&quot;,&quot;defaultActivityMapVisibility&quot;:&quot;only_me&quot;,&quot;paths&quot;:{&quot;hideAddress&quot;:&quot;/settings/privacy/hide-address&quot;,&quot;hideAnywhere&quot;:&quot;/settings/privacy/hide-anywhere&quot;,&quot;athleteSettings&quot;:&quot;/athlete_settings&quot;},&quot;isAthleteUnder18&quot;:false}"></div>
+                </script>
+              </body>
+            </html>
+        """.trimIndent()
+
+        val parsed = StravaSettingsParser.parsePrivacy(html)
+        assertEquals("100001", parsed.athleteId)
+        assertEquals("csrf-priv", parsed.csrfToken)
+        assertEquals(6, parsed.settings.size)
+        assertEquals("Кто видит профиль", parsed.settings[0].title)
+        assertEquals("followers_only", parsed.settings[0].selectedValue)
+        assertEquals("Подписчики", parsed.settings[0].options[1].title)
+        assertEquals("only_me", parsed.settings[1].selectedValue)
+        assertEquals("no_one", parsed.settings[3].selectedValue)
+        val mv = parsed.mapVisibility!!
+        assertEquals(2, mv.numPrivateLocations)
+        assertEquals("disabled", mv.defaultStreamPrivacy)
+        assertEquals("only_me", mv.defaultActivityMapVisibility)
+        assertTrue(mv.hideAllMaps)
+        assertEquals("/settings/privacy/hide-address", mv.hideAddressPath)
+        assertEquals("/athlete_settings", mv.athleteSettingsPath)
+    }
+
+    @Test
+    fun parsesHideAddressAppAndBuildsPayloads() {
+        val html = """
+            <html>
+              <head><meta name="csrf-token" content="csrf-hide" /></head>
+              <body>
+                <div data-react-class="HideAddressApp" data-react-props="{&quot;radiiOptions&quot;:[{&quot;value&quot;:200,&quot;label_key&quot;:&quot;strava.settings.privacy.radii.200_m&quot;},{&quot;value&quot;:600,&quot;label_key&quot;:&quot;strava.settings.privacy.radii.600_m&quot;}],&quot;privateLocations&quot;:[{&quot;id&quot;:&quot;9001&quot;,&quot;address&quot;:&quot;12 Example St, Sample Town, Freedonia&quot;,&quot;mapUrl&quot;:&quot;https://d3o5xota0a1fcr.cloudfront.net/v6/privacy-zone/ABC&quot;,&quot;repositionRateLimited&quot;:true,&quot;regeneratePrivateLocationPath&quot;:&quot;/private_locations/9001/regenerate&quot;,&quot;deletePrivateLocationPath&quot;:&quot;/private_locations/9001&quot;,&quot;distanceHidden&quot;:{&quot;unit_key&quot;:&quot;strava.settings.privacy.distance.meters_hidden&quot;,&quot;value_key&quot;:&quot;strava.settings.privacy.radii.600_m&quot;}}],&quot;createPrivateLocationPath&quot;:&quot;/private_locations&quot;,&quot;isAthleteUnder18&quot;:false,&quot;athleteLocation&quot;:{&quot;lat&quot;:10.5,&quot;lng&quot;:20.25}}"></div>
+              </body>
+            </html>
+        """.trimIndent()
+
+        val parsed = StravaSettingsParser.parseHideAddress(html)
+        assertEquals("csrf-hide", parsed.csrfToken)
+        assertEquals(2, parsed.radiiOptions.size)
+        assertEquals(600, parsed.radiiOptions[1].meters)
+        assertEquals(1, parsed.privateLocations.size)
+        val loc = parsed.privateLocations.single()
+        assertEquals("9001", loc.id)
+        assertEquals("12 Example St, Sample Town, Freedonia", loc.address)
+        assertTrue(loc.repositionRateLimited)
+        assertEquals(600, loc.radiusMeters)
+        assertEquals("/private_locations/9001/regenerate", loc.regeneratePath)
+        assertEquals("/private_locations/9001", loc.deletePath)
+        assertEquals(10.5, parsed.athleteLat!!, 0.001)
+        assertEquals(20.25, parsed.athleteLng!!, 0.001)
+
+        assertEquals("600 м", StravaSettingsParser.formatPrivacyRadius(600, metric = true))
+        assertEquals("3/8 миль", StravaSettingsParser.formatPrivacyRadius(600, metric = false))
+
+        val settingsJson = JsonParser.parseString(
+            StravaSettingsParser.buildUpdateAthleteSettingsBody(mapOf("default_activity_map_visibility" to "only_me"))
+        ).asJsonObject.getAsJsonObject("settings")
+        assertEquals("only_me", settingsJson["default_activity_map_visibility"].asString)
+
+        val createJson = JsonParser.parseString(
+            StravaSettingsParser.buildCreatePrivateLocationBody(600, 10.5, 20.25, "12 Example St")
+        ).asJsonObject
+        assertEquals(600, createJson["radius"].asInt)
+        assertEquals("10.5,20.25", createJson["lat_lng"].asString)
+        assertEquals("12 Example St", createJson["address"].asString)
+
+        val streetJson = """
+            {
+              "entries": [
+                {
+                  "id": "2",
+                  "title": "Coffee Shop",
+                  "location_text": "Sample Town, Freedonia",
+                  "location": {"lat": 11.0, "lng": 22.0},
+                  "locality_details": {
+                    "layer": "house",
+                    "housenumber": "12",
+                    "street": "Example St",
+                    "district": "Center",
+                    "city": "Sample Town",
+                    "country": "Freedonia"
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+        val suggestions = StravaSettingsParser.parseMapSearchList(streetJson)
+        assertEquals("12 Example St, Center, Sample Town, Freedonia", suggestions.single().displayLabel)
     }
 }

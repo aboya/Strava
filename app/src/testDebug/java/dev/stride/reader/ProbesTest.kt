@@ -314,4 +314,65 @@ class ProbesTest {
         assertEquals(1, commReport["threadSize"])
         assertEquals(true, commReport["commentsEnabled"])
     }
+
+    @Test fun profileSettingsReportIncludesPrivacyWithoutPrivateAddresses() {
+        val profile = ProfileSettingsData(
+            athleteId = "1", csrfToken = "secret-csrf", formToken = "secret-form",
+            avatarUrl = "https://example.org/a.jpg", firstName = "SecretFirst", lastName = "SecretLast",
+            birthYear = "1990", birthMonth = "1", birthDay = "1", gender = "man",
+            city = "SecretCity", state = "", country = "Freedonia", timezone = "UTC",
+            isUpdatingZone = false, weight = "70", weightLabel = "kg",
+            weightMin = 25.0, weightMax = 340.0, username = "secret_user"
+        )
+        val display = DisplaySettingsData("c", "meters", true, 0, true)
+        val privacy = PrivacySettingsData(
+            athleteId = "1",
+            csrfToken = "secret-csrf",
+            settings = listOf(
+                PrivacyVisibilitySetting("profile_visibility", "Кто видит профиль", "everyone", listOf(PrivacyVisibilityOption("everyone", "Все"))),
+                PrivacyVisibilitySetting("activity_visibility", "Тренировки", "followers_only", listOf(PrivacyVisibilityOption("followers_only", "Подписчики"))),
+                PrivacyVisibilitySetting("group_activity_visibility", "Групповые тренировки", "everyone", emptyList()),
+                PrivacyVisibilitySetting("flyby_visibility", "Flyby", "no_one", emptyList()),
+                PrivacyVisibilitySetting("local_legend_visibility", "Локальные легенды", "everyone", emptyList()),
+                PrivacyVisibilitySetting("mentions_visibility", "Упоминания", "no_one", emptyList())
+            ),
+            mapVisibility = MapVisibilitySettings(
+                numPrivateLocations = 1,
+                defaultStreamPrivacy = "disabled",
+                defaultActivityMapVisibility = "only_me"
+            )
+        )
+        val email = EmailSettingsData("c", listOf(EmailSettingGroup("G", listOf(EmailSettingItem("k", "L", true)))))
+        val snap = StravaSettingsSnapshot("1", profile, display, privacy, email)
+        val hideAddress = HideAddressData(
+            csrfToken = "secret-csrf",
+            radiiOptions = listOf(RadiusOption(200, "k1"), RadiusOption(600, "k2")),
+            privateLocations = listOf(
+                PrivateLocationItem(
+                    id = "42",
+                    address = "Secret Street 99",
+                    mapUrl = "https://d3o5xota0a1fcr.cloudfront.net/v6/privacy-zone/SECRET",
+                    repositionRateLimited = false,
+                    regeneratePath = "/private_locations/42/regenerate",
+                    deletePath = "/private_locations/42",
+                    radiusMeters = 600
+                )
+            ),
+            createPath = "/private_locations",
+            isAthleteUnder18 = false,
+            athleteLat = 12.3456,
+            athleteLng = 65.4321
+        )
+        val report = profileSettingsReport(snap, hideAddress)
+        val json = Gson().toJson(report)
+        assertFalse(json.contains("Secret"))
+        assertFalse(json.contains("12.3456"))
+        assertFalse(json.contains("65.4321"))
+        assertEquals(6, report["privacyCount"])
+        assertEquals("only_me", report["defaultActivityMapVisibility"])
+        assertEquals(1, report["hideAddressCount"])
+        assertEquals(1, report["hideAddressHasMaps"])
+        assertEquals(true, report["hasAthleteLocation"])
+        assertEquals(listOf(200, 600), report["hideAddressRadii"])
+    }
 }
