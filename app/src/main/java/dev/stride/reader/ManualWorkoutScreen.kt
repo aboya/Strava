@@ -169,6 +169,7 @@ internal fun ManualWorkoutScreen(state: TimelineState, expired: () -> Unit) {
     val dateFormatter = remember { DateTimeFormatter.ofPattern("dd.MM.yyyy") }
     val timeFormatter = remember { DateTimeFormatter.ofPattern("HH:mm") }
     val sportOptions = form?.sports ?: FeedParser.sports.keys.toList()
+    val sportNames = remember(form) { form?.sportLabels.orEmpty() + FeedParser.sports }
     val audienceOptions = form?.audiences.orEmpty()
     val defaultTitle = ManualWorkoutParser.defaultTitleForSport(sport)
 
@@ -317,7 +318,7 @@ internal fun ManualWorkoutScreen(state: TimelineState, expired: () -> Unit) {
                         isError = distanceText.isNotEmpty() && parsedDistanceKm == null,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Next)
                     )
-                    Choice("Вид спорта", sport, sportOptions, FeedParser.sports, !saving) {
+                    Choice("Вид спорта", sport, sportOptions, sportNames, !saving) {
                         sport = it
                     }
                     CompactTextField(

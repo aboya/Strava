@@ -141,6 +141,97 @@ class ManualWorkoutTest {
     }
 
     @Test
+    fun parsesCurrentStravaDropDownFormWithIsoDateAnd12hTime() {
+        val html = """
+            <html>
+              <body>
+                <form accept-charset="UTF-8" action="/activities" class="activity-ride" id="new_activity" method="post">
+                  <input name="utf8" type="hidden" value="✓" />
+                  <input name="authenticity_token" type="hidden" value="form_tok_modern" />
+                  <input id="after_create_path" name="after_create_path" type="hidden" />
+                  <input id="activity_distance" name="activity[distance]" type="number" />
+                  <div class="drop-down-menu" id="distance-unit-dd">
+                    <input id="activity_distance_unit" name="activity[distance_unit]" type="hidden" value="km" />
+                    <ul class="options">
+                      <li data-value="km" selected=""><a>kilometers</a></li>
+                      <li data-value="m"><a>meters</a></li>
+                      <li data-value="mi"><a>miles</a></li>
+                      <li data-value="yd"><a>yards</a></li>
+                    </ul>
+                  </div>
+                  <input id="activity_elapsed_time_hours" name="activity[elapsed_time_hours]" type="number" value="01" />
+                  <input id="activity_elapsed_time_minutes" name="activity[elapsed_time_minutes]" type="number" value="00" />
+                  <input id="activity_elapsed_time_seconds" name="activity[elapsed_time_seconds]" type="number" value="00" />
+                  <input id="activity_elev_gain" name="activity[elev_gain]" type="number" />
+                  <input id="activity_elevation_unit" name="activity[elevation_unit]" type="hidden" value="m" />
+                  <div class="drop-down-menu" id="activity-type-dd">
+                    <input id="activity_sport_type" name="activity[sport_type]" type="hidden" value="Ride" />
+                    <ul class="options">
+                      <li data-value="Run"><a>Run</a></li>
+                      <li data-value="Ride"><a>Ride</a></li>
+                      <li data-value="GravelRide"><a>Gravel Ride</a></li>
+                      <li data-value="Workout"><a>Workout</a></li>
+                    </ul>
+                  </div>
+                  <input id="activity_start_date_iso_8601" name="activity[start_date_iso_8601]" type="hidden" />
+                  <input id="activity_start_date" name="activity[start_date]" type="text" value="2026-12-18" />
+                  <label for="activity_start_time_of_day">Time <span class="small time-format">HH:MM (AM/PM)</span></label>
+                  <input id="activity_start_time_of_day" name="activity[start_time_of_day]" type="time" value="08:00" />
+                  <input id="activity_name" name="activity[name]" type="text" />
+                  <div data-react-class="ActivityDescriptionEdit" data-react-props='{"inputName":"activity[description]"}'></div>
+                  <div data-react-class="ActivityTagInput" data-react-props='{"sportType":"Ride"}'></div>
+                  <input id="activity_bike_id" name="activity[bike_id]" type="hidden" value="1001" />
+                  <input id="activity_athlete_gear_id" name="activity[athlete_gear_id]" type="hidden" value="2002" />
+                  <textarea id="activity_private_note" name="activity[private_note]"></textarea>
+                  <div data-react-class="PerceivedExertionInput" data-react-props='{"inputName":"activity[perceived_exertion]"}'></div>
+                  <div data-react-class="VisibilitySetting" data-react-props='{"name":"activity[visibility]","selectedValue":"everyone","options":[{"value":"everyone"},{"value":"followers_only"},{"value":"only_me"}]}'></div>
+                  <input type="hidden" name="activity[stats_visibility][start_time]" value="everyone" />
+                  <input type="checkbox" name="activity[stats_visibility][start_time]" value="only_me" />
+                </form>
+              </body>
+            </html>
+        """.trimIndent()
+
+        val form = ManualWorkoutParser.parseForm(html)
+        assertEquals(listOf("Run", "Ride", "GravelRide", "Workout"), form.sports)
+        assertEquals("Gravel Ride", form.sportLabels["GravelRide"])
+        assertEquals("km", form.distanceUnitValue)
+        assertEquals("MM/dd/yyyy", form.datePattern)
+        assertEquals("activity[start_date_iso_8601]", form.startDateIsoFieldName)
+        assertTrue(form.timeUse12Hour)
+        assertEquals(listOf("everyone", "followers_only", "only_me"), form.audiences)
+
+        val params = form.buildBody(
+            ManualWorkoutDraft(
+                title = "Evening Ride",
+                sport = "Ride",
+                date = LocalDate.of(2026, 6, 1),
+                time = LocalTime.of(18, 20),
+                hours = 1,
+                minutes = 0,
+                seconds = 0,
+                distanceKm = 10.0,
+                description = "test",
+                visibility = "everyone"
+            )
+        ).toMap()
+
+        assertEquals("2026-06-01T00:00:00.000Z", params["activity[start_date_iso_8601]"])
+        assertEquals("06/01/2026", params["activity[start_date]"])
+        assertEquals("6:20 PM", params["activity[start_time_of_day]"])
+        assertEquals("Ride", params["activity[sport_type]"])
+        assertEquals("10", params["activity[distance]"])
+        assertEquals("km", params["activity[distance_unit]"])
+        assertEquals("", params["activity[tags][]"])
+        assertEquals("0", params["activity[trainer]"])
+        assertEquals("", params["activity[private_note]"])
+        assertEquals("", params["activity[perceived_exertion]"])
+        assertEquals("1001", params["activity[bike_id]"])
+        assertEquals("2002", params["activity[athlete_gear_id]"])
+        assertEquals("everyone", params["activity[stats_visibility][start_time]"])
+    }
+
+    @Test
     fun extractsRedirectIdAndFormValidationErrors() {
         assertEquals("1234567890", ManualWorkoutParser.parseRedirectActivityId("/activities/1234567890"))
         assertEquals("987654321", ManualWorkoutParser.parseRedirectActivityId("https://www.strava.com/activities/987654321?new=true"))

@@ -228,4 +228,41 @@ class ProbesTest {
         assertEquals(true, (rows.single() as Map<*, *>)["hasAvatar"])
         assertEquals(true, (rows.single() as Map<*, *>)["hasLocation"])
     }
+
+    @Test fun manualProbeReportOmitsSecretsAndFormatsIsoDate() {
+        val form = dev.stride.reader.activity.ManualWorkoutParser.parseForm(
+            """
+            <form action="/activities" method="post">
+              <input type="hidden" name="authenticity_token" value="secret_tok" />
+              <input type="hidden" name="activity[sport_type]" value="Ride" />
+              <div class="drop-down-menu" id="activity-type-dd">
+                <input type="hidden" name="activity[sport_type]" value="Ride" />
+                <ul class="options"><li data-value="Run"><a>Run</a></li><li data-value="Ride"><a>Ride</a></li></ul>
+              </div>
+              <input type="hidden" name="activity[start_date_iso_8601]" value="" />
+              <input type="text" name="activity[start_date]" value="2026-12-18" />
+              <input type="time" name="activity[start_time_of_day]" value="08:00" />
+              <input type="number" name="activity[distance]" />
+              <input type="hidden" name="activity[bike_id]" value="999999" />
+            </form>
+            """.trimIndent()
+        )
+        val report = manualProbeReport(
+            form,
+            "ride",
+            java.time.LocalDate.of(2026, 6, 1),
+            java.time.LocalTime.of(18, 20)
+        )
+        val json = Gson().toJson(report)
+        assertFalse(json.contains("secret_tok"))
+        assertFalse(json.contains("999999"))
+        assertEquals("draft", report["mode"])
+        assertEquals("MM/dd/yyyy", report["datePattern"])
+        assertEquals("activity[start_date_iso_8601]", report["startDateIsoFieldName"])
+        val formatted = report["formatted"] as Map<*, *>
+        assertEquals("2026-06-01T00:00:00.000Z", formatted["activity[start_date_iso_8601]"])
+        assertEquals("06/01/2026", formatted["activity[start_date]"])
+        assertEquals("6:20 PM", formatted["activity[start_time_of_day]"])
+        assertEquals("Ride", formatted["activity[sport_type]"])
+    }
 }

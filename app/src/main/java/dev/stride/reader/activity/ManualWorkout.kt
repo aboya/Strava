@@ -32,6 +32,7 @@ internal data class ManualWorkoutForm(
     val actionPath: String,
     val csrfToken: String,
     val sports: List<String>,
+    val sportLabels: Map<String, String> = emptyMap(),
     val sportFieldName: String,
     val audiences: List<String>,
     val defaultVisibility: String,
@@ -43,8 +44,10 @@ internal data class ManualWorkoutForm(
     val distanceUnitValue: String,
     val dateFieldName: String,
     val datePattern: String,
+    val startDateIsoFieldName: String? = null,
     val timeFieldName: String,
     val timeUse12Hour: Boolean,
+    val timePattern: String = if (timeUse12Hour) "hh:mm a" else "HH:mm",
     val useSplitDurationFields: Boolean,
     val hoursFieldName: String,
     val minutesFieldName: String,
@@ -66,9 +69,11 @@ internal data class ManualWorkoutForm(
         val resolvedSport = draft.sport.takeIf { it in sports } ?: sports.firstOrNull() ?: "Run"
         val resolvedVisibility = draft.visibility.takeIf { it in audiences } ?: defaultVisibility
 
+        val formattedDateIso = draft.date.format(DateTimeFormatter.ISO_LOCAL_DATE) + "T00:00:00.000Z"
         val formattedDate = draft.date.format(DateTimeFormatter.ofPattern(datePattern, Locale.US))
+        val effectiveTimePattern = if (timeUse12Hour) timePattern else "HH:mm"
         val formattedTime = draft.time.format(
-            DateTimeFormatter.ofPattern(if (timeUse12Hour) "hh:mm a" else "HH:mm", Locale.US)
+            DateTimeFormatter.ofPattern(effectiveTimePattern, Locale.US)
         )
         val formattedDistance = formatDistance(draft.distanceKm, distanceUnitValue)
 
@@ -89,6 +94,9 @@ internal data class ManualWorkoutForm(
                 add(secondsFieldName, normSeconds.toString())
             } else {
                 add(elapsedFieldName, totalSec.toString())
+            }
+            if (startDateIsoFieldName != null) {
+                add(startDateIsoFieldName, formattedDateIso)
             }
             add(dateFieldName, formattedDate)
             add(timeFieldName, formattedTime)
@@ -164,15 +172,39 @@ internal object ManualWorkoutParser {
             ?: findName(listOf("activity[sport_type]", "activity[type]", "sport_type", "type"), inputNames)
             ?: "activity[sport_type]"
         val sportSelect = selects.firstOrNull { it.attr("name") == sportFieldName }
-        val parsedSports = sportSelect?.select("option[value]")
-            ?.map { it.attr("value").trim() }
-            ?.filter { it.isNotEmpty() }
-            ?.distinct()
+        val sportDropdownItems = inputs.firstOrNull { it.attr("name") == sportFieldName }
+            ?.closest(".drop-down-menu")
+            ?.select("ul.options li[data-value]")
             .orEmpty()
+        val parsedSports = when {
+            sportSelect != null -> sportSelect.select("option[value]")
+                .map { it.attr("value").trim() }
+            sportDropdownItems.isNotEmpty() -> sportDropdownItems
+                .map { it.attr("data-value").trim() }
+            else -> emptyList()
+        }.filter { it.isNotEmpty() }.distinct()
         val sports = parsedSports.ifEmpty { defaultSports }
+        val sportLabels = buildMap {
+            sportSelect?.select("option[value]")?.forEach { opt ->
+                val value = opt.attr("value").trim()
+                val label = opt.text().trim()
+                if (value.isNotEmpty() && label.isNotEmpty()) put(value, label)
+            }
+            sportDropdownItems.forEach { li ->
+                val value = li.attr("data-value").trim()
+                val label = li.text().trim()
+                if (value.isNotEmpty() && label.isNotEmpty()) putIfAbsent(value, label)
+            }
+        }
 
         val nameFieldName = findName(listOf("activity[name]", "name"), inputNames) ?: "activity[name]"
+        val descriptionReact = form.selectFirst("[data-react-class=ActivityDescriptionEdit]")?.let { el ->
+            runCatching {
+                com.google.gson.JsonParser.parseString(el.attr("data-react-props")).asJsonObject
+            }.getOrNull()
+        }
         val descriptionFieldName = findName(listOf("activity[description]", "description"), textareaNames + inputNames)
+            ?: descriptionReact?.get("inputName")?.takeIf { it.isJsonPrimitive }?.asString?.trim()?.takeIf { it.isNotEmpty() }
             ?: "activity[description]"
 
         val distanceFieldName = findName(listOf("activity[distance]", "distance"), inputNames) ?: "activity[distance]"
@@ -180,7 +212,16 @@ internal object ManualWorkoutParser {
         val distanceUnitSelect = distanceUnitFieldName?.let { unitName ->
             selects.firstOrNull { it.attr("name") == unitName }
         }
-        val unitOptions = distanceUnitSelect?.select("option[value]")?.map { it.attr("value").trim() }.orEmpty()
+        val distanceUnitDropdown = distanceUnitFieldName?.let { unitName ->
+            inputs.firstOrNull { it.attr("name") == unitName }
+                ?.closest(".drop-down-menu")
+                ?.select("ul.options li[data-value]")
+        }.orEmpty()
+        val unitOptions = when {
+            distanceUnitSelect != null -> distanceUnitSelect.select("option[value]").map { it.attr("value").trim() }
+            distanceUnitDropdown.isNotEmpty() -> distanceUnitDropdown.map { it.attr("data-value").trim() }
+            else -> emptyList()
+        }
         val distanceUnitValue = unitOptions.firstOrNull { it.equals("km", true) || it.equals("kilometers", true) }
             ?: unitOptions.firstOrNull { it.equals("meters", true) || it.equals("m", true) }
             ?: unitOptions.firstOrNull { it.equals("mi", true) || it.equals("miles", true) }
@@ -200,14 +241,15 @@ internal object ManualWorkoutParser {
         val useSplitDurationFields = hoursFieldName in inputNames || minutesFieldName in inputNames ||
             elapsedFieldName !in inputNames
 
+        val startDateIsoFieldName = findName(listOf("activity[start_date_iso_8601]", "start_date_iso_8601"), inputNames)
         val dateFieldName = findName(listOf("activity[start_date]", "start_date"), inputNames) ?: "activity[start_date]"
         val dateInput = inputs.firstOrNull { it.attr("name") == dateFieldName }
-        val datePattern = detectDatePattern(dateInput)
+        val datePattern = detectDatePattern(dateInput, hasIsoField = startDateIsoFieldName != null)
 
         val timeFieldName = findName(listOf("activity[start_time_of_day]", "start_time_of_day"), inputNames)
             ?: "activity[start_time_of_day]"
         val timeInput = inputs.firstOrNull { it.attr("name") == timeFieldName }
-        val timeUse12Hour = detect12HourTime(timeInput)
+        val (timeUse12Hour, timePattern) = detectTimeFormat(form, timeInput, hasIsoField = startDateIsoFieldName != null)
 
         val visibilitySelect = selects.firstOrNull {
             it.attr("name") in setOf("activity[visibility]", "visibility")
@@ -241,6 +283,7 @@ internal object ManualWorkoutParser {
             minutesFieldName,
             secondsFieldName,
             elapsedFieldName,
+            startDateIsoFieldName,
             dateFieldName,
             timeFieldName,
             descriptionFieldName,
@@ -261,12 +304,35 @@ internal object ManualWorkoutParser {
                 val selected = select.selectFirst("option[selected]") ?: select.selectFirst("option[value]")
                 if (selected != null) add(name to selected.attr("value"))
             }
+            for (ta in textareas) {
+                val name = ta.attr("name").trim()
+                if (name.isEmpty() || name in managedFields || ta.hasAttr("disabled")) continue
+                add(name to ta.text())
+            }
+            if (form.selectFirst("[data-react-class=ActivityTagInput]") != null) {
+                if ("activity[tags][]" !in inputNames && "activity[tags][]" !in managedFields) {
+                    add("activity[tags][]" to "")
+                }
+                if ("activity[trainer]" !in inputNames && "activity[trainer]" !in managedFields) {
+                    add("activity[trainer]" to "0")
+                }
+            }
+            form.selectFirst("[data-react-class=PerceivedExertionInput]")?.let { el ->
+                val exertionField = runCatching {
+                    com.google.gson.JsonParser.parseString(el.attr("data-react-props")).asJsonObject
+                        .get("inputName")?.takeIf { it.isJsonPrimitive }?.asString?.trim()
+                }.getOrNull()?.takeIf { it.isNotEmpty() } ?: "activity[perceived_exertion]"
+                if (exertionField !in inputNames && exertionField !in managedFields) {
+                    add(exertionField to "")
+                }
+            }
         }
 
         return ManualWorkoutForm(
             actionPath = actionPath,
             csrfToken = csrfToken,
             sports = sports,
+            sportLabels = sportLabels,
             sportFieldName = sportFieldName,
             audiences = audiences,
             defaultVisibility = defaultVisibility,
@@ -278,8 +344,10 @@ internal object ManualWorkoutParser {
             distanceUnitValue = distanceUnitValue,
             dateFieldName = dateFieldName,
             datePattern = datePattern,
+            startDateIsoFieldName = startDateIsoFieldName,
             timeFieldName = timeFieldName,
             timeUse12Hour = timeUse12Hour,
+            timePattern = timePattern,
             useSplitDurationFields = useSplitDurationFields,
             hoursFieldName = hoursFieldName,
             minutesFieldName = minutesFieldName,
@@ -310,9 +378,12 @@ internal object ManualWorkoutParser {
         return null
     }
 
-    private fun detectDatePattern(input: Element?): String {
+    private fun detectDatePattern(input: Element?, hasIsoField: Boolean): String {
         if (input == null) return "MM/dd/yyyy"
         if (input.attr("type").equals("date", ignoreCase = true)) return "yyyy-MM-dd"
+        // Strava renders YYYY-MM-DD in the initial HTML, then jQuery UI datepicker converts it
+        // to MM/dd/yyyy (en-US) alongside the hidden activity[start_date_iso_8601] altField.
+        if (hasIsoField) return "MM/dd/yyyy"
         val sample = listOf(input.attr("value"), input.attr("placeholder"))
             .firstOrNull { it.isNotBlank() }
             ?.trim()
@@ -325,16 +396,22 @@ internal object ManualWorkoutParser {
         }
     }
 
-    private fun detect12HourTime(input: Element?): Boolean {
-        if (input == null) return true
-        if (input.attr("type").equals("time", ignoreCase = true)) return false
+    private fun detectTimeFormat(form: Element, input: Element?, hasIsoField: Boolean): Pair<Boolean, String> {
+        if (input == null) return true to "hh:mm a"
+        if (input.attr("type").equals("time", ignoreCase = true)) {
+            val amPmHint = hasIsoField || form.select(".time-format").text().contains("AM/PM", ignoreCase = true)
+            return if (amPmHint) true to "h:mm a" else false to "HH:mm"
+        }
         val sample = listOf(input.attr("value"), input.attr("placeholder"))
             .firstOrNull { it.isNotBlank() }
             ?.trim()
             .orEmpty()
-        if (sample.isEmpty()) return true
-        if (Regex("""\b(?:am|pm)\b""", RegexOption.IGNORE_CASE).containsMatchIn(sample)) return true
-        if (Regex("""^\d{1,2}:\d{2}$""").matches(sample)) return false
-        return true
+        if (sample.isEmpty()) return true to "hh:mm a"
+        if (Regex("""\b(?:am|pm)\b""", RegexOption.IGNORE_CASE).containsMatchIn(sample)) {
+            val pattern = if (Regex("""^\d{2}:""").containsMatchIn(sample)) "hh:mm a" else "h:mm a"
+            return true to pattern
+        }
+        if (Regex("""^\d{1,2}:\d{2}$""").matches(sample)) return false to "HH:mm"
+        return true to "hh:mm a"
     }
 }

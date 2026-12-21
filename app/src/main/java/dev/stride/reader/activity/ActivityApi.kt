@@ -320,9 +320,9 @@ internal object ActivityApi : DetailRequests {
         val response = Workouts.request(url, activityRedirect = true) {
             header("User-Agent", RecaptchaMinter.DESKTOP_UA)
             header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            header("Accept-Language", "en-US,en;q=0.9")
             header("Origin", ORIGIN)
             header("Referer", "$ORIGIN/upload/manual")
-            header("X-CSRF-Token", form.csrfToken)
             post(body)
         }
         return ManualWorkoutParser.parseRedirectActivityId(response)

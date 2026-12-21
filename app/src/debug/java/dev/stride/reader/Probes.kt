@@ -3,9 +3,13 @@ package dev.stride.reader
 import dev.stride.reader.activity.ActivityApi
 import dev.stride.reader.activity.ActivityRecord
 import dev.stride.reader.activity.ActivityStore
+import dev.stride.reader.activity.ManualWorkoutDraft
+import dev.stride.reader.activity.ManualWorkoutForm
 import com.google.gson.JsonParser
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import java.time.LocalDate
+import java.time.LocalTime
 import java.time.ZonedDateTime
 
 internal class BadProbe(val field: String) : Exception()
@@ -67,6 +71,7 @@ internal suspend fun probe(arg: (String) -> String?): Map<String, Any?> {
     if (arg("cmd") == "recordlog") return recordLogProbe(requireNotNull(probeAppContext), offset())
     if (arg("cmd") == "recordreplay") return recordReplayProbe(requireNotNull(probeAppContext), offset(), arg("source"))
     if (arg("cmd") == "uploadtrack") return uploadTrackProbe(requireNotNull(probeAppContext), offset(), arg("source"))
+    if (arg("cmd") == "manual") return manualProbe(arg("sports"), arg("source"))
     if (arg("cmd") == "network") {
         val cfg = HttpTransport.config
         val vpn = VpnTransport.status
@@ -578,4 +583,100 @@ private suspend fun challengeProbe(id: String): Map<String, Any?> {
         "club" to summary(club),
         "country" to summary(country)
     )
+}
+
+internal fun manualProbeReport(
+    form: ManualWorkoutForm,
+    sportArg: String?,
+    date: LocalDate = LocalDate.now(),
+    time: LocalTime = LocalTime.of(12, 30),
+    createdActivityId: String? = null
+): Map<String, Any?> {
+    val resolvedSport = if (sportArg == null) {
+        form.sports.firstOrNull { it == "Run" } ?: form.sports.firstOrNull() ?: "Run"
+    } else {
+        form.sports.firstOrNull { it.equals(sportArg, ignoreCase = true) } ?: throw BadProbe("sports")
+    }
+    val draft = ManualWorkoutDraft(
+        title = "Probe Workout",
+        sport = resolvedSport,
+        date = date,
+        time = time,
+        hours = 0,
+        minutes = 30,
+        seconds = 0,
+        distanceKm = 5.0,
+        description = "",
+        visibility = if ("only_me" in form.audiences) "only_me" else form.defaultVisibility
+    )
+    val body = form.buildBody(draft)
+    val bodyMap = (0 until body.size).associate { i -> body.name(i) to body.value(i) }
+    val safeKeys = setOf(
+        form.sportFieldName,
+        form.distanceFieldName,
+        form.distanceUnitFieldName,
+        form.dateFieldName,
+        form.startDateIsoFieldName,
+        form.timeFieldName,
+        form.visibilityFieldName,
+        form.hoursFieldName,
+        form.minutesFieldName,
+        form.secondsFieldName,
+        form.elapsedFieldName
+    ).filterNotNull()
+    return mapOf(
+        "mode" to if (createdActivityId != null) "send" else "draft",
+        "activityId" to createdActivityId,
+        "actionPath" to form.actionPath,
+        "hasCsrf" to form.csrfToken.isNotBlank(),
+        "sportsCount" to form.sports.size,
+        "firstSports" to form.sports.take(10),
+        "sportFieldName" to form.sportFieldName,
+        "distanceUnitFieldName" to form.distanceUnitFieldName,
+        "distanceUnitValue" to form.distanceUnitValue,
+        "dateFieldName" to form.dateFieldName,
+        "datePattern" to form.datePattern,
+        "startDateIsoFieldName" to form.startDateIsoFieldName,
+        "timeFieldName" to form.timeFieldName,
+        "timeUse12Hour" to form.timeUse12Hour,
+        "timePattern" to form.timePattern,
+        "useSplitDurationFields" to form.useSplitDurationFields,
+        "visibilityFieldName" to form.visibilityFieldName,
+        "audiences" to form.audiences,
+        "defaultVisibility" to form.defaultVisibility,
+        "preservedKeys" to form.preserved.map { it.first },
+        "bodyKeys" to (0 until body.size).map { i -> body.name(i) },
+        "formatted" to safeKeys.associateWith { bodyMap[it] }
+    )
+}
+
+private suspend fun manualProbe(sportArg: String?, source: String?): Map<String, Any?> {
+    val send = when (source) {
+        null -> false
+        "send" -> true
+        else -> throw BadProbe("source")
+    }
+    val form = ActivityApi.manualWorkoutForm()
+    val date = LocalDate.now()
+    val time = LocalTime.of(12, 30)
+    if (!send) return manualProbeReport(form, sportArg, date, time)
+    val resolvedSport = if (sportArg == null) {
+        form.sports.firstOrNull { it == "Run" } ?: form.sports.firstOrNull() ?: "Run"
+    } else {
+        form.sports.firstOrNull { it.equals(sportArg, ignoreCase = true) } ?: throw BadProbe("sports")
+    }
+    val draft = ManualWorkoutDraft(
+        title = "Probe Workout",
+        sport = resolvedSport,
+        date = date,
+        time = time,
+        hours = 0,
+        minutes = 30,
+        seconds = 0,
+        distanceKm = 5.0,
+        description = "",
+        visibility = if ("only_me" in form.audiences) "only_me" else form.defaultVisibility
+    )
+    val activityId = ActivityApi.createManualWorkout(form, draft)
+    return manualProbeReport(form, resolvedSport, date, time, createdActivityId = activityId)
 }
