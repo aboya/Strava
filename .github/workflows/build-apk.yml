@@ -56,15 +56,19 @@ jobs:
           yes | "$SDKMANAGER" --licenses >/dev/null || true
           "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0" "ndk;30.0.14904198" "cmake;3.22.1"
 
-      # Optional: set DEBUG_KEYSTORE_B64 to keep the same signing identity as Windows (.build/android/debug.keystore).
+      # Restore DEBUG_KEYSTORE_B64 into .build/android/debug.keystore so signing matches Windows.
       - name: Restore debug keystore
         env:
           DEBUG_KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_B64 }}
         run: |
-          if [ -n "$DEBUG_KEYSTORE_B64" ]; then
-            mkdir -p "$HOME/.android"
-            echo "$DEBUG_KEYSTORE_B64" | base64 -d > "$HOME/.android/debug.keystore"
+          if [ -z "$DEBUG_KEYSTORE_B64" ]; then
+            echo "ERROR: DEBUG_KEYSTORE_B64 secret is missing or empty." >&2
+            exit 1
           fi
+          mkdir -p Strava/.build/android "$HOME/.android"
+          printf '%s' "$DEBUG_KEYSTORE_B64" | tr -d ' \r\n' | base64 -d > Strava/.build/android/debug.keystore
+          cp Strava/.build/android/debug.keystore "$HOME/.android/debug.keystore"
+          keytool -list -v -keystore Strava/.build/android/debug.keystore -storepass android | grep -E "Alias name:|SHA256:"
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
