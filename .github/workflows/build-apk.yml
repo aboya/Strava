@@ -25,6 +25,7 @@ jobs:
       # Stride includes ../NativeVpn via settings.gradle (private repo aboya/NativeVpn).
       # Requires repository secret NATIVE_VPN_SSH_KEY (read-only deploy key for aboya/NativeVpn).
       - name: Checkout NativeVpn
+        id: checkout_nativevpn
         uses: actions/checkout@v4
         with:
           repository: aboya/NativeVpn
@@ -34,6 +35,13 @@ jobs:
       # NativeVpn Gradle scripts hardcode C:/temp/gradle-build, whose ':' breaks Linux classpath splitting.
       - name: Normalize NativeVpn build paths for Linux
         run: find NativeVpn -name '*.gradle' -exec sed -i 's|C:/temp/gradle-build|/tmp/gradle-build|g' {} +
+
+      - name: Cache NativeVpn build outputs
+        id: cache_nativevpn
+        uses: actions/cache@v4
+        with:
+          path: /tmp/gradle-build/NativeVpn
+          key: nativevpn-${{ runner.os }}-${{ steps.checkout_nativevpn.outputs.commit }}-${{ hashFiles('Strava/build.gradle', 'Strava/gradle/wrapper/gradle-wrapper.properties') }}
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -77,7 +85,7 @@ jobs:
         working-directory: Strava
         run: |
           chmod +x gradlew
-          ./gradlew :app:assembleDebug --no-daemon --console=plain
+          ./gradlew :app:assembleDebug --no-daemon --console=plain --build-cache
 
       - name: Prepare APK artifact
         working-directory: Strava
