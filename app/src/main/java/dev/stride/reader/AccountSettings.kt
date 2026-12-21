@@ -6,7 +6,6 @@ import android.view.WindowManager.LayoutParams.FLAG_SECURE
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -62,7 +61,6 @@ internal fun AccountSettings(session: Session, window: Window, close: () -> Unit
     var savedGpsPollSeconds by remember { mutableIntStateOf(DEFAULT_GPS_POLL_SECONDS) }
     var gpsPollText by remember { mutableStateOf(DEFAULT_GPS_POLL_SECONDS.toString()) }
     var vpnEnabled by remember { mutableStateOf(false) }
-    var vpnSource by remember { mutableStateOf(VpnSourceOption.DEFAULT) }
     var email by remember { mutableStateOf("") }
     var savedEmail by remember { mutableStateOf("") }
     var savedPassword by remember { mutableStateOf(false) }
@@ -96,7 +94,6 @@ internal fun AccountSettings(session: Session, window: Window, close: () -> Unit
                 savedConfig = it
                 timeoutText = it.timeoutSeconds.toString()
                 vpnEnabled = it.vpnEnabled
-                vpnSource = it.vpnSource
             }
         runCatching { withContext(Dispatchers.IO) { sensorStore.gpsPollSeconds() } }
             .onSuccess {
@@ -112,8 +109,7 @@ internal fun AccountSettings(session: Session, window: Window, close: () -> Unit
         val parsedTimeout = parseTimeoutSeconds(timeoutText)
         val changeNetwork = !reset && (
             timeoutText.trim() != savedConfig.timeoutSeconds.toString() ||
-            vpnEnabled != savedConfig.vpnEnabled ||
-            vpnSource != savedConfig.vpnSource
+            vpnEnabled != savedConfig.vpnEnabled
         )
         val parsedGpsPoll = parseGpsPollSeconds(gpsPollText)
         val changeGpsPoll = !reset && gpsPollText.trim() != savedGpsPollSeconds.toString()
@@ -155,7 +151,7 @@ internal fun AccountSettings(session: Session, window: Window, close: () -> Unit
                         if (record == null) mapStore.delete() else mapStore.save(record)
                     }
                     if (changeNetwork && parsedTimeout != null) {
-                        val next = NetworkConfig(parsedTimeout, vpnEnabled, vpnSource)
+                        val next = NetworkConfig(parsedTimeout, vpnEnabled)
                         networkStore.saveConfig(next)
                         HttpTransport.configure(next)
                     }
@@ -271,27 +267,15 @@ internal fun AccountSettings(session: Session, window: Window, close: () -> Unit
                     }, verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(vpnEnabled, onCheckedChange = null, enabled = !busy)
                     Spacer(Modifier.width(12.dp))
-                    Text("Включить VPN (списки GitHub)", style = MaterialTheme.typography.titleMedium)
+                    Text("Использовать VPN", style = MaterialTheme.typography.titleMedium)
                 }
-                if (vpnEnabled) {
-                    VpnSourceOption.entries.forEach { option ->
-                        Row(Modifier.fillMaxWidth().heightIn(min = 40.dp)
-                            .selectable(selected = vpnSource == option, enabled = !busy, role = Role.RadioButton) {
-                                vpnSource = option
-                                error = ""
-                            }, verticalAlignment = Alignment.CenterVertically) {
-                            RadioButton(selected = vpnSource == option, onClick = null, enabled = !busy)
-                            Spacer(Modifier.width(8.dp))
-                            Text(option.label, style = MaterialTheme.typography.bodyMedium)
-                        }
-                    }
+                if (vpnEnabled && VpnTransport.status.message.isNotEmpty()) {
+                    Text(
+                        VpnTransport.status.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant
+                    )
                 }
-                val vpnNote = when {
-                    !vpnEnabled -> "Запросы идут напрямую с устройства."
-                    VpnTransport.status.message.isNotEmpty() -> VpnTransport.status.message
-                    else -> "Трафик API идёт через встроенный туннель NativeVpn по публичным спискам GitHub."
-                }
-                Text(vpnNote, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                 HorizontalDivider(Modifier.padding(top = 12.dp), color = colors.outlineVariant)
                 Text("Запись трека", Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleMedium)
                 CompactTextField(

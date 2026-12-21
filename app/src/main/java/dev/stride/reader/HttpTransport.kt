@@ -27,7 +27,6 @@ internal object HttpTransport {
 
     val timeoutSeconds: Int get() = config.timeoutSeconds
     val vpnEnabled: Boolean get() = config.vpnEnabled
-    val vpnSource: VpnSourceOption get() = config.vpnSource
 
     @Volatile
     var http: OkHttpClient = buildBaseClient(config)
@@ -72,11 +71,18 @@ internal object HttpTransport {
             .followRedirects(false)
             .retryOnConnectionFailure(false)
         if (forConfig.vpnEnabled) {
-            val source = forConfig.vpnSource
             builder
                 .proxy(Proxy.NO_PROXY)
-                .socketFactory(VpnCore.socketFactory { VpnTransport.currentCore(source) })
+                .socketFactory(VpnCore.socketFactory { VpnTransport.currentCore() })
                 .dns(TunnelDns)
+                .addNetworkInterceptor { chain ->
+                    val request = chain.request()
+                    val response = chain.proceed(request)
+                    if (request.isHttps && isStravaHost(request.url.host) && response.code < 500) {
+                        VpnTransport.onStravaRequestSucceeded()
+                    }
+                    response
+                }
         }
         builder.configure()
         return builder
@@ -128,7 +134,7 @@ internal object HttpTransport {
         val previous = config
         if (normalized == previous) return
 
-        if (!normalized.vpnEnabled || (previous.vpnEnabled && previous.vpnSource != normalized.vpnSource)) {
+        if (!normalized.vpnEnabled) {
             VpnTransport.stop()
         }
 
@@ -149,6 +155,7 @@ internal object HttpTransport {
 
     @Synchronized
     fun attachCache(cacheDir: File) {
+        VpnTransport.attachCache(cacheDir)
         if (mediaCache != null) return
         val tiles = Cache(File(cacheDir, "tiles"), 48L * 1024 * 1024)
         val images = Cache(File(cacheDir, "images"), 64L * 1024 * 1024)
@@ -170,4 +177,9 @@ internal object HttpTransport {
         client: OkHttpClient = http,
         block: (Response) -> T
     ): T = client.newCall(request).execute().use(block)
+
+    internal fun isStravaHost(host: String): Boolean {
+        val normalized = host.lowercase()
+        return normalized == "strava.com" || normalized.endsWith(".strava.com")
+    }
 }

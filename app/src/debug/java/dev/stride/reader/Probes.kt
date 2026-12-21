@@ -78,10 +78,10 @@ internal suspend fun probe(arg: (String) -> String?): Map<String, Any?> {
         return mapOf(
             "timeoutSeconds" to cfg.timeoutSeconds,
             "vpnEnabled" to cfg.vpnEnabled,
-            "vpnSource" to cfg.vpnSource.id,
             "vpnStage" to vpn.stage.name.lowercase(),
             "vpnMessage" to vpn.message,
-            "vpnEndpoint" to vpn.endpoint
+            "vpnEndpoint" to vpn.endpoint,
+            "vpnCachedNodes" to VpnTransport.cachedCount()
         )
     }
     val id = id("id")

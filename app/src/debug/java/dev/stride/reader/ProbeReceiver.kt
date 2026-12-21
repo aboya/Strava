@@ -18,6 +18,7 @@ class ProbeReceiver : BroadcastReceiver() {
         val reply = goAsync()
         // The broadcast can start the process without MainActivity.
         HttpTransport.configure(NetworkSettings(context).readConfig())
+        VpnTransport.attachCache(context.cacheDir)
         ActivityStore.attach(context)
         probeAppContext = context.applicationContext
         CoroutineScope(Dispatchers.IO).launch {
