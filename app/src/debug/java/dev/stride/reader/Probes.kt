@@ -53,6 +53,16 @@ internal suspend fun probe(arg: (String) -> String?): Map<String, Any?> {
             mapOf("count" to clubs.size, "ids" to clubs.map { it.id })
         }
     }
+    if (arg("cmd") == "mentions") {
+        val parentId = arg("id")?.let {
+            it.takeIf(flybyId::matches) ?: throw BadProbe("id")
+        }
+        val parentType = if (parentId != null) "activity" else null
+        val query = arg("query")?.let { hex ->
+            String(hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray(), Charsets.UTF_8)
+        }
+        return mentionsReport(Workouts.mentionableEntities(parentType, parentId), parentType, parentId, query, offset())
+    }
     if (arg("cmd") == "record") return recordProbe(requireNotNull(probeAppContext))
     if (arg("cmd") == "recordlog") return recordLogProbe(requireNotNull(probeAppContext), offset())
     if (arg("cmd") == "recordreplay") return recordReplayProbe(requireNotNull(probeAppContext), offset(), arg("source"))
@@ -190,6 +200,27 @@ private fun probeSport(key: String?) = when (key) {
     else -> null
 }
 
+internal fun mentionsReport(
+    entities: List<MentionEntity>,
+    parentType: String?,
+    parentId: String?,
+    query: String?,
+    offset: Int
+): Map<String, Any?> {
+    val matched = filterMentionMatches(entities, query ?: "")
+    return mapOf(
+        "parentType" to parentType,
+        "parentId" to parentId,
+        "hasQuery" to !query.isNullOrEmpty(),
+        "total" to entities.size,
+        "matched" to matched.size,
+        "offset" to offset,
+        "rows" to matched.drop(offset).take(PAGE_SIZE).map {
+            mapOf("id" to it.id, "hasAvatar" to (it.avatar != null), "hasLocation" to it.location.isNotBlank())
+        }
+    )
+}
+
 internal fun storeRow(row: ActivityRecord?) = row?.let {
     mapOf("race" to it.race, "updatedAt" to it.updated / 1000)
 }
@@ -288,6 +319,18 @@ internal suspend fun chartsProbe(input: Workout, offset: Int, api: DetailRequest
     val channels = Channel.entries.filter {
         profile != null && profile.points(it).isNotEmpty() && (it != Channel.PACE || input.sport.isEmpty() || input.usesShoes)
     }
+    fun curveData(channel: Channel, curve: Curve, byDistance: Boolean): Map<String, Any?>? {
+        val list = profile?.efforts(channel, curve, byDistance).orEmpty()
+        if (list.size <= 1) return null
+        return mapOf(
+            "backdrops" to mcpBackdrops(channel, list).map { it.name.lowercase() },
+            "total" to list.size,
+            "efforts" to list.drop(offset).take(PAGE_SIZE).map { e ->
+                mapOf("seconds" to e.seconds, "meters" to e.meters, "value" to e.value,
+                    "pace" to e.pace, "heart" to e.heart, "power" to e.power)
+            }
+        )
+    }
     return mapOf("showLaps" to page.showLaps, "profileReady" to (profile != null), "streamError" to measured.error,
         "byLap" to profile?.byLap, "distance" to profile?.distance, "laps" to measured.device.size, "offset" to offset,
         "charts" to channels.associate { channel ->
@@ -296,6 +339,14 @@ internal suspend fun chartsProbe(input: Workout, offset: Int, api: DetailRequest
                     mapOf("start" to it.start, "end" to it.end, "value" to it.value)
                 })
             }
+        },
+        "curves" to channels.associate { channel ->
+            channel.name.lowercase() to listOf(false to "time", true to "distance").mapNotNull { (byDistance, axisName) ->
+                val byCurve = listOf(Curve.HIGH, Curve.LOW).mapNotNull { curve ->
+                    curveData(channel, curve, byDistance)?.let { curve.name.lowercase() to it }
+                }.toMap()
+                byCurve.takeIf { it.isNotEmpty() }?.let { axisName to it }
+            }.toMap()
         })
 }
 

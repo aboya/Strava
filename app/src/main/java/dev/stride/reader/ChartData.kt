@@ -80,7 +80,11 @@ internal fun List<ChartBar>.barAt(meters: Double): Double? {
     return bar.value.takeIf { meters <= bar.end }
 }
 
-internal fun List<Point>.interpolate(meters: Double): Double? {
+private fun axisFraction(at: Double, left: Double, right: Double, logarithmic: Boolean) =
+    if (logarithmic && left > 0 && right > left) ln(at / left) / ln(right / left)
+    else (at - left) / (right - left)
+
+internal fun List<Point>.interpolate(meters: Double, logarithmic: Boolean = false): Double? {
     if (isEmpty()) return null
     if (meters <= first().meters) return first().value
     if (meters >= last().meters) return last().value
@@ -88,7 +92,7 @@ internal fun List<Point>.interpolate(meters: Double): Double? {
     if (index >= 0) return this[index].value
     val left = this[-index - 2]
     val right = this[-index - 1]
-    val fraction = (meters - left.meters) / (right.meters - left.meters)
+    val fraction = axisFraction(meters, left.meters, right.meters, logarithmic)
     return left.value + fraction * (right.value - left.value)
 }
 
@@ -98,8 +102,8 @@ internal fun Profile.heightAt(meters: Double): Double? {
 }
 
 // Windows grow along time or along distance. Between two windows the value follows the
-// logarithmic axis, and the covered distance or time is interpolated geometrically.
-internal fun List<Effort>.effortAt(at: Double, byDistance: Boolean = false): Effort? {
+// chosen axis scale, and the covered distance or time is interpolated geometrically.
+internal fun List<Effort>.effortAt(at: Double, byDistance: Boolean = false, logarithmic: Boolean = true): Effort? {
     if (isEmpty()) return null
     val key: (Effort) -> Double = if (byDistance) Effort::meters else Effort::seconds
     if (at <= key(first())) return first()
@@ -108,7 +112,7 @@ internal fun List<Effort>.effortAt(at: Double, byDistance: Boolean = false): Eff
     if (index >= 0) return this[index]
     val left = this[-index - 2]
     val right = this[-index - 1]
-    val fraction = ln(at / key(left)) / ln(key(right) / key(left))
+    val fraction = axisFraction(at, key(left), key(right), logarithmic)
     val value = left.value + fraction * (right.value - left.value)
     fun across(a: Double, b: Double) = if (a > 0 && b > 0) exp(ln(a) + fraction * ln(b / a)) else a + fraction * (b - a)
     return if (byDistance) Effort(across(left.seconds, right.seconds), value, at)
@@ -165,6 +169,56 @@ internal fun effortCurves(time: List<Double?>, distance: List<Double?>, heart: L
     return time.copy(byDistance = bestWindows(totals, true))
 }
 
+private fun tied(a: Double, b: Double) = abs(a - b) <= 1e-8 * max(1.0, abs(b))
+
+// Mean of the narrowest contiguous cluster covering at least 80% of the values.
+internal fun denseCore80(values: DoubleArray, size: Int = values.size): Double? {
+    if (size == 0) return null
+    if (size == 1) return values[0]
+    values.sort(0, size)
+    val count = (size * 4 + 4) / 5
+    var sum = 0.0
+    for (i in 0 until count) sum += values[i]
+    var bestSpan = values[count - 1] - values[0]
+    var tiedSum = sum
+    var tiedCount = 1
+    for (i in 1..size - count) {
+        sum += values[i + count - 1] - values[i - 1]
+        val span = values[i + count - 1] - values[i]
+        val eps = 1e-9 * max(1.0, abs(bestSpan))
+        if (span < bestSpan - eps) {
+            bestSpan = span
+            tiedSum = sum
+            tiedCount = 1
+        } else if (abs(span - bestSpan) <= eps) {
+            tiedSum += sum
+            tiedCount++
+        }
+    }
+    return tiedSum / (count.toDouble() * tiedCount)
+}
+
+private class MetricCluster {
+    private var values = DoubleArray(16)
+    private var size = 0
+
+    fun reset() {
+        size = 0
+    }
+
+    fun add(value: Double?) {
+        if (value == null) return
+        if (size == values.size) values = values.copyOf(values.size * 2)
+        values[size++] = value
+    }
+
+    fun addSpeed(pace: Double?) = add(pace?.takeIf { it > 0 }?.let { 1000 / it })
+
+    fun center() = denseCore80(values, size)
+
+    fun centerPace() = center()?.takeIf { it > 0 }?.let { 1000 / it }
+}
+
 // Windows of a fixed moving time, or of a fixed length starting at 50 m.
 private fun bestWindows(totals: Totals, byDistance: Boolean): Curves {
     val axis = if (byDistance) totals.meters else totals.clock
@@ -202,6 +256,14 @@ private fun bestWindows(totals: Totals, byDistance: Boolean): Curves {
     val high = mutableListOf<Effort>()
     val low = mutableListOf<Effort>()
     val power = mutableListOf<Effort>()
+    val fastestPower = MetricCluster()
+    val fastestHeart = MetricCluster()
+    val hottestPace = MetricCluster()
+    val hottestPower = MetricCluster()
+    val calmestPace = MetricCluster()
+    val calmestPower = MetricCluster()
+    val strongestPace = MetricCluster()
+    val strongestHeart = MetricCluster()
     for (window in windows) {
         // Along either axis the fastest window has the lowest ratio of time to distance.
         var fastest: Effort? = null
@@ -210,31 +272,76 @@ private fun bestWindows(totals: Totals, byDistance: Boolean): Curves {
         var strongest: Effort? = null
         for (k in 0..cells - window) {
             val seconds = clock[k + window] - clock[k]
+            if (seconds <= 0) continue
             val covered = meters[k + window] - meters[k]
-            if (covered > 0 && seconds > 0) {
+            if (covered > 0) {
                 val value = seconds * 1000 / covered
                 if (fastest == null || value < fastest.value) fastest = Effort(seconds, value, covered)
             }
             val measured = pulsed[k + window] - pulsed[k]
-            if (seconds > 0 && measured >= seconds * .9) {
+            if (measured >= seconds * .9) {
                 val average = (beats[k + window] - beats[k]) / measured
                 if (hottest == null || average > hottest.value) hottest = Effort(seconds, average, covered)
                 if (calmest == null || average < calmest.value) calmest = Effort(seconds, average, covered)
             }
             val metered = powered[k + window] - powered[k]
-            if (seconds > 0 && metered >= seconds * .9) {
+            if (metered >= seconds * .9) {
                 val average = (joules[k + window] - joules[k]) / metered
                 if (strongest == null || average > strongest.value) strongest = Effort(seconds, average, covered)
             }
         }
+        // Second pass gathers backdrop averages from every segment achieving the primary MCP value,
+        // then reduces each set via its 80% densest cluster.
+        val paceAllowed = byDistance || window * step >= 10
+        val hasPace = fastest != null && paceAllowed
+        val hasHeart = hottest != null && hottest.value > 0
+        fastestPower.reset()
+        fastestHeart.reset()
+        hottestPace.reset()
+        hottestPower.reset()
+        calmestPace.reset()
+        calmestPower.reset()
+        strongestPace.reset()
+        strongestHeart.reset()
+        if (hasPace || hasHeart || strongest != null) {
+            for (k in 0..cells - window) {
+                val seconds = clock[k + window] - clock[k]
+                if (seconds <= 0) continue
+                val covered = meters[k + window] - meters[k]
+                val p = if (covered > 0) seconds * 1000 / covered else null
+                val measured = pulsed[k + window] - pulsed[k]
+                val h = if (measured >= seconds * .9) (beats[k + window] - beats[k]) / measured else null
+                val metered = powered[k + window] - powered[k]
+                val pw = if (metered >= seconds * .9) (joules[k + window] - joules[k]) / metered else null
+                if (hasPace && p != null && tied(p, fastest.value)) {
+                    fastestPower.add(pw)
+                    fastestHeart.add(h)
+                }
+                if (hasHeart && h != null) {
+                    val paceOk = if (paceAllowed) p else null
+                    if (tied(h, hottest.value)) {
+                        hottestPace.addSpeed(paceOk)
+                        hottestPower.add(pw)
+                    }
+                    if (tied(h, calmest!!.value)) {
+                        calmestPace.addSpeed(paceOk)
+                        calmestPower.add(pw)
+                    }
+                }
+                if (strongest != null && pw != null && tied(pw, strongest.value)) {
+                    strongestPace.addSpeed(if (paceAllowed) p else null)
+                    strongestHeart.add(h)
+                }
+            }
+        }
         // The window keeps its exact size on its own axis, so the curve stays sorted along it.
         fun Effort.aligned() = if (byDistance) copy(meters = window * step) else copy(seconds = window * step)
-        if (fastest != null && (byDistance || window * step >= 10)) pace += fastest.aligned()
-        if (hottest != null && hottest.value > 0) {
-            high += hottest.aligned()
-            low += calmest!!.aligned()
+        if (hasPace) pace += fastest.aligned().copy(heart = fastestHeart.center(), power = fastestPower.center())
+        if (hasHeart) {
+            high += hottest.aligned().copy(pace = hottestPace.centerPace(), power = hottestPower.center())
+            low += calmest!!.aligned().copy(pace = calmestPace.centerPace(), power = calmestPower.center())
         }
-        if (strongest != null) power += strongest.aligned()
+        if (strongest != null) power += strongest.aligned().copy(pace = strongestPace.centerPace(), heart = strongestHeart.center())
     }
     return Curves(pace, high, low, power)
 }

@@ -16,8 +16,16 @@ internal data class Split(
         (elevation?.toDouble() ?: climb?.let { up -> descent?.let { down -> (up - down).toDouble() } })?.div(length)
     }
 }
-// The best window of a given moving time or length, with the distance and time it covered.
-internal data class Effort(val seconds: Double, val value: Double, val meters: Double = 0.0)
+// The best window of a given moving time or length, with the distance and time it covered
+// and the paired metrics measured on that same segment for MCP backdrop curves.
+internal data class Effort(
+    val seconds: Double,
+    val value: Double,
+    val meters: Double = 0.0,
+    val pace: Double? = null,
+    val heart: Double? = null,
+    val power: Double? = null
+)
 internal data class Curves(val pace: List<Effort>, val heartHigh: List<Effort>, val heartLow: List<Effort>,
                            val power: List<Effort>, val byDistance: Curves? = null)
 internal data class Profile(

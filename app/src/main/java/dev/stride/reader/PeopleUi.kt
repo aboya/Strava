@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -172,6 +173,21 @@ internal fun Discussion(
     }
 }
 
+/** Extracts the active `@query` being typed at the end of a comment draft, or null. */
+internal fun activeMentionQuery(draft: String): String? {
+    val at = draft.lastIndexOf('@')
+    if (at < 0) return null
+    if (at > 0 && !draft[at - 1].isWhitespace()) return null
+    val tail = draft.substring(at + 1)
+    return if (tail.contains('\n')) null else tail
+}
+
+/** Filters mentionable entities by [query] without truncating scrollable results. */
+internal fun filterMentionMatches(entities: List<MentionEntity>, query: String?): List<MentionEntity> {
+    val q = query ?: return emptyList()
+    return if (q.isEmpty()) entities else entities.filter { it.display.contains(q, ignoreCase = true) }
+}
+
 @Composable
 internal fun MentionCommentBox(
     draft: String,
@@ -185,16 +201,9 @@ internal fun MentionCommentBox(
     val colors = MaterialTheme.colorScheme
     var entities by remember(parentType, parentId) { mutableStateOf<List<MentionEntity>?>(null) }
     val selected = remember(parentType, parentId) { mutableStateMapOf<String, String>() }
+    val listState = rememberLazyListState()
 
-    val activeQuery = remember(draft) {
-        val at = draft.lastIndexOf('@')
-        if (at < 0) null
-        else if (at > 0 && !draft[at - 1].isWhitespace()) null
-        else {
-            val tail = draft.substring(at + 1)
-            if (tail.contains('\n')) null else tail
-        }
-    }
+    val activeQuery = remember(draft) { activeMentionQuery(draft) }
 
     LaunchedEffect(activeQuery != null, demo, parentType, parentId) {
         if (activeQuery == null || demo || entities != null) return@LaunchedEffect
@@ -208,10 +217,11 @@ internal fun MentionCommentBox(
     }
 
     val matches = remember(entities, activeQuery) {
-        val q = activeQuery ?: return@remember emptyList()
-        val list = entities.orEmpty()
-        if (q.isEmpty()) list.take(6)
-        else list.filter { it.display.contains(q, ignoreCase = true) }.take(6)
+        filterMentionMatches(entities.orEmpty(), activeQuery)
+    }
+
+    LaunchedEffect(activeQuery) {
+        if (activeQuery != null) listState.scrollToItem(0)
     }
 
     Column(Modifier.widthIn(max = 680.dp).fillMaxWidth()) {
@@ -220,8 +230,11 @@ internal fun MentionCommentBox(
                 color = MaterialTheme.colorScheme.surfaceVariant,
                 tonalElevation = 4.dp
             ) {
-                Column(Modifier.fillMaxWidth().heightIn(max = 220.dp)) {
-                    matches.forEach { entity ->
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp)
+                ) {
+                    itemsIndexed(matches, key = { index, entity -> "${entity.id}:$index" }) { _, entity ->
                         Row(
                             Modifier.fillMaxWidth().clickable {
                                 val at = draft.lastIndexOf('@')

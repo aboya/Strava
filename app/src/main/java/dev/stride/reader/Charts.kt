@@ -310,12 +310,24 @@ internal fun Profile.points(channel: Channel) = when (channel) {
 }
 
 // The shape behind a distance plot: the terrain or another measurement on its own scale.
-private enum class Backdrop(val title: String, val channel: Channel?) {
+internal enum class Backdrop(val title: String, val channel: Channel?) {
     ALTITUDE("Высота", null),
     POWER("Мощность", Channel.POWER),
     PACE("Темп", Channel.PACE),
     HEART("Пульс", Channel.HEART)
 }
+
+internal fun Effort.backdrop(backdrop: Backdrop): Double? = when (backdrop) {
+    Backdrop.ALTITUDE -> null
+    Backdrop.POWER -> power
+    Backdrop.PACE -> pace
+    Backdrop.HEART -> heart
+}
+
+internal fun mcpBackdrops(channel: Channel, efforts: List<Effort>): List<Backdrop> =
+    Backdrop.entries.filter { backdrop ->
+        backdrop.channel != null && backdrop.channel != channel && efforts.count { it.backdrop(backdrop) != null } > 1
+    }
 
 private fun Profile.series(backdrop: Backdrop) = backdrop.channel?.let(::points) ?: altitude
 
@@ -396,9 +408,9 @@ internal class ChartCursor(view: String = "", fraction: Double? = null) {
 }
 
 // HIGH is the best sustained value: the fastest pace, the highest pulse or power.
-private enum class Curve { OFF, HIGH, LOW }
+internal enum class Curve { OFF, HIGH, LOW }
 
-private fun Profile.efforts(channel: Channel, curve: Curve, byDistance: Boolean = false): List<Effort> {
+internal fun Profile.efforts(channel: Channel, curve: Curve, byDistance: Boolean = false): List<Effort> {
     val data = (if (byDistance) curves?.byDistance else curves) ?: return emptyList()
     return when (curve) {
         Curve.OFF -> emptyList()
@@ -492,13 +504,11 @@ private fun CurveButton(curve: Curve, next: Curve, channel: Channel, byDistance:
     }
 }
 
-// During a curve the icon is dimmed and returns to the selected distance plot.
 @Composable
-private fun ViewButton(view: ChartView, next: ChartView, active: Boolean, channel: Channel, toggle: () -> Unit) {
-    val action = if (active) next.title else "График по дистанции"
+private fun ViewButton(view: ChartView, next: ChartView, channel: Channel, toggle: () -> Unit) {
     IconButton(onClick = toggle) {
-        Canvas(Modifier.size(24.dp).semantics { contentDescription = "${channel.title}. $action" }) {
-            val ink = Color(0xFFE0E0DC).copy(alpha = if (active) 1f else .45f)
+        Canvas(Modifier.size(24.dp).semantics { contentDescription = "${channel.title}. ${next.title}" }) {
+            val ink = Color(0xFFE0E0DC)
             val stroke = 2.dp.toPx()
             fun point(x: Float, y: Float) = Offset(size.width * x, size.height * y)
             drawLine(ink, point(.06f, .92f), point(.94f, .92f), stroke, StrokeCap.Round)
@@ -603,7 +613,7 @@ internal fun Graph(profile: Profile, channel: Channel, device: List<Split>) {
             else -> it * distance
         }
     }
-    val effort = selected?.takeIf { byTime }?.let { efforts.effortAt(it, byDistance) }
+    val effort = selected?.takeIf { byTime }?.let { efforts.effortAt(it, byDistance, logarithmic) }
     val value = selected?.let {
         when {
             byTime -> effort?.value
@@ -611,14 +621,28 @@ internal fun Graph(profile: Profile, channel: Channel, device: List<Split>) {
             else -> points.interpolate(it)
         }
     }
-    val backdrops = Backdrop.entries.filter { it.channel != channel && profile.series(it).size > 1 }
+    val backdrops = if (byTime) mcpBackdrops(channel, efforts)
+    else Backdrop.entries.filter { it.channel != channel && profile.series(it).size > 1 }
     var shade by rememberSaveable(channel) { mutableStateOf(Backdrop.ALTITUDE) }
-    val behind = if (byTime) null else shade.takeIf { it in backdrops } ?: backdrops.firstOrNull()
-    val behindPoints = behind?.let { profile.series(it) }.orEmpty()
+    var curveShade by rememberSaveable(channel) { mutableStateOf<Backdrop?>(null) }
+    val behind = (if (byTime) curveShade else shade)?.takeIf { it in backdrops } ?: backdrops.firstOrNull()
+    val behindPoints = remember(byTime, byDistance, behind, efforts, profile) {
+        if (behind == null) emptyList()
+        else if (byTime) efforts.mapNotNull { e -> e.backdrop(behind)?.let { Point(e.along(), it) } }
+        else profile.series(behind)
+    }
     // Speed rather than pace keeps slow stretches from flattening the rest of the shape.
     fun shape(v: Double) = if (behind == Backdrop.PACE) 1000 / v else v
-    val back = selected?.let {
-        if (behind == Backdrop.ALTITUDE) profile.heightAt(it) else behindPoints.interpolate(it)
+    val heights = remember(behind, behindPoints) { behindPoints.map { Point(it.meters, shape(it.value)) } }
+    val base = remember(heights) { heights.minOfOrNull { it.value } ?: 0.0 }
+    val peak = remember(heights) { heights.maxOfOrNull { it.value } ?: 0.0 }
+    val back = selected?.let { at ->
+        when {
+            byTime -> heights.takeIf { it.isNotEmpty() && at in it.first().meters..it.last().meters }
+                ?.interpolate(at, logarithmic)?.let { if (behind == Backdrop.PACE) 1000 / it else it }
+            behind == Backdrop.ALTITUDE -> profile.heightAt(at)
+            else -> behindPoints.interpolate(at)
+        }
     }
     val color = channel.color
     Row(Modifier.fillMaxWidth().heightIn(min = 70.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -638,30 +662,35 @@ internal fun Graph(profile: Profile, channel: Channel, device: List<Split>) {
                     } else {
                         val km = String.format(Locale.ROOT, "%.2f км", selected / 1000)
                         line(if (clocked) "${duration(timeline?.interpolate(selected) ?: 0.0)} · $km" else km, 12)
-                        if (behind != null) line(when {
-                            back == null -> "${behind.title} —"
-                            behind == Backdrop.ALTITUDE && profile.byLap ->
-                                String.format(Locale.ROOT, "≈ %+.0f м от старта", back)
-                            behind == Backdrop.ALTITUDE -> "Высота ${back.roundToInt()} м"
-                            behind == Backdrop.PACE -> "Темп ${duration(back)} /км"
-                            else -> "${behind.title} ${back.roundToInt()} ${behind.channel?.unit}"
-                        }, 12)
                     }
+                    if (behind != null) line(when {
+                        back == null -> "—"
+                        behind == Backdrop.ALTITUDE && profile.byLap ->
+                            String.format(Locale.ROOT, "≈ %+.0f м от старта", back)
+                        behind == Backdrop.ALTITUDE -> "${back.roundToInt()} м"
+                        behind == Backdrop.PACE -> "${duration(back)} /км"
+                        behind == Backdrop.HEART -> "${back.roundToInt()} уд"
+                        else -> "${back.roundToInt()} ${behind.channel?.unit}"
+                    }, 12)
                 }
             }
         }
-        if (behind != null && backdrops.size > 1) {
-            val next = backdrops[(backdrops.indexOf(behind) + 1) % backdrops.size]
-            BackdropButton(behind, next) { shade = next }
+        @Composable fun backdropSwitch() {
+            if (behind != null && backdrops.size > 1) {
+                val next = backdrops[(backdrops.indexOf(behind) + 1) % backdrops.size]
+                BackdropButton(behind, next) { if (byTime) curveShade = next else shade = next }
+            }
         }
-        if (views.size > 1) {
+        if (!byTime) backdropSwitch()
+        if (!byTime && views.size > 1) {
             val next = views.keys.elementAt((views.keys.indexOf(view) + 1) % views.size)
-            ViewButton(view, next, !byTime, channel) { if (byTime) chosen = Curve.OFF else preferred = next }
+            ViewButton(view, next, channel) { preferred = next }
         }
         if (modes.size > 1) {
             val next = modes[(modes.indexOf(curve) + 1) % modes.size]
             CurveButton(curve, next, channel, byDistance) { chosen = next }
         }
+        if (byTime) backdropSwitch()
         if (byTime && longest > shortest) ScaleButton(logarithmic) { logarithmic = !logarithmic }
     }
     // Under the row, so a long curve name does not squeeze the value label.
@@ -670,9 +699,6 @@ internal fun Graph(profile: Profile, channel: Channel, device: List<Split>) {
         "расчёт Strava".takeIf { channel == Channel.POWER && profile.estimatedPower })
     if (note.isNotEmpty()) Text(note.joinToString(" · "), Modifier.padding(bottom = 6.dp), fontSize = 12.sp,
         lineHeight = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    val heights = remember(behind, behindPoints) { behindPoints.map { Point(it.meters, shape(it.value)) } }
-    val base = remember(heights) { heights.minOfOrNull { it.value } ?: 0.0 }
-    val peak = remember(heights) { heights.maxOfOrNull { it.value } ?: 0.0 }
     Box(Modifier.fillMaxWidth().aspectRatio(1.55f)) {
         Canvas(Modifier.matchParentSize()
             .semantics {

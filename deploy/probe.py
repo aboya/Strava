@@ -35,7 +35,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cmd", choices=["activity", "streams", "athlete", "flyby", "labels", "week", "calendar",
                                         "layout", "charts", "store", "segments", "mapsegment", "routes", "star", "media", "routegpx", "effortgpx",
-                                        "activitygpx", "splits", "attempts", "matched", "network", "record", "recordlog", "recordreplay", "uploadtrack", "editactions", "challenge", "clubs", "club"])
+                                        "activitygpx", "splits", "attempts", "matched", "network", "record", "recordlog", "recordreplay", "uploadtrack", "editactions", "challenge", "clubs", "club", "mentions"])
     parser.add_argument("entity", nargs="?", help="activity, athlete, segment or route ID, year for calendar")
     parser.add_argument("--sports", help="week filter (run,ride,walk) or one sport for layout, charts, routes or mapsegment")
     parser.add_argument("--tab", choices=["starred", "created", "hidden"], help="segments tab")
@@ -48,8 +48,8 @@ if __name__ == "__main__":
     parser.add_argument("--viewport", help="labels: map width x height in dp (default 400x700)")
     parser.add_argument("--offset", type=int, help="first sample, participant or effort index (zero-based)")
     options = vars(parser.parse_args())
-    if (options["entity"] is None) != (options["cmd"] in ("week", "segments", "routes", "network", "record", "recordlog", "recordreplay", "uploadtrack", "clubs")):
-        parser.error("Provide an ID or year for every command except week, segments, routes, network, record, recordlog, recordreplay, uploadtrack and clubs")
+    if options["cmd"] != "mentions" and (options["entity"] is None) != (options["cmd"] in ("week", "segments", "routes", "network", "record", "recordlog", "recordreplay", "uploadtrack", "clubs")):
+        parser.error("Provide an ID or year for every command except week, segments, routes, network, record, recordlog, recordreplay, uploadtrack, clubs and mentions")
     try:
         result = probe(**options)
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:

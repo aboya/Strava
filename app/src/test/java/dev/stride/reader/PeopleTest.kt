@@ -111,4 +111,18 @@ class PeopleTest {
         assertNull(Photo.parse(JsonParser.parseString("""{"large":"https://dgtzuqphqg23d.cloudfront.net:8443/x.jpg"}""")))
         assertNull(Photo.parse(JsonParser.parseString("""{"large":"http://dgtzuqphqg23d.cloudfront.net/x.jpg"}""")))
     }
+
+    @Test fun mentionQueryAndFilterKeepAllMatchesForScrolling() {
+        assertNull(activeMentionQuery("привет"))
+        assertNull(activeMentionQuery("mail@example.com"))
+        assertNull(activeMentionQuery("@Иван\nпривет"))
+        assertEquals("", activeMentionQuery("@"))
+        assertEquals("ив", activeMentionQuery("Привет, @ив"))
+
+        val people = (1..12).map { MentionEntity("athletes/$it", "Участник $it", null, "") }
+        assertTrue(filterMentionMatches(people, null).isEmpty())
+        assertEquals(12, filterMentionMatches(people, "").size)
+        assertEquals(listOf("athletes/1", "athletes/10", "athletes/11", "athletes/12"),
+            filterMentionMatches(people, "участник 1").map { it.id })
+    }
 }

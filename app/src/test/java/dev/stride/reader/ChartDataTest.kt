@@ -151,6 +151,118 @@ class ChartDataTest {
         assertNull(effortCurves(listOf(0.0, 5.0), listOf(0.0, 20.0), emptyList(), emptyList()) { false })
     }
 
+    @Test fun denseCore80RejectsOutliersAndAveragesDenseCluster() {
+        assertNull(denseCore80(doubleArrayOf()))
+        assertEquals(155.0, denseCore80(doubleArrayOf(155.0))!!, .001)
+        assertEquals(160.25, denseCore80(doubleArrayOf(120.0, 150.0, 160.0, 161.0, 170.0))!!, .001)
+        assertEquals(152.5, denseCore80(doubleArrayOf(150.0, 152.0, 153.0, 155.0, 200.0))!!, .001)
+        assertEquals(120.0, denseCore80(doubleArrayOf(100.0, 110.0, 120.0, 130.0, 140.0))!!, .001)
+    }
+
+    @Test fun mcpBackdropsClusterTiedWinningSegmentsAt80Percent() {
+        // 30 s blocks separated by 30 s recovery (1 m/s, 100 W, 140 bpm) so no cross-boundary
+        // window can match any block. Each group of five equal-primary blocks tests the 80% cluster:
+        // Power (300 W): HR [125, 150, 160, 161, 170] -> 160.25; speed [2, 4, 4, 4, 4] -> 250 s/km
+        // HeartHigh (180 bpm): watts [150, 260, 262, 264, 266] -> 263 W, 250 s/km
+        // HeartLow (120 bpm): watts [140, 200, 202, 204, 206] -> 203 W, 333.333 s/km
+        // Pace (5 m/s = 200 s/km): watts [180, 250, 252, 254, 256] -> 253 W; HR [130, 155, 156, 157, 158] -> 156.5
+        data class Block(val speed: Double, val watts: Double, val hr: Double)
+        val recovery = Block(1.0, 100.0, 140.0)
+        val blocks = listOf(
+            Block(2.0, 300.0, 125.0),
+            Block(4.0, 300.0, 150.0),
+            Block(4.0, 300.0, 160.0),
+            Block(4.0, 300.0, 161.0),
+            Block(4.0, 300.0, 170.0),
+
+            Block(4.0, 150.0, 180.0),
+            Block(4.0, 260.0, 180.0),
+            Block(4.0, 262.0, 180.0),
+            Block(4.0, 264.0, 180.0),
+            Block(4.0, 266.0, 180.0),
+
+            Block(3.0, 140.0, 120.0),
+            Block(3.0, 200.0, 120.0),
+            Block(3.0, 202.0, 120.0),
+            Block(3.0, 204.0, 120.0),
+            Block(3.0, 206.0, 120.0),
+
+            Block(5.0, 180.0, 130.0),
+            Block(5.0, 250.0, 155.0),
+            Block(5.0, 252.0, 156.0),
+            Block(5.0, 254.0, 157.0),
+            Block(5.0, 256.0, 158.0)
+        )
+        val time = mutableListOf(0.0)
+        val distance = mutableListOf(0.0)
+        val heart = mutableListOf<Double?>(blocks.first().hr)
+        val watts = mutableListOf<Double?>(blocks.first().watts)
+        fun append(block: Block) {
+            repeat(30) {
+                time += time.last() + 1.0
+                distance += distance.last() + block.speed
+                heart += block.hr
+                watts += block.watts
+            }
+        }
+        blocks.forEachIndexed { index, block ->
+            if (index > 0) append(recovery)
+            append(block)
+        }
+        val curves = effortCurves(time, distance, heart, watts) { false }!!
+        val byDistance = curves.byDistance!!
+
+        val powerTime = curves.power.last { it.seconds <= 30.0 }
+        assertEquals(300.0, powerTime.value, .001)
+        assertEquals(250.0, powerTime.pace!!, .001)
+        assertEquals(160.25, powerTime.heart!!, .001)
+
+        // Under 10 s on time windows, pace backdrop is omitted to avoid short-window GPS noise.
+        val fiveSecPower = curves.power.first { it.seconds == 5.0 }
+        assertNull(fiveSecPower.pace)
+        assertEquals(160.25, fiveSecPower.heart!!, .001)
+
+        for (effort in listOf(
+            curves.heartHigh.last { it.seconds <= 30.0 },
+            byDistance.heartHigh.first { it.meters == 50.0 }
+        )) {
+            assertEquals(180.0, effort.value, .001)
+            assertEquals(250.0, effort.pace!!, .001)
+            assertEquals(263.0, effort.power!!, .001)
+        }
+        for (effort in listOf(
+            curves.heartLow.last { it.seconds <= 30.0 },
+            byDistance.heartLow.first { it.meters == 50.0 }
+        )) {
+            assertEquals(120.0, effort.value, .001)
+            assertEquals(1000.0 / 3, effort.pace!!, .001)
+            assertEquals(203.0, effort.power!!, .001)
+        }
+        for (effort in listOf(
+            curves.pace.last { it.seconds <= 30.0 },
+            byDistance.pace.first { it.meters == 50.0 }
+        )) {
+            assertEquals(200.0, effort.value, .001)
+            assertEquals(253.0, effort.power!!, .001)
+            assertEquals(156.5, effort.heart!!, .001)
+        }
+        assertEquals(listOf(Backdrop.PACE, Backdrop.HEART), mcpBackdrops(Channel.POWER, curves.power))
+        assertEquals(listOf(Backdrop.POWER, Backdrop.PACE), mcpBackdrops(Channel.HEART, curves.heartHigh))
+        assertEquals(listOf(Backdrop.POWER, Backdrop.HEART), mcpBackdrops(Channel.PACE, curves.pace))
+        val withoutPower = effortCurves(time, distance, heart, emptyList()) { false }!!
+        assertEquals(listOf(Backdrop.HEART), mcpBackdrops(Channel.PACE, withoutPower.pace))
+        assertEquals(listOf(Backdrop.PACE), mcpBackdrops(Channel.HEART, withoutPower.heartHigh))
+    }
+
+    @Test fun logarithmicAndLinearInterpolationMatchCurveAxis() {
+        val points = listOf(Point(10.0, 100.0), Point(100.0, 200.0))
+        assertEquals(150.0, points.interpolate(55.0, logarithmic = false)!!, .001)
+        assertEquals(150.0, points.interpolate(kotlin.math.sqrt(1000.0), logarithmic = true)!!, .001)
+        val efforts = listOf(Effort(10.0, 100.0, 40.0), Effort(100.0, 200.0, 400.0))
+        assertEquals(150.0, efforts.effortAt(55.0, logarithmic = false)!!.value, .001)
+        assertEquals(150.0, efforts.effortAt(kotlin.math.sqrt(1000.0), logarithmic = true)!!.value, .001)
+    }
+
     @Test fun powerPrefersMeasuredStreamAndMarksEstimate() {
         val measured = parseProfile("""{"distance":[0,100,200],"time":[0,20,40],"watts":[0,200,300],
             "watts_calc":[0,10,10]}""")!!

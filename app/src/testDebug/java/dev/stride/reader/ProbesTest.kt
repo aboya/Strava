@@ -50,6 +50,13 @@ class ProbesTest {
         assertEquals(2, laps["total"].asInt)
         assertEquals(4965.0, laps["bars"].asJsonArray.single().asJsonObject["start"].asDouble, 1.0)
         assertEquals(10, charts["power"].asJsonObject["kilometers"].asJsonObject["total"].asInt)
+        val curves = Gson().toJsonTree(data["curves"]).asJsonObject
+        assertEquals(setOf("heart", "power"), curves.keySet())
+        val powerTime = curves["power"].asJsonObject["time"].asJsonObject["high"].asJsonObject
+        assertEquals(listOf("pace", "heart"), powerTime["backdrops"].asJsonArray.map { it.asString })
+        assertTrue(powerTime["efforts"].asJsonArray.last().asJsonObject["heart"].asDouble > 0)
+        assertEquals(listOf("power", "pace"),
+            curves["heart"].asJsonObject["time"].asJsonObject["low"].asJsonObject["backdrops"].asJsonArray.map { it.asString })
         assertEquals(2, data["laps"])
         assertFalse(Gson().toJson(data).contains("private"))
         val unknown = mapOf("cmd" to "charts", "id" to "7", "sports" to "swim")
@@ -198,5 +205,27 @@ class ProbesTest {
         assertNull(result["aheadSeconds"])
         val rows = result["intervals"] as List<*>
         assertEquals("direction", (rows.first() as Map<*, *>)["rejected"])
+    }
+
+    @Test fun mentionsReportFiltersWithoutReturningNames() {
+        val entities = (1..10).map {
+            MentionEntity("athletes/$it", "Private Name $it", if (it % 2 == 0) "https://example.org/$it.jpg" else null, if (it == 10) "City" else "")
+        }
+        val all = mentionsReport(entities, "activity", "42", null, 0)
+        assertEquals(10, all["total"])
+        assertEquals(10, all["matched"])
+        assertEquals(false, all["hasQuery"])
+        assertEquals(10, (all["rows"] as List<*>).size)
+        assertFalse(Gson().toJson(all).contains("Private Name"))
+
+        val filtered = mentionsReport(entities, "activity", "42", "name 1", 1)
+        assertEquals(10, filtered["total"])
+        assertEquals(2, filtered["matched"])
+        assertEquals(true, filtered["hasQuery"])
+        val rows = filtered["rows"] as List<*>
+        assertEquals(1, rows.size)
+        assertEquals("athletes/10", (rows.single() as Map<*, *>)["id"])
+        assertEquals(true, (rows.single() as Map<*, *>)["hasAvatar"])
+        assertEquals(true, (rows.single() as Map<*, *>)["hasLocation"])
     }
 }
