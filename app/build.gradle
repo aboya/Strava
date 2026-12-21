@@ -20,6 +20,13 @@ android {
     if (System.getProperty('os.name').startsWith('Windows') || localDebugKeystore.exists()) {
         signingConfigs.debug.storeFile = localDebugKeystore
     }
+    buildTypes {
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
     // Only the local deploy script requests a debug-signed release.
     if (providers.gradleProperty('strideLocalInstall').isPresent()) {
         buildTypes.release.signingConfig = signingConfigs.debug
