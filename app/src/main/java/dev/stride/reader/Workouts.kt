@@ -83,7 +83,21 @@ internal object Workouts {
                 } else if (activityRedirect && response.isRedirect && target != null && Navigation.allowed(target.toString())) {
                     target.encodedPath
                 } else {
-                    if (!response.isSuccessful) throw HttpFailure(response.code)
+                    if (!response.isSuccessful) {
+                        val raw = runCatching { response.body?.string().orEmpty() }.getOrDefault("")
+                        val preview = if ('<' in raw) {
+                            val d = org.jsoup.Jsoup.parse(raw)
+                            listOfNotNull(
+                                d.title().takeIf { it.isNotBlank() },
+                                d.selectFirst("h1, h2, .error, [role=alert]")?.text()?.takeIf { it.isNotBlank() }
+                            ).joinToString(" | ").ifBlank { d.body().text() }
+                        } else raw
+                        val safe = preview.replace(Regex("\\s+"), " ")
+                            .replace(Regex("[A-Za-z0-9+/=_-]{40,}"), "…")
+                            .take(400)
+                        runCatching { Debug.log("HTTP ${response.code} ${request.method} ${request.url.encodedPath}: $safe") }
+                        throw HttpFailure(response.code)
+                    }
                     requireNotNull(response.body).string()
                 }
                 result to response.headers("Set-Cookie")

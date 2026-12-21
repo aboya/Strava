@@ -24,7 +24,7 @@ internal object Debug {
 
     const val USAGE = "cmd: state | feed [name=mine|following] | more [name=…] | refresh [name=…] | discussion id=A | likers id=A [comment=C] | " +
         "athlete id=P [name=N] | back | fetch_likers id=A | fetch_likers comment=C | probe_athlete id=P | my_profile | profile_tabs | workout_results | " +
-        "segment_check | probe_streams id=A | probe_activity id=A | calendar [id=YEAR] | calendar_open id=A"
+        "segment_check | probe_streams id=A | probe_activity id=A | probe_manual | calendar [id=YEAR] | calendar_open id=A"
 
     fun log(text: String) {
         text.chunked(3500).forEach { Log.i(TAG, it) }
@@ -118,6 +118,59 @@ internal object Debug {
             appendLine("Классы profile/athlete: $classes")
             append("Разбор: name=${parsed.name != null} avatar=${parsed.avatar != null} location=${parsed.location != null} " +
                 "bio=${parsed.bio != null} followers=${parsed.followers} following=${parsed.following}")
+        }
+    }
+
+    // Structure of /upload/manual without exposing tokens or user identifiers.
+    fun describeManualUploadForm(html: String): String {
+        val page = Jsoup.parse(html)
+        val forms = page.select("form")
+        return buildString {
+            appendLine("Страница /upload/manual: ${html.length} символов, title=${page.title()}, forms=${forms.size}")
+            forms.forEachIndexed { idx, f ->
+                val action = f.attr("action")
+                val method = f.attr("method")
+                val id = f.attr("id")
+                val cls = f.attr("class")
+                appendLine("form[$idx] method=$method action=$action id=$id class=$cls")
+                if (action.contains("activities") || forms.size <= 4) {
+                    f.select("input[name]").forEach { el ->
+                        val name = el.attr("name")
+                        val value = if (name.contains("token", true) || name.contains("csrf", true)) "<token:${el.attr("value").length}>"
+                            else el.attr("value").take(40)
+                        appendLine("  input name=$name type=${el.attr("type")} val='$value' ph='${el.attr("placeholder").take(40)}' dis=${el.hasAttr("disabled")} chk=${el.hasAttr("checked")}")
+                    }
+                    f.select("select[name]").forEach { sel ->
+                        val opts = sel.select("option[value]").map { o ->
+                            (if (o.hasAttr("selected")) "*" else "") + o.attr("value")
+                        }
+                        appendLine("  select name=${sel.attr("name")} dis=${sel.hasAttr("disabled")} opts(${opts.size})=${opts.take(12)}")
+                    }
+                    f.select("textarea[name]").forEach { ta ->
+                        appendLine("  textarea name=${ta.attr("name")} dis=${ta.hasAttr("disabled")}")
+                    }
+                    f.select("[data-react-class]").forEach { el ->
+                        val clsName = el.attr("data-react-class")
+                        val props = runCatching {
+                            com.google.gson.JsonParser.parseString(el.attr("data-react-props")).asJsonObject.keySet().toList()
+                        }.getOrNull()
+                        appendLine("  react class=$clsName keys=$props")
+                    }
+                }
+            }
+            val pageReact = page.select("[data-react-class]").map { it.attr("data-react-class") }.distinct()
+            appendLine("all data-react-class=$pageReact")
+            val parsed = runCatching { dev.stride.reader.activity.ManualWorkoutParser.parseForm(html) }
+            append(parsed.fold(
+                onSuccess = { form ->
+                    "parsed: action=${form.actionPath} sport=${form.sportFieldName}(${form.sports.size}:${form.sports.take(5)}) " +
+                        "dist=${form.distanceFieldName} unit=${form.distanceUnitFieldName}:${form.distanceUnitValue} " +
+                        "split=${form.useSplitDurationFields}(${form.hoursFieldName}/${form.minutesFieldName}/${form.secondsFieldName}/${form.elapsedFieldName}) " +
+                        "date=${form.dateFieldName}(${form.datePattern}) time=${form.timeFieldName}(12h=${form.timeUse12Hour}) " +
+                        "vis=${form.visibilityFieldName}:${form.defaultVisibility}(${form.audiences}) preserved=${form.preserved.map { it.first }}"
+                },
+                onFailure = { "parseError=${failure(it)}" }
+            ))
         }
     }
 }

@@ -139,6 +139,10 @@ internal suspend fun TimelineState.handle(command: DebugCommand, screen: Screen)
                 val html = Workouts.athleteHtml(Person(command.id, "?", null))
                 Debug.log(withContext(Dispatchers.Default) { Debug.describeAthletePage(html, command.id) })
             }
+            "probe_manual" -> {
+                val html = ActivityApi.manualWorkoutHtml()
+                Debug.log(withContext(Dispatchers.Default) { Debug.describeManualUploadForm(html) })
+            }
             else -> Debug.log(Debug.USAGE)
         }
     } catch (cancelled: CancellationException) {

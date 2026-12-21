@@ -296,13 +296,15 @@ internal object ActivityApi : DetailRequests {
         throw TrackUploadException("Превышено время ожидания обработки трека")
     }
 
+    suspend fun manualWorkoutHtml(): String = Workouts.request("$ORIGIN/upload/manual") {
+        header("User-Agent", RecaptchaMinter.DESKTOP_UA)
+        header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+        header("Accept-Language", "en-US")
+        header("Referer", "$ORIGIN/upload/select")
+    }
+
     suspend fun manualWorkoutForm(): ManualWorkoutForm {
-        val html = Workouts.request("$ORIGIN/upload/manual") {
-            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
-            header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-            header("Accept-Language", "en-US")
-            header("Referer", "$ORIGIN/upload/select")
-        }
+        val html = manualWorkoutHtml()
         return withContext(Dispatchers.Default) {
             ManualWorkoutParser.parseForm(html)
         }
@@ -311,6 +313,10 @@ internal object ActivityApi : DetailRequests {
     suspend fun createManualWorkout(form: ManualWorkoutForm, draft: ManualWorkoutDraft): String {
         val body = form.buildBody(draft)
         val url = ORIGIN + form.actionPath
+        runCatching {
+            val fields = (0 until body.size).joinToString { i -> "${body.name(i)}(len=${body.value(i).length})" }
+            dev.stride.reader.Debug.log("manual POST ${form.actionPath}: $fields")
+        }
         val response = Workouts.request(url, activityRedirect = true) {
             header("User-Agent", RecaptchaMinter.DESKTOP_UA)
             header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
