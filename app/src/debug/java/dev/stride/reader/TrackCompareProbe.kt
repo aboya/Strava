@@ -179,37 +179,23 @@ internal suspend fun trackCompareProbe(context: Context, offset: Int, peer: Stri
  */
 internal fun trackSmoothProbe(context: Context, offset: Int, send: Boolean): Map<String, Any?> {
     val ref = FitStorage.listFiles(context, limit = (offset + 1).coerceAtLeast(10)).getOrNull(offset) ?: throw BadProbe("offset")
-    return FitStorage.openForAppend(context, ref).use { handle ->
-        val summary = FitReader.read(handle.channel, ref.displayName)
-        if (!summary.wasFinalized) throw BadProbe("not_finalized")
-        val smoothed = smoothRecords(summary.records, summary.sport)
-        val moved = summary.records.zip(smoothed) { a, b -> GeoMath.distanceMeters(a.lat, a.lon, b.lat, b.lon) }.sorted()
-        if (send) {
-            val writer = FitWriter(handle.channel, summary.sport, summary.startTimeMs)
-            val events = summary.timerEvents.drop(1).dropLast(1).iterator()
-            var event = if (events.hasNext()) events.next() else null
-            for (record in smoothed) {
-                while (event != null && event.timeMs <= record.timestampMs) {
-                    writer.writeTimerEvent(event.timeMs, event.start)
-                    event = if (events.hasNext()) events.next() else null
-                }
-                writer.appendRecord(record.copy(fileOffset = -1L))
-            }
-            event?.let { writer.writeTimerEvent(it.timeMs, it.start) }
-            events.forEach { writer.writeTimerEvent(it.timeMs, it.start) }
-            writer.finalizeFile(summary.timerEvents.lastOrNull()?.timeMs ?: smoothed.last().timestampMs, summary.timerMs)
-        }
-        val check = if (send) FitReader.read(handle.channel) else null
-        mapOf(
-            "fileName" to ref.displayName,
-            "records" to summary.records.size,
-            "distanceBeforeM" to summary.totalDistanceMeters.roundToInt(),
-            "distanceAfterM" to smoothed.last().distanceMeters.roundToInt(),
-            "movedM" to mapOf("p50" to pick(moved, .5), "p90" to pick(moved, .9), "max" to pick(moved, 1.0)),
-            "written" to send,
-            "writtenRecords" to check?.records?.size,
-            "writtenDistanceM" to check?.totalDistanceMeters?.roundToInt(),
-            "crcValid" to check?.crcValid
-        )
-    }
+    val summary = FitStorage.openForAppend(context, ref).use { FitReader.read(it.channel, ref.displayName) }
+    if (!summary.wasFinalized || summary.records.isEmpty()) throw BadProbe("not_finalized")
+    summary.requireReadable()
+    val smoothed = smoothRecords(summary.records, summary.sport)
+    val moved = summary.records.zip(smoothed) { a, b -> GeoMath.distanceMeters(a.lat, a.lon, b.lat, b.lon) }.sorted()
+    val check = if (send) dev.stride.reader.record.FitCopies(context).finish(ref,
+        summary.timerEvents.lastOrNull()?.timeMs ?: smoothed.last().timestampMs, summary.timerMs,
+        smoothFrom = 0, expectedCount = summary.records.size) else null
+    return mapOf(
+        "fileName" to ref.displayName,
+        "records" to summary.records.size,
+        "distanceBeforeM" to summary.totalDistanceMeters.roundToInt(),
+        "distanceAfterM" to smoothed.last().distanceMeters.roundToInt(),
+        "movedM" to mapOf("p50" to pick(moved, .5), "p90" to pick(moved, .9), "max" to pick(moved, 1.0)),
+        "written" to send,
+        "writtenRecords" to check?.records?.size,
+        "writtenDistanceM" to check?.totalDistanceMeters?.roundToInt(),
+        "crcValid" to check?.crcValid
+    )
 }

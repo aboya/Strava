@@ -3,12 +3,12 @@ package dev.stride.reader.record
 import dev.stride.reader.asList
 import dev.stride.reader.asObj
 import dev.stride.reader.field
+import dev.stride.reader.int
+import dev.stride.reader.id
 import dev.stride.reader.obj
 import com.google.gson.JsonParser
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.RequestBody
-import okhttp3.RequestBody.Companion.toRequestBody
 import org.jsoup.Jsoup
 import java.io.IOException
 
@@ -33,7 +33,6 @@ internal data class TrackUploadProgress(
 )
 
 internal object TrackUploadParser {
-    private val FIT_MEDIA_TYPE = "application/octet-stream".toMediaType()
 
     fun parseCsrfToken(html: String): String? {
         val doc = Jsoup.parse(html)
@@ -45,12 +44,12 @@ internal object TrackUploadParser {
             ?.takeIf { it.isNotBlank() }
     }
 
-    fun buildUploadBody(csrf: String, fileName: String, bytes: ByteArray): RequestBody =
+    fun buildUploadBody(csrf: String, file: UploadFile): RequestBody =
         MultipartBody.Builder()
             .setType(MultipartBody.FORM)
             .addFormDataPart("_method", "post")
             .addFormDataPart("authenticity_token", csrf)
-            .addFormDataPart("files[]", fileName, bytes.toRequestBody(FIT_MEDIA_TYPE))
+            .addFormDataPart("files[]", file.name, file.body())
             .build()
 
     fun parseUploadResponse(json: String): TrackUploadProgress = parseFirstEntry(json)
@@ -78,12 +77,12 @@ internal object TrackUploadParser {
         val uploadId = item.field("id_str") ?: item.field("id")
             ?: throw TrackUploadException("Сервер не вернул ID загрузки")
         val workflow = item.field("workflow").orEmpty()
-        val progress = item["progress"]?.takeIf { it.isJsonPrimitive }?.asInt ?: 0
+        val progress = item.int("progress")?.coerceIn(0, 100) ?: 0
         val error = item.field("error")
         val duplicateName = item.field("duplicate_name")
         val duplicateUrl = item.field("duplicate_url")
         val activity = item.obj("activity")?.let { act ->
-            val actId = act.field("id_str") ?: act.field("id") ?: return@let null
+            val actId = act.id("id_str") ?: act.id("id") ?: return@let null
             TrackUploadResult(
                 uploadId = uploadId,
                 activityId = actId,

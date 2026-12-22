@@ -5,6 +5,9 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import dev.stride.reader.Debug
+import dev.stride.reader.SessionCookies
+import dev.stride.reader.StaleSession
+import dev.stride.reader.StravaClient
 import dev.stride.reader.Workout
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -85,7 +88,25 @@ private class SqliteActivityTable(context: Context) : SQLiteOpenHelper(context, 
 
 // Facts about activities from every response that carries them, by activity ID. The file lives in the
 // app's database directory, survives updates and is removed on logout.
-internal object ActivityStore {
+internal object ActivityStore : ActivityLedger()
+
+internal open class ActivityLedger(private val session: () -> SessionCookies = { StravaClient.cookies }) {
+    internal class Request(val session: SessionCookies, val account: Int, val generation: Long, val revision: Long)
+
+    @Volatile private var generation = 0L
+    @Volatile private var editRevision = 0L
+    private val lastEdit = mutableMapOf<Long, Long>()
+
+    fun request(): Request {
+        val store = session()
+        return Request(store, store.account, generation, editRevision)
+    }
+
+    private fun checkCurrent(request: Request) {
+        if (request.generation != generation || request.session !== session() ||
+            request.account != request.session.account) throw StaleSession()
+    }
+
     private val lock = Mutex()
     @Volatile private var table: ActivityTable = MemoryActivityTable()
     private val revision = MutableStateFlow(0)
@@ -97,6 +118,8 @@ internal object ActivityStore {
     }
 
     internal fun use(replacement: ActivityTable) {
+        generation++
+        lastEdit.clear()
         table = replacement
         revision.value++
     }
@@ -104,14 +127,22 @@ internal object ActivityStore {
     private fun key(id: String) = id.takeIf { it.matches(Regex("[1-9][0-9]{0,18}")) }?.toLongOrNull()
 
     // Returns the number of rows created or changed.
-    suspend fun record(facts: List<ActivityFacts>, now: Long = System.currentTimeMillis()): Int = lock.withLock {
+    suspend fun record(facts: List<ActivityFacts>, now: Long = System.currentTimeMillis(),
+                       request: Request = request(), confirmedEdit: Boolean = false): Int = lock.withLock {
         withContext(Dispatchers.IO) {
+            checkCurrent(request)
             // The last fact about an ID in one batch wins, as in the response order.
             val incoming = facts.mapNotNull { fact -> key(fact.id)?.let { it to fact } }.toMap()
             if (incoming.isEmpty()) return@withContext 0
+            // A confirmed save invalidates older reads even if the stored value did not change.
+            if (confirmedEdit) {
+                val revision = ++editRevision
+                incoming.keys.forEach { lastEdit[it] = revision }
+            }
             val stored = table.read(incoming.keys)
             var visible = false
             val rows = incoming.mapNotNull { (id, fact) ->
+                if (!confirmedEdit && (lastEdit[id] ?: 0L) > request.revision) return@mapNotNull null
                 val old = stored[id]
                 when {
                     old == null -> ActivityRecord(id.toString(), fact.race, now).also { visible = visible || fact.race != null }
@@ -119,6 +150,7 @@ internal object ActivityStore {
                     else -> null
                 }
             }
+            checkCurrent(request)
             if (rows.isNotEmpty()) table.write(rows)
             if (visible) revision.value++
             rows.size
@@ -126,12 +158,12 @@ internal object ActivityStore {
     }
 
     // What a response said about its workouts. A failed write must not fail the response that has arrived.
-    suspend fun remember(workouts: Collection<Workout>) =
-        rememberFacts(workouts.mapNotNull { item -> item.id?.let { ActivityFacts(it, item.race) } })
+    suspend fun remember(request: Request, workouts: Collection<Workout>) =
+        rememberFacts(request, workouts.mapNotNull { item -> item.id?.let { ActivityFacts(it, item.race) } })
 
-    suspend fun rememberFacts(facts: List<ActivityFacts>) {
+    suspend fun rememberFacts(request: Request, facts: List<ActivityFacts>, confirmedEdit: Boolean = false) {
         try {
-            record(facts)
+            record(facts, request = request, confirmedEdit = confirmedEdit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -148,6 +180,8 @@ internal object ActivityStore {
     suspend fun races(ids: Collection<String>) = read(ids).filterValues { it.race == true }.keys
 
     suspend fun clear() = lock.withLock {
+        generation++
+        lastEdit.clear()
         withContext(Dispatchers.IO) { table.clear() }
         revision.value++
     }

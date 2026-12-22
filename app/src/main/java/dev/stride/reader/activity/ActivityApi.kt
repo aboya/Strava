@@ -6,8 +6,12 @@ import dev.stride.reader.activityId
 import dev.stride.reader.*
 import dev.stride.reader.record.TrackUploadException
 import dev.stride.reader.record.TrackUploadParser
-import dev.stride.reader.record.TrackUploadResult
+import dev.stride.reader.record.TrackUploadRequests
+import dev.stride.reader.record.TrackUploadProgress
+import dev.stride.reader.record.UploadFile
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -19,7 +23,7 @@ import okhttp3.RequestBody.Companion.asRequestBody
 // the activity page, its measurements and the edit form. Each response that carries a fact about an
 // activity passes it to ActivityStore here, so callers need not remember to.
 // Transport, cookies and the HTTP clients stay in StravaClient.
-internal object ActivityApi : DetailRequests {
+internal object ActivityApi : DetailRequests, TrackUploadRequests {
     fun feedUrl(type: FeedType, cursor: Cursor?): String {
         if (cursor == null) return when (type) {
             FeedType.MINE -> "$DASHBOARD?feed_type=my_activity"
@@ -34,21 +38,28 @@ internal object ActivityApi : DetailRequests {
     }
 
     suspend fun feed(type: FeedType, cursor: Cursor? = null): Feed {
+        val receipt = ActivityStore.request()
         // The first page is HTML, the continuation is JSON.
         val body = StravaClient.request(feedUrl(type, cursor)) { if (cursor != null) xhr("application/json") }
         val feed = withContext(Dispatchers.Default) {
             FeedParser.read(body, type, cursor?.athlete)
         }
-        ActivityStore.remember(feed.workouts)
+        // The dashboard establishes the owner. Other tabs and continuations must agree before writing facts.
+        val owner = (receipt.session as? CookieStore)?.owner
+        if ((type != FeedType.FOLLOWING || cursor != null) && owner != null && feed.athlete != owner) {
+            throw MarkupError("feed", "owner")
+        }
+        ActivityStore.remember(receipt, feed.workouts)
         return feed
     }
 
     suspend fun activityHtml(id: String) = StravaClient.request(StravaClient.activity(ActivityId(id)))
 
     override suspend fun details(item: Workout): ActivityPage {
+        val receipt = ActivityStore.request()
         val html = activityHtml(requireNotNull(item.id))
         val page = withContext(Dispatchers.Default) { WorkoutHtml.details(html, item) }
-        ActivityStore.rememberFacts(listOf(ActivityFacts(item.activityId.value, page.reportedRace)))
+        ActivityStore.rememberFacts(receipt, listOf(ActivityFacts(item.activityId.value, page.reportedRace)))
         return page
     }
 
@@ -58,13 +69,14 @@ internal object ActivityApi : DetailRequests {
     }
 
     suspend fun training(filter: TrainingFilter, searchId: String, page: Int): TrainingPage {
+        val receipt = ActivityStore.request()
         val body = StravaClient.request(filter.url(searchId, page), client = StravaClient.trophyHttp) {
             desktop().xhr(JS_ACCEPT).from(TRAINING)
         }
         val result = withContext(Dispatchers.Default) { TrainingPage.parse(body, page, filter) }
         if (result.skipped.isNotEmpty()) Debug.log("Тренировки: пропущено строк ${result.skipped.size}, " +
             result.skipped.joinToString { "${it.parser}: ${it.reason}" })
-        ActivityStore.rememberFacts(result.stats.map { ActivityFacts(it.id, it.race) })
+        ActivityStore.rememberFacts(receipt, result.stats.map { ActivityFacts(it.id, it.race) })
         return result
     }
 
@@ -76,15 +88,17 @@ internal object ActivityApi : DetailRequests {
     }
 
     suspend fun editor(item: Workout): EditForm {
+        val receipt = ActivityStore.request()
         require(item.mine)
         val id = item.activityId
         val html = StravaClient.request("${StravaClient.activity(id)}/edit")
         val form = withContext(Dispatchers.Default) { WorkoutHtml.edit(html, id.value) }
-        ActivityStore.rememberFacts(listOf(ActivityFacts(id.value, form.initial.race)))
+        ActivityStore.rememberFacts(receipt, listOf(ActivityFacts(id.value, form.initial.race)))
         return form
     }
 
     suspend fun save(item: Workout, form: EditForm, changes: Changes) {
+        val receipt = ActivityStore.request()
         require(item.mine)
         val id = item.activityId
         val url = StravaClient.activity(id)
@@ -92,7 +106,7 @@ internal object ActivityApi : DetailRequests {
             from("$url/edit", origin = true)
             post(form.body(changes))
         }.movedTo("activity.edit", "/activities/$id")
-        ActivityStore.rememberFacts(listOf(ActivityFacts(id.value, changes.race)))
+        ActivityStore.rememberFacts(receipt, listOf(ActivityFacts(id.value, changes.race)), confirmedEdit = true)
     }
 
     // The file is encoded only after the metadata response, which sets the size limit.
@@ -232,51 +246,23 @@ internal object ActivityApi : DetailRequests {
         } ?: throw TrackUploadException("Не удалось получить CSRF-токен для загрузки")
     }
 
-    suspend fun uploadFitTrack(
-        fileName: String,
-        bytes: ByteArray,
-        onProgress: (Int, String) -> Unit = { _, _ -> }
-    ): TrackUploadResult {
-        if (bytes.isEmpty()) throw TrackUploadException("Файл трека пустой")
+    override suspend fun startUpload(file: UploadFile): TrackUploadProgress {
         val csrf = fetchUploadCsrf()
-        val body = TrackUploadParser.buildUploadBody(csrf, fileName, bytes)
-        val uploadResponse = StravaClient.request("$ORIGIN/upload/files", client = HttpTransport.uploadHttp) {
+        val body = TrackUploadParser.buildUploadBody(csrf, file)
+        val response = StravaClient.request("$ORIGIN/upload/files", client = HttpTransport.uploadHttp) {
             xhr("text/plain, */*; q=0.01").from("$ORIGIN/upload/select", origin = true).csrf(csrf)
             post(body)
         }
-        val initial = withContext(Dispatchers.Default) {
-            TrackUploadParser.parseUploadResponse(uploadResponse)
-        }
-        onProgress(initial.progress, initial.workflow)
-        if (initial.workflow == "error" || initial.workflow == "empty" || initial.error != null) {
-            throw TrackUploadException(TrackUploadParser.formatFailure(initial))
-        }
-        if (initial.workflow == "success" && initial.activity != null) {
-            return initial.activity
-        }
+        return withContext(Dispatchers.Default) { TrackUploadParser.parseUploadResponse(response) }
+    }
 
-        val progressUrl = "$ORIGIN/upload/progress.json".toHttpUrl().newBuilder()
-            .addQueryParameter("ids[]", initial.uploadId)
-            .build()
-            .toString()
-
-        repeat(45) {
-            delay(1000L)
-            val progressBody = StravaClient.request(progressUrl) {
-                xhr("application/json, text/javascript, */*; q=0.01").from("$ORIGIN/upload/select")
-            }
-            val entry = withContext(Dispatchers.Default) {
-                TrackUploadParser.parseProgressResponse(progressBody)
-            }
-            onProgress(entry.progress, entry.workflow)
-            if (entry.workflow == "success" && entry.activity != null) {
-                return entry.activity
-            }
-            if (entry.workflow == "error" || entry.workflow == "empty") {
-                throw TrackUploadException(TrackUploadParser.formatFailure(entry))
-            }
+    override suspend fun uploadProgress(id: String): TrackUploadProgress {
+        val url = "$ORIGIN/upload/progress.json".toHttpUrl().newBuilder()
+            .addQueryParameter("ids[]", id).build().toString()
+        val response = StravaClient.request(url) {
+            xhr("application/json, text/javascript, */*; q=0.01").from("$ORIGIN/upload/select")
         }
-        throw TrackUploadException("Превышено время ожидания обработки трека")
+        return withContext(Dispatchers.Default) { TrackUploadParser.parseProgressResponse(response) }
     }
 
     suspend fun manualWorkoutHtml(): String = StravaClient.request("$ORIGIN/upload/manual") {
@@ -284,11 +270,11 @@ internal object ActivityApi : DetailRequests {
         header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
     }
 
-    suspend fun manualWorkoutForm(): ManualWorkoutForm {
+    suspend fun manualWorkoutForm(): ManualWorkoutForm = coroutineScope {
+        val visibility = async { optional("Видимость тренировок") { StravaSettingsApi.activityVisibility() } }
         val html = manualWorkoutHtml()
-        return withContext(Dispatchers.Default) {
-            ManualWorkoutParser.parseForm(html)
-        }
+        val form = withContext(Dispatchers.Default) { ManualWorkoutParser.parseForm(html) }
+        form.copy(accountVisibility = visibility.await())
     }
 
     suspend fun createManualWorkout(form: ManualWorkoutForm, draft: ManualWorkoutDraft): String {

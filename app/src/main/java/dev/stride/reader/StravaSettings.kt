@@ -669,6 +669,15 @@ internal object StravaSettingsApi : AccountSettingsRequests {
             header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
         }
 
+    suspend fun activityVisibility(): String? {
+        val html = getSettingsHtml("/settings/privacy")
+        return withContext(Dispatchers.Default) {
+            markup("settings.privacy") {
+                StravaSettingsParser.parsePrivacy(html).settings.firstOrNull { it.name == "activity_visibility" }?.selectedValue
+            }
+        }
+    }
+
     override suspend fun loadAll(): StravaSettingsSnapshot = coroutineScope {
         val profileHtml = async { getSettingsHtml("/settings/profile") }
         val displayHtml = async { getSettingsHtml("/settings/display") }

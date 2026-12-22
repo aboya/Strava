@@ -59,6 +59,8 @@ internal class ClimbCounter(start: Double? = null, ascent: Double = 0.0, descent
     }
 }
 
+internal enum class FitReadStatus { COMPLETE, TRUNCATED, UNSUPPORTED, CORRUPT }
+
 internal data class FitSummary(
     val sport: WorkoutSport,
     val startTimeMs: Long,
@@ -70,8 +72,26 @@ internal data class FitSummary(
     val wasFinalized: Boolean,
     val crcValid: Boolean,
     val timerMs: Long,
-    val timerEvents: List<TimerEvent>
-)
+    val timerEvents: List<TimerEvent>,
+    val status: FitReadStatus = FitReadStatus.COMPLETE,
+    val stopOffset: Long? = null
+) {
+    fun requireReadable() {
+        when (status) {
+            FitReadStatus.COMPLETE -> check(crcValid) { "Не совпадает CRC файла FIT" }
+            FitReadStatus.TRUNCATED -> check(!wasFinalized && records.isNotEmpty()) { "Файл FIT оборван" }
+            FitReadStatus.UNSUPPORTED -> error("Неподдерживаемый формат FIT")
+            FitReadStatus.CORRUPT -> error("Файл FIT повреждён")
+        }
+    }
+
+    fun verify(count: Int, expectedSport: WorkoutSport, activeMs: Long? = null) {
+        check(status == FitReadStatus.COMPLETE && crcValid && records.size == count && sport == expectedSport) {
+            "Не удалось проверить целостность FIT"
+        }
+        if (activeMs != null) check(wasFinalized && timerMs == activeMs) { "Не совпадает таймер FIT" }
+    }
+}
 
 internal data class TimerEvent(val timeMs: Long, val start: Boolean)
 
@@ -224,18 +244,18 @@ internal class FitWriter(
     private var sport: WorkoutSport,
     private var startTimeMs: Long,
     resumeFrom: FitSummary? = null,
-    resumedAtMs: Long = System.currentTimeMillis()
+    resumedAtMs: Long? = System.currentTimeMillis(),
+    val smoothFrom: Int = if (resumeFrom?.wasFinalized == true) resumeFrom.records.size else 0
 ) {
     private var dataEndOffset: Long = FitProtocol.HEADER_SIZE.toLong()
     private val records = mutableListOf<FitRecord>()
     private var climb = ClimbCounter()
     private val timer = FitTimer(resumeFrom?.timerMs ?: 0L)
     private val crc = RunningCrc(channel)
-    // Records of a finalized file were smoothed when it was finalized, so a resumed run smooths only its own.
-    private val smoothFrom = if (resumeFrom?.wasFinalized == true) resumeFrom.records.size else 0
 
     init {
         if (resumeFrom != null) {
+            resumeFrom.requireReadable()
             sport = resumeFrom.sport
             startTimeMs = resumeFrom.startTimeMs
             records.addAll(resumeFrom.records)
@@ -244,15 +264,18 @@ internal class FitWriter(
                 ascent = resumeFrom.totalAscentMeters,
                 descent = resumeFrom.totalDescentMeters
             )
-            dataEndOffset = resumeFrom.appendOffset
+            dataEndOffset = if (resumedAtMs == null) resumeFrom.stopOffset ?: resumeFrom.appendOffset
+                else resumeFrom.appendOffset
             channel.truncate(dataEndOffset)
             channel.position(dataEndOffset)
-            // Re-declare event & record definitions so appended messages are self-contained.
-            writeDefinition(1, 21, EVENT_FIELDS)
-            writeSport()
-            writeEventData(resumedAtMs, eventType = 0)
-            writeDefinition(2, 20, RECORD_FIELDS)
-            syncHeaderAndTrailerCrc(flush = true)
+            // Finalizing a working copy must not insert a new timer start.
+            if (resumedAtMs != null) {
+                writeDefinition(1, 21, EVENT_FIELDS)
+                writeSport()
+                writeEventData(resumedAtMs, eventType = 0)
+                writeDefinition(2, 20, RECORD_FIELDS)
+                syncHeaderAndTrailerCrc(flush = true)
+            }
         } else {
             channel.truncate(0)
             channel.position(0)
@@ -594,11 +617,12 @@ internal object FitReader {
     fun read(channel: FileChannel, fileName: String? = null): FitSummary {
         val size = channel.size()
         require(size >= FitProtocol.HEADER_SIZE) { "FIT file too small: $size" }
+        require(size <= Int.MAX_VALUE) { "Слишком большой файл FIT" }
         val all = ByteArray(size.toInt())
         val buf = ByteBuffer.wrap(all)
         channel.position(0)
         while (buf.hasRemaining()) {
-            if (channel.read(buf) <= 0) break
+            if (channel.read(buf) <= 0) throw java.io.EOFException("Не удалось прочитать FIT")
         }
         val headerSize = all[0].toInt() and 0xFF
         require(headerSize >= 12 && size >= headerSize) { "Invalid FIT headerSize=$headerSize" }
@@ -614,6 +638,13 @@ internal object FitReader {
             expectedCrc == actualCrc
         } else false
 
+        var status = when {
+            headerSize != FitProtocol.HEADER_SIZE -> FitReadStatus.UNSUPPORTED
+            FitProtocol.crc16(all, 0, headerSize) != 0 -> FitReadStatus.CORRUPT
+            size < headerSize + declaredDataSize + 2 -> FitReadStatus.TRUNCATED
+            !crcValid || size != headerSize + declaredDataSize + 2 -> FitReadStatus.CORRUPT
+            else -> FitReadStatus.COMPLETE
+        }
         val defs = HashMap<Int, Def>()
         val records = mutableListOf<FitRecord>()
         // Pre-sport-message files only have the type in their name until finalized.
@@ -628,6 +659,7 @@ internal object FitReader {
         var sessionTimer: Long? = null
         var startTimeMs = 0L
         var appendOffset = headerSize.toLong()
+        var stopOffset: Long? = null
         var wasFinalized = false
         var pos = headerSize
 
@@ -636,21 +668,21 @@ internal object FitReader {
             val header = all[pos].toInt() and 0xFF
             pos++
             if ((header and 0x80) != 0) {
-                // Compressed timestamp header not emitted by FitWriter, stop gracefully.
+                status = FitReadStatus.UNSUPPORTED
                 break
             }
             val isDef = (header and 0x40) != 0
             val hasDev = (header and 0x20) != 0
             val local = header and 0x0F
             if (isDef) {
-                if (pos + 5 > all.size) break
+                if (pos + 5 > expectedEnd) { pos = msgStart; break }
                 pos++ // reserved
                 val arch = all[pos++].toInt() and 0xFF
                 val gLo = all[pos++].toInt() and 0xFF
                 val gHi = all[pos++].toInt() and 0xFF
                 val global = if (arch == 0) (gHi shl 8) or gLo else (gLo shl 8) or gHi
                 val numFields = all[pos++].toInt() and 0xFF
-                if (pos + numFields * 3 > all.size) break
+                if (pos + numFields * 3 > expectedEnd) { pos = msgStart; break }
                 val fields = ArrayList<FitFieldDef>(numFields)
                 repeat(numFields) {
                     val num = all[pos++].toInt() and 0xFF
@@ -658,10 +690,9 @@ internal object FitReader {
                     val base = all[pos++].toInt() and 0xFF
                     fields.add(FitFieldDef(num, fSize, base))
                 }
-                if (hasDev) {
-                    if (pos >= all.size) break
-                    val devCount = all[pos++].toInt() and 0xFF
-                    pos += devCount * 3
+                if (hasDev || arch != 0 || global !in setOf(0, 12, 18, 19, 20, 21, 34)) {
+                    status = FitReadStatus.UNSUPPORTED
+                    break
                 }
                 defs[local] = Def(global, arch, fields)
                 if (global in setOf(18, 19, 34)) {
@@ -670,8 +701,12 @@ internal object FitReader {
                     appendOffset = pos.toLong()
                 }
             } else {
-                val def = defs[local] ?: break
-                if (pos + def.dataSize > all.size) break
+                val def = defs[local]
+                if (def == null) {
+                    status = FitReadStatus.UNSUPPORTED
+                    break
+                }
+                if (pos + def.dataSize > expectedEnd) { pos = msgStart; break }
                 val dataBuf = ByteBuffer.wrap(all, pos, def.dataSize).slice()
                     .order(if (def.arch == 0) ByteOrder.LITTLE_ENDIAN else ByteOrder.BIG_ENDIAN)
                 when (def.globalMesg) {
@@ -700,6 +735,7 @@ internal object FitReader {
                             sport = WorkoutSport.fromFitSport(kind)
                             hasSportMessage = true
                         } else if (def.globalMesg == 21 && kind == 0 && at != null && eventType in listOf(0, 1, 4)) {
+                            stopOffset = if (eventType == 4) msgStart.toLong() else null
                             events += TimerEvent(at, eventType == 0)
                             timer.event(at, eventType == 0, records.lastOrNull()?.timestampMs)
                         }
@@ -760,7 +796,7 @@ internal object FitReader {
                         }
                         if (!lat.isNaN() && !lon.isNaN()) {
                             records.add(FitRecord(ts, lat, lon, alt, dist, spd, hr, cad, pwr, temp, msgStart.toLong()))
-                        }
+                        } else status = FitReadStatus.UNSUPPORTED
                     }
                     18, 19 -> { // session or lap
                         wasFinalized = true
@@ -783,6 +819,7 @@ internal object FitReader {
             }
         }
 
+        if (status == FitReadStatus.COMPLETE && pos != expectedEnd.toInt()) status = FitReadStatus.CORRUPT
         val climb = ClimbCounter()
         records.forEach { climb.add(it.altitudeMeters) }
 
@@ -799,7 +836,7 @@ internal object FitReader {
             crcValid = crcValid,
             timerMs = sessionTimer?.takeIf { hasSportMessage } ?: if (events.isEmpty()) recordsTimerMs(records)
                 else timer.value(records.lastOrNull()?.timestampMs ?: startTimeMs),
-            timerEvents = events
+            timerEvents = events, status = status, stopOffset = stopOffset
         )
     }
 }

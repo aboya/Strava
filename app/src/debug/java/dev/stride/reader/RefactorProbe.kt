@@ -1,6 +1,8 @@
 package dev.stride.reader
 
 import dev.stride.reader.record.*
+import dev.stride.reader.activity.ActivityFacts
+import dev.stride.reader.activity.ActivityLedger
 import java.io.File
 import java.io.RandomAccessFile
 import kotlinx.coroutines.coroutineScope
@@ -51,10 +53,60 @@ internal suspend fun refactorProbe(dir: File): Map<String, Any?> = coroutineScop
             writer.finalizeFile(time + 901000)
             FitReader.read(file.channel)
         }
+        val ledger = ActivityLedger { cookies }
+        val old = ledger.request()
+        ledger.rememberFacts(old, listOf(ActivityFacts("42", true)), confirmedEdit = true)
+        ledger.rememberFacts(old, listOf(ActivityFacts("42", false)))
+        val kept = ledger.get("42")?.race == true
+        cookies.clear()
+        val rejected = try {
+            ledger.rememberFacts(old, listOf(ActivityFacts("42", false)))
+            false
+        } catch (_: StaleSession) { true }
+
+        val nav = TimelineState(store, false, this)
+        nav.layers += Layer.Segments
+        nav.layers += Layer.SegmentMap(SegmentCollection(SegmentTab.CREATED), segmentId = "12")
+        nav.layers += Layer.Detail(card.copy(description = "x".repeat(200000)), true)
+        nav.layers += Layer.Discussion(card)
+        val saved = requireNotNull(SavedScreens.write(nav))
+        val uploadNav = TimelineState(store, false, this)
+        uploadNav.layers += Layer.Tracks
+        uploadNav.openCreatedActivity("51", "B", "Run")
+        val opensAboveTracks = (uploadNav.layers.lastOrNull() as? Layer.Detail)?.workout?.id == "51"
+        uploadNav.pop()
+        val restored = TimelineState(store, false, this)
+        restored.restore(requireNotNull(SavedScreens.read(saved)))
+        nav.screens.keep(emptyList())
+        restored.screens.keep(emptyList())
+        val restoredMap = restored.layers.getOrNull(1) as? Layer.SegmentMap
+
+        val ref = FitFileRef(fit.name, null, fit, fit.length(), time)
+        val original = fit.readBytes()
+        val copies = FitCopies()
+        val preserved = try {
+            copies.finish(ref, time + 901000, finished.timerMs, 0, 2) { throw java.io.IOException("test") }
+            false
+        } catch (_: java.io.IOException) { original.contentEquals(fit.readBytes()) }
+        val copy = copies.resume(ref, time + 902000)
+        val working = copy.handle.ref
+        val verified = try {
+            copy.handle.close()
+            copies.finish(working, time + 903000, finished.timerMs + 1000, copy.writer.smoothFrom, 2, ref)
+        } finally {
+            if (working.file?.exists() == true) working.file.delete()
+        }
         val writes = FitWriteStatus()
         writes.attempt { throw java.io.IOException() }
         writes.attempt { }
         mapOf(
+            "keptConfirmedEdit" to kept, "staleAccountRejected" to rejected,
+            "stackRestored" to (restored.layers.size == 4 && restored.discussion?.id == card.id &&
+                restoredMap?.segmentId == "12" && restoredMap.collection.tab == SegmentTab.CREATED),
+            "stackChars" to saved.length, "failedFitPreserved" to preserved,
+            "fitReplaced" to (verified.crcValid && verified.timerMs == 5000L && fit.exists()),
+            "opensAboveTracks" to (opensAboveTracks && uploadNav.layers.singleOrNull() == Layer.Tracks),
+            "upload" to checkUploadRetry(),
             "cacheIsolated" to isolated, "reportedRace" to page.reportedRace,
             "race" to card.race, "distanceMeters" to card.stats.distanceMeters,
             "keptSportCode" to (card.sportCode == "NewKind"),
@@ -71,4 +123,32 @@ internal suspend fun refactorProbe(dir: File): Map<String, Any?> = coroutineScop
         fit.delete()
         root.delete()
     }
+}
+
+internal suspend fun checkUploadRetry(): Map<String, Any> {
+    var posts = 0
+    var checks = 0
+    val requests = object : TrackUploadRequests {
+        override suspend fun startUpload(file: UploadFile): TrackUploadProgress {
+            posts++
+            val body = TrackUploadParser.buildUploadBody("test", file)
+            body.writeTo(okio.Buffer())
+            return TrackUploadParser.parseUploadResponse("""[{"id":"7","workflow":"new","progress":0}]""")
+        }
+        override suspend fun uploadProgress(id: String): TrackUploadProgress {
+            check(id == "7")
+            if (++checks == 1) throw java.io.IOException("offline")
+            return TrackUploadParser.parseProgressResponse(
+                """[{"id":"7","workflow":"success","activity":{"id":"13"},"progress":100}]""")
+        }
+    }
+    val state = TrackUploadState(requests) {}
+    val file = UploadFile("synthetic", "track.fit", -1) { byteArrayOf(1, 2, 3).inputStream() }
+    var refreshes = 0
+    try { state.upload(file) { refreshes++ } } catch (_: java.io.IOException) { }
+    val failed = state[file.key] as UploadUiState.Failed
+    val retried = state.upload(file, failed) { refreshes++ }
+    val ignored = state.upload(file, failed) { refreshes++ } == null
+    return mapOf("posts" to posts, "polls" to checks, "completed" to (retried?.activityId == "13"),
+        "refreshes" to refreshes, "retryAvailable" to failed.canCheckAgain, "staleRetryIgnored" to ignored)
 }

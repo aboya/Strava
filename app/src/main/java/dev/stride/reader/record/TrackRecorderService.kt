@@ -298,6 +298,7 @@ internal class TrackRecorderService : Service() {
     private val files = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     private var fileHandle: FitFileHandle? = null
     private var fitWriter: FitWriter? = null
+    private var predecessor: FitFileRef? = null
     private var writes = FitWriteStatus()
     @Volatile
     private var trackLog: TrackLogWriter? = null
@@ -411,7 +412,8 @@ internal class TrackRecorderService : Service() {
         val handle: FitFileHandle,
         val writer: FitWriter,
         val sport: WorkoutSport,
-        val resumed: FitSummary? = null
+        val resumed: FitSummary? = null,
+        val previous: FitFileRef? = null
     )
 
     private fun beginNewRecording(sport: WorkoutSport) {
@@ -424,12 +426,8 @@ internal class TrackRecorderService : Service() {
 
     private fun resumeLastRecording() = openRecording("Не удалось открыть последний файл") {
         val latest = FitStorage.findLatest(this) ?: error("Нет сохранённого FIT-файла")
-        val handle = FitStorage.openForAppend(this, latest)
-        closingOnError(handle) {
-            val summary = FitReader.read(handle.channel, latest.displayName)
-            val writer = FitWriter(handle.channel, summary.sport, summary.startTimeMs, resumeFrom = summary)
-            Opened(handle, writer, summary.sport, summary)
-        }
+        val copy = FitCopies(this).resume(latest)
+        Opened(copy.handle, copy.writer, copy.previous.sport, copy.previous, latest)
     }
 
     private inline fun <T> closingOnError(handle: FitFileHandle, block: () -> T): T = try {
@@ -456,6 +454,7 @@ internal class TrackRecorderService : Service() {
             }
             val summary = opened.resumed
             val records = summary?.records.orEmpty()
+            predecessor = opened.previous
             fileHandle = opened.handle
             fitWriter = opened.writer
             writes = FitWriteStatus()
@@ -494,7 +493,7 @@ internal class TrackRecorderService : Service() {
 
     // A recording goes on without the event log.
     private fun openLogs(opened: Opened) {
-        val name = opened.handle.ref.displayName
+        val name = (opened.previous ?: opened.handle.ref).displayName
         val log = runCatching {
             TrackLogWriter(FitStorage.createOrOpenLog(this, name, System.currentTimeMillis()))
         }.getOrNull()
@@ -583,17 +582,21 @@ internal class TrackRecorderService : Service() {
                     "pointsCount" to stateSnap.points.size
                 )
             }
-            runCatching { fitWriter?.smoothTrack() }
-                .onSuccess { change ->
-                    change?.let { (before, after) ->
-                        logEvent("track_smooth", endMs) { mapOf("distanceBeforeM" to before, "distanceAfterM" to after) }
-                    }
+            val raw = requireNotNull(fileHandle).ref
+            val writer = requireNotNull(fitWriter)
+            val flushError = finishFile { it.flushHeaderAndCrc() }
+            val failure = writes.result(flushError) ?: try {
+                val completed = FitCopies(this@TrackRecorderService).finish(raw, endMs, activeMs,
+                    writer.smoothFrom, writer.recordCount, predecessor)
+                logEvent("track_smooth", endMs) {
+                    mapOf("distanceBeforeM" to stateSnap.distanceMeters, "distanceAfterM" to completed.totalDistanceMeters)
                 }
-                .onFailure { e ->
-                    writes.failed("Не удалось завершить сглаживание трека.")
-                    logEvent("track_smooth", endMs) { mapOf("error" to e.javaClass.simpleName) }
-                }
-            val failure = writes.result(finishFile { it.finalizeFile(endMs, activeMs) })
+                null
+            } catch (e: Exception) {
+                logEvent("fit_finish_failed", endMs) { mapOf("error" to e.javaClass.simpleName) }
+                writes.result(e.message ?: e.javaClass.simpleName)
+            }
+            predecessor = null
             closeLogQuietly()
             val latest = runCatching { FitStorage.findLatest(this@TrackRecorderService) }.getOrNull()
             withContext(Dispatchers.Main) {

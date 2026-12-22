@@ -347,7 +347,7 @@ internal fun AthleteScreen(layer: Layer.Athlete, state: TimelineState, expired: 
                         }
                     }
                     AthleteTab.PHOTOS -> PhotoGrid(profile, layer.photoWorkouts, state::openLinkedWorkout) {
-                        state.layers += Layer.Photos(profile.photos, it, layer.photoWorkouts)
+                        state.layers += Layer.Photos(profile.photos, it, layer.photoWorkouts, activityId = null, athleteId = person.id)
                     }
                     AthleteTab.STATS -> LoadTab("stats", year ?: 0, expired, { AthleteApi.stats(person, year) }) { stats ->
                         StatsTab(stats, statsList, statsSport, { statsSport = it }, { year = it }) { id, sportName ->

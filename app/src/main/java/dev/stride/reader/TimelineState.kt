@@ -2,7 +2,6 @@ package dev.stride.reader
 
 import android.content.Context
 import android.net.Uri
-import android.provider.OpenableColumns
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
@@ -12,12 +11,12 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import dev.stride.reader.activity.ActivityApi
-import dev.stride.reader.record.TrackUploadException
+import dev.stride.reader.record.TrackUploadState
+import dev.stride.reader.record.UploadFile
+import dev.stride.reader.record.UploadUiState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /**
  * A screen above the feed. One that keeps its own copies of workouts finds, changes and drops them here,
@@ -46,8 +45,10 @@ internal sealed interface Layer {
     data object Gear : Layer
     data object Segments : Layer
     data object Routes : Layer
-    class SegmentMap(val collection: SegmentCollection, val single: SavedSegment? = null) : Layer {
-        val rows get() = single?.let { listOf(it) } ?: collection.rows
+    class SegmentMap(val collection: SegmentCollection, private val initial: SavedSegment? = null,
+                     val segmentId: String? = initial?.id, val restored: Boolean = false) : Layer {
+        val single get() = initial ?: segmentId?.let { id -> collection.rows.find { it.id == id } }
+        val rows get() = if (segmentId == null) collection.rows else listOfNotNull(single)
     }
     data object Challenges : Layer
     class Challenge(val challenge: GalleryChallenge) : Layer
@@ -98,7 +99,23 @@ internal sealed interface Layer {
             return false
         }
     }
-    class Photos(val photos: List<Photo>, val start: Int, workouts: Map<String, Workout>) : Layer {
+    class Photos(photos: List<Photo>, val start: Int, workouts: Map<String, Workout>,
+                 val activityId: String? = workouts.values.firstOrNull()?.id, val athleteId: String? = null,
+                 val link: Boolean = workouts.isNotEmpty()) : Layer {
+        var photos by mutableStateOf(photos)
+            private set
+        suspend fun reload() {
+            if (athleteId != null) {
+                val overview = AthleteApi.athlete(Person(athleteId, "", null))
+                workouts = overview.photoWorkouts
+                photos = overview.photos
+            } else {
+                val item = ActivityApi.details(Workout.ref(requireNotNull(activityId))).workout
+                if (link) workouts = item.photos.associate { it.url to item }
+                photos = item.photos
+            }
+            check(photos.isNotEmpty())
+        }
         var workouts by mutableStateOf(workouts)
             private set
         override fun find(item: Workout) = workouts.values.find { it.same(item) }
@@ -229,7 +246,8 @@ internal class TimelineState(
     var pending by mutableStateOf<Workout?>(null)
         private set
     var demoChanges by mutableStateOf<Changes?>(null)
-    var trackUploadStatus by mutableStateOf<String?>(null)
+    val uploads = TrackUploadState()
+    val trackUploadStatus get() = uploads.current?.let { "Загрузка ${it.name} (${it.progress}%)…" }
     // Discussion, likers and profiles stack above the feed or the open workout.
     val layers = mutableStateListOf<Layer>()
     val pinned get() = selected != null || layers.isNotEmpty()
@@ -240,11 +258,14 @@ internal class TimelineState(
 
     fun restore(saved: SavedScreens) {
         if (pinned || saved.owner == null || saved.owner != store.ownerId) return
-        selected = saved.selected?.let { store.find(it) ?: it }
+        val routes = try {
+            saved.layers.map { it to it.route.layer(store) }.also { selected = saved.selected?.resolve(store) }
+        } catch (_: RuntimeException) {
+            return
+        }
         outside = selected?.id?.takeIf { saved.outside }
         mapFirst = selected?.takeIf { saved.mapFirst }
-        for (item in saved.layers) {
-            val layer = item.layer(store.ownerId) ?: break
+        for ((item, layer) in routes) {
             screens.restore(layer, item.id)
             layers += layer
         }
@@ -286,60 +307,48 @@ internal class TimelineState(
 
     fun openCreatedActivity(id: String, title: String, sport: String) {
         val known = store.find(Workout.ref(id))
+        val activity = known ?: Workout.ref(id, mine = true, title = title).copy(author = "Вы", sport = sport)
+        // The upload can finish while Tracks or another detail is still open.
+        if (pinned) {
+            openLinkedWorkout(activity)
+            return
+        }
         outside = if (known == null) id else null
         mapFirst = null
-        selected = known ?: Workout(id, "Вы", title, sport, "", emptyList(), 0, 0, mine = true)
+        selected = activity
     }
 
     fun uploadTrackUri(appContext: Context, uri: Uri, expired: () -> Unit) {
-        if (trackUploadStatus != null) return
-        trackUploadStatus = "Чтение файла…"
-        scope.launch {
-            try {
-                val (fileName, bytes) = withContext(Dispatchers.IO) {
-                    val name = runCatching {
-                        appContext.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                            ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
-                    }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() } ?: "track.fit"
-                    val data = appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                        ?: throw TrackUploadException("Не удалось открыть выбранный файл")
-                    if (data.isEmpty()) throw TrackUploadException("Выбранный файл пустой")
-                    name to data
-                }
-                trackUploadStatus = "Загрузка $fileName…"
-                val result = ActivityApi.uploadFitTrack(fileName, bytes) { progress, _ ->
-                    trackUploadStatus = "Загрузка $fileName ($progress%)…"
-                }
-                trackUploadStatus = null
+        scope.launch { upload(UploadFile.picked(appContext, uri), expired) }
+    }
+
+    fun uploadTrack(file: UploadFile, expired: () -> Unit) {
+        scope.launch { upload(file, expired) }
+    }
+
+    private suspend fun upload(file: UploadFile, expired: () -> Unit, retry: UploadUiState.Failed? = null) {
+        val result = try {
+            uploads.upload(file, retry) {
                 store.refreshInBackground(store[FeedType.MINE], expired, forceWeek = true)
-                val label = result.activityName?.takeIf { it.isNotBlank() } ?: "#${result.activityId}"
-                val action = snackbar.showSnackbar(
-                    message = "Тренировка загружена: $label",
-                    actionLabel = "Открыть",
-                    duration = SnackbarDuration.Short
-                )
-                if (action == SnackbarResult.ActionPerformed) {
-                    openCreatedActivity(
-                        result.activityId,
-                        label,
-                        result.activityType?.let { Sport.labels[it] ?: it } ?: "Тренировка"
-                    )
-                }
-            } catch (cancelled: CancellationException) {
-                trackUploadStatus = null
-                throw cancelled
-            } catch (_: LoginRequired) {
-                trackUploadStatus = null
-                expired()
-            } catch (err: Exception) {
-                trackUploadStatus = null
-                val msg = when (err) {
-                    is HttpFailure -> "Ошибка сервера (${err.status})"
-                    is TrackUploadException -> err.message ?: "Ошибка загрузки трека"
-                    else -> err.message ?: "Не удалось загрузить файл"
-                }
-                snackbar.showSnackbar(msg)
+            } ?: return
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: LoginRequired) {
+            expired()
+            return
+        } catch (_: Exception) {
+            val failed = uploads[file.key] as? UploadUiState.Failed ?: return
+            val action = if (failed.canCheckAgain) "Проверить ещё раз" else null
+            if (snackbar.showSnackbar(failed.message, actionLabel = action, duration = SnackbarDuration.Long)
+                == SnackbarResult.ActionPerformed && failed.canCheckAgain) {
+                scope.launch { upload(file, expired, failed) }
             }
+            return
+        }
+        val label = result.activityName?.takeIf { it.isNotBlank() } ?: "#${result.activityId}"
+        if (snackbar.showSnackbar("Тренировка загружена: $label", actionLabel = "Открыть",
+                duration = SnackbarDuration.Short) == SnackbarResult.ActionPerformed) {
+            openCreatedActivity(result.activityId, label, Sport.labels[result.activityType] ?: "Тренировка")
         }
     }
 

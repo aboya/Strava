@@ -24,7 +24,7 @@ internal object Debug {
 
     const val USAGE = "cmd: state | feed [name=mine|following] | more [name=…] | refresh [name=…] | discussion id=A | likers id=A [comment=C] | " +
         "athlete id=P [name=N] | back | fetch_likers id=A | fetch_likers comment=C | probe_athlete id=P | my_profile | profile_tabs | workout_results | " +
-        "segment_check | probe_streams id=A | probe_activity id=A | probe_manual | calendar [id=YEAR] | calendar_open id=A"
+        "segment_map [id=S] [name=starred|created|hidden] | segment_check | probe_streams id=A | probe_activity id=A | probe_manual | calendar [id=YEAR] | calendar_open id=A"
 
     fun log(text: String) {
         if (!BuildConfig.DEBUG) return
@@ -41,6 +41,9 @@ internal object Debug {
                 fun id(key: String) = intent.getStringExtra(key)?.trim()?.also {
                     if (!it.matches(numericId)) log("$key: ожидается число")
                 }?.takeIf { it.matches(numericId) }
+                if (name == "state" && context is MainActivity) {
+                    log("navigation lifecycle=${context.lifecycle.currentState}")
+                }
                 val command = DebugCommand(name, id("id"), id("comment"), intent.getStringExtra("name")?.take(80))
                 if (commands.subscriptionCount.value == 0) return log("Лента не открыта. screen=${screen()}")
                 if (!commands.tryEmit(command)) log("Очередь команд занята")

@@ -474,7 +474,7 @@ internal fun WorkoutScreen(
                         item(key = "summary") {
                             Summary(activity, profile, page == null && !failed, busy, like, likers, comments, timeline.author(activity), timeline::openAthlete,
                                 page?.companions.orEmpty(), { index ->
-                                    timeline.layers += Layer.Photos(activity.photos, index, emptyMap())
+                                    timeline.layers += Layer.Photos(activity.photos, index, emptyMap(), activityId = activity.id)
                                 }, { panes.open(WorkoutPane.Flyby) }) { panes.open(WorkoutPane.Group) }
                         }
                         // Lap means replace the streams without a notice.

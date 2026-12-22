@@ -95,13 +95,20 @@ private fun KeepScreens(state: TimelineState) {
     val owner = state.store.ownerId
     remember(state, owner) {
         if (owner != null && !state.demo) {
-            waiting[0]?.let(SavedScreens::read)?.let(state::restore)
+            val saved = waiting[0]?.let(SavedScreens::read)
+            if (saved != null) state.restore(saved)
+            if (BuildConfig.DEBUG) Debug.log("navigation read chars=${waiting[0]?.length ?: 0} " +
+                "decoded=${saved != null} ownerMatch=${saved?.owner == owner} layers=${state.layers.size}")
             waiting[0] = null
         }
         owner
     }
     DisposableEffect(registry, state) {
-        val entry = registry.registerProvider("screens") { SavedScreens.write(state) ?: waiting[0] }
+        val entry = registry.registerProvider("screens") {
+            val text = SavedScreens.write(state) ?: waiting[0]
+            if (BuildConfig.DEBUG) Debug.log("navigation write chars=${text?.length ?: 0}")
+            text
+        }
         onDispose { entry.unregister() }
     }
 }
@@ -160,7 +167,7 @@ private fun LayerScreen(session: Session, state: TimelineState, layer: Layer) {
     BackHandler { state.pop() }
     when (layer) {
         Layer.Maps -> MapsScreen(state, session::expired)
-        Layer.Tracks -> dev.stride.reader.record.TracksScreen(state::pop)
+        Layer.Tracks -> dev.stride.reader.record.TracksScreen(state, session::expired)
         Layer.ManualWorkout -> ManualWorkoutScreen(state, session::expired)
         Layer.StravaSettings -> StravaSettingsScreen(state, session::expired)
         Layer.Gear -> GearScreen(state, session::expired)
@@ -206,7 +213,17 @@ private fun LayerScreen(session: Session, state: TimelineState, layer: Layer) {
         is Layer.Likers -> LikersScreen(if (layer.reply) "Лайки комментария" else "Лайки",
             { state.people(layer.source) }, session::expired, state::pop, state::openAthlete)
         is Layer.Athlete -> AthleteScreen(layer, state, session::expired)
-        is Layer.Photos -> PhotoViewer(layer, state)
+        is Layer.Photos -> if (layer.photos.isNotEmpty()) PhotoViewer(layer, state) else {
+            val album = retain("album") { Section<Unit>() }
+            LoadOnce("album.load", album.version) { album.load(session::expired) { layer.reload() } }
+            Overlay {
+                TopBar("Фото", state::pop)
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    if (album.failed) RetryButton("Не удалось загрузить фото", album.failure) { album.reload() }
+                    else CircularProgressIndicator()
+                }
+            }
+        }
     }
 }
 

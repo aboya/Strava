@@ -138,11 +138,38 @@ class OpenScreensTest {
         assertEquals(effort.start, restored.start)
     }
 
-    @Test fun screensAboveOneThatCannotBeSavedAreDropped() {
+    @Test fun segmentMapAndScreensAboveItAreRestored() {
         val before = state().openAll()
-        before.layers.add(1, Layer.SegmentMap(SegmentCollection(SegmentTab.STARRED)))
+        before.layers.add(1, Layer.SegmentMap(SegmentCollection(SegmentTab.CREATED), segmentId = "45"))
         val saved = requireNotNull(SavedScreens.read(requireNotNull(SavedScreens.write(before))))
-        assertEquals(listOf("clubs"), saved.layers.map { it.kind })
+        val after = state()
+        after.restore(saved)
+        assertEquals(before.layers.map { it::class }, after.layers.map { it::class })
+        val map = after.layers[1] as Layer.SegmentMap
+        assertEquals(SegmentTab.CREATED, map.collection.tab)
+        assertEquals("45", map.segmentId)
+        assertTrue(map.restored)
+    }
+
+    @Test fun uploadedActivityOpensAboveTracksAndBackReturnsToTracks() {
+        val timeline = state()
+        timeline.layers += Layer.Tracks
+        timeline.openCreatedActivity("701", "Новая", "Бег")
+        val detail = timeline.layers.last() as Layer.Detail
+        assertEquals("701", detail.workout.id)
+        assertTrue(detail.workout.mine)
+        assertNull(timeline.selected)
+        val restored = state().apply {
+            restore(requireNotNull(SavedScreens.read(requireNotNull(SavedScreens.write(timeline)))))
+        }
+        assertEquals("701", (restored.layers.last() as Layer.Detail).workout.id)
+        restored.pop()
+        assertSame(Layer.Tracks, restored.layers.single())
+        timeline.pop()
+        timeline.pop()
+        timeline.openCreatedActivity("701", "Новая", "Бег")
+        assertEquals("701", timeline.selected?.id)
+        assertTrue(timeline.layers.isEmpty())
     }
 
     @Test fun stackOfAnotherAccountIsNotOpened() {
@@ -164,7 +191,10 @@ class OpenScreensTest {
         before.layers += Layer.Clubs
         before.layers += Layer.Discussion(run.copy(description = "а".repeat(200_000)))
         val text = requireNotNull(SavedScreens.write(before))
-        assertTrue(text.length <= 100_000)
+        assertTrue(text.length < 1_000)
+        val restored = state().apply { restore(requireNotNull(SavedScreens.read(text))) }
+        assertEquals("700", restored.discussion?.id)
+        assertEquals("Свежий", restored.discussion?.title)
         assertNotNull(SavedScreens.read(text))
         assertNull(SavedScreens.read("{\"schema\":1,\"layers\":[]}"))
         assertNull(SavedScreens.read("не json"))

@@ -53,7 +53,7 @@ private fun ListStatus(error: String?, empty: Boolean, more: Boolean, message: S
 @Composable
 internal fun SavedSegmentsScreen(state: TimelineState, expired: () -> Unit) {
     val tabs = retain("tabs") { SegmentTab.entries.map { SegmentCollection(it) } }
-    var selected by retain("selected") { mutableIntStateOf(0) }
+    var selected by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(0) }
     val current = tabs[selected]
     val stars = LocalSegmentStars.current
     // Let an open tab finish paging while another tab is selected.

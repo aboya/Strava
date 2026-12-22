@@ -76,7 +76,8 @@ internal fun ManualWorkoutScreen(state: TimelineState, expired: () -> Unit) {
     var date by rememberSaveable { mutableStateOf(LocalDate.now()) }
     var time by rememberSaveable { mutableStateOf(LocalTime.now().withSecond(0).withNano(0)) }
     var description by rememberSaveable { mutableStateOf("") }
-    var visibility by rememberSaveable { mutableStateOf("everyone") }
+    var chosenVisibility by rememberSaveable { mutableStateOf<String?>(null) }
+    val visibility = form?.visibilityFor(chosenVisibility).orEmpty()
 
     var showDatePicker by remember { mutableStateOf(false) }
     var showTimePicker by remember { mutableStateOf(false) }
@@ -106,7 +107,6 @@ internal fun ManualWorkoutScreen(state: TimelineState, expired: () -> Unit) {
     LaunchedEffect(form) {
         val loaded = form ?: return@LaunchedEffect
         if (sport !in loaded.sports && loaded.sports.isNotEmpty()) sport = loaded.sports.first()
-        if (loaded.audiences.isNotEmpty() && visibility !in loaded.audiences) visibility = loaded.defaultVisibility
     }
 
     val hours = hoursText.toIntOrNull() ?: 0
@@ -350,7 +350,7 @@ internal fun ManualWorkoutScreen(state: TimelineState, expired: () -> Unit) {
                     }
                     if (audienceOptions.isNotEmpty()) {
                         Choice("Кто видит тренировку", visibility, audienceOptions, visibilityNames, !saving) {
-                            visibility = it
+                            chosenVisibility = it
                         }
                     }
                     CompactTextField(

@@ -92,6 +92,7 @@ internal object ClubApi : ClubRequests, ClubsRequests {
     }
 
     override suspend fun recentActivities(clubId: String, cursor: Cursor?): Feed {
+        val receipt = ActivityStore.request()
         val url = if (cursor == null) {
             "$ORIGIN/clubs/$clubId/recent_activity"
         } else {
@@ -104,7 +105,7 @@ internal object ClubApi : ClubRequests, ClubsRequests {
         }
         val body = html(url, "$ORIGIN/clubs/$clubId/recent_activity")
         return withContext(Dispatchers.Default) { ClubParser.recentActivities(body, clubId) }
-            .also { ActivityStore.remember(it.workouts) }
+            .also { ActivityStore.remember(receipt, it.workouts) }
     }
 
     override suspend fun posts(clubId: String, cursor: Cursor?, athleteId: String?): ClubPostsPage {

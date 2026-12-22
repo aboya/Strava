@@ -21,6 +21,7 @@ import dev.stride.reader.record.TrackFilter
 import dev.stride.reader.record.TrackLogWriter
 import dev.stride.reader.record.TrackSourceSelector
 import dev.stride.reader.record.TrackUploadParser
+import dev.stride.reader.record.UploadFile
 import dev.stride.reader.record.WorkoutSport
 import dev.stride.reader.record.buildRecordingNotificationContent
 import dev.stride.reader.record.computeRunSplits
@@ -444,7 +445,7 @@ class RecordTest {
         assertEquals("form-fallback-token", TrackUploadParser.parseCsrfToken(formOnlyHtml))
 
         val payload = byteArrayOf(0x0E, 0x10, 0x2E, 0x46, 0x49, 0x54)
-        val body = TrackUploadParser.buildUploadBody("token-abc-123", "sample.fit", payload)
+        val body = TrackUploadParser.buildUploadBody("token-abc-123", UploadFile("1", "sample.fit", payload.size.toLong()) { payload.inputStream() })
         val buf = Buffer()
         body.writeTo(buf)
         val rawBody = buf.readUtf8()

@@ -18,19 +18,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import dev.stride.reader.HttpFailure
-import dev.stride.reader.LoginRequired
+import dev.stride.reader.TimelineState
 import dev.stride.reader.Orange
 import dev.stride.reader.R
 import dev.stride.reader.Route
 import dev.stride.reader.RouteMap
 import dev.stride.reader.TopBar
-import dev.stride.reader.activity.ActivityApi
 import dev.stride.reader.geoPoint
 import dev.stride.reader.rememberTileSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -83,51 +80,16 @@ internal fun computeRunSplits(records: List<FitRecord>, splitMeters: Double = 10
     return splits
 }
 
-private sealed interface UploadUiState {
-    data object Idle : UploadUiState
-    data class Uploading(val progress: Int) : UploadUiState
-    data class Uploaded(val activityId: String, val activityName: String?) : UploadUiState
-    data class Failed(val message: String) : UploadUiState
-}
-
 @Composable
-internal fun TracksScreen(onBack: () -> Unit) {
+internal fun TracksScreen(timeline: TimelineState, expired: () -> Unit) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val snackbarHostState = remember { SnackbarHostState() }
+    val onBack = timeline::pop
     var files by remember { mutableStateOf<List<FitFileRef>>(emptyList()) }
     var loadingList by remember { mutableStateOf(true) }
     var selectedRef by remember { mutableStateOf<FitFileRef?>(null) }
     var selectedSummary by remember { mutableStateOf<FitSummary?>(null) }
     var loadError by remember { mutableStateOf<String?>(null) }
-    var uploadStates by remember { mutableStateOf<Map<String, UploadUiState>>(emptyMap()) }
-
-    fun startUpload(ref: FitFileRef) {
-        if (uploadStates[ref.displayName] is UploadUiState.Uploading) return
-        uploadStates = uploadStates + (ref.displayName to UploadUiState.Uploading(0))
-        scope.launch {
-            runCatching {
-                val bytes = withContext(Dispatchers.IO) { FitStorage.readBytes(context, ref) }
-                ActivityApi.uploadFitTrack(ref.displayName, bytes) { progress, _ ->
-                    uploadStates = uploadStates + (ref.displayName to UploadUiState.Uploading(progress))
-                }
-            }.onSuccess { result ->
-                uploadStates = uploadStates + (ref.displayName to UploadUiState.Uploaded(result.activityId, result.activityName))
-                val label = result.activityName?.takeIf { it.isNotBlank() } ?: "#${result.activityId}"
-                snackbarHostState.showSnackbar("Трек загружен: $label")
-            }.onFailure { err ->
-                if (err is CancellationException) throw err
-                val msg = when (err) {
-                    is LoginRequired -> "Требуется вход в Strava"
-                    is HttpFailure -> "Ошибка сервера (${err.status})"
-                    is TrackUploadException -> err.message ?: "Ошибка загрузки трека"
-                    else -> err.message ?: "Не удалось загрузить трек"
-                }
-                uploadStates = uploadStates + (ref.displayName to UploadUiState.Failed(msg))
-                snackbarHostState.showSnackbar(msg)
-            }
-        }
-    }
+    fun startUpload(ref: FitFileRef) = timeline.uploadTrack(ref.uploadFile(context), expired)
 
     LaunchedEffect(Unit) {
         loadingList = true
@@ -152,6 +114,7 @@ internal fun TracksScreen(onBack: () -> Unit) {
         }.onSuccess { summary ->
             selectedSummary = summary
         }.onFailure { err ->
+            if (err is CancellationException) throw err
             loadError = err.message ?: "Не удалось прочитать FIT-файл"
         }
     }
@@ -160,10 +123,7 @@ internal fun TracksScreen(onBack: () -> Unit) {
         if (selectedRef != null) selectedRef = null else onBack()
     }
 
-    Scaffold(
-        modifier = Modifier.fillMaxSize(),
-        snackbarHost = { SnackbarHost(snackbarHostState) }
-    ) { innerPadding ->
+    Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
         Surface(Modifier.fillMaxSize().padding(innerPadding)) {
             val activeRef = selectedRef
             if (activeRef != null) {
@@ -171,7 +131,7 @@ internal fun TracksScreen(onBack: () -> Unit) {
                     ref = activeRef,
                     summary = selectedSummary,
                     error = loadError,
-                    uploadState = uploadStates[activeRef.displayName] ?: UploadUiState.Idle,
+                    uploadState = timeline.uploads[activeRef.uploadKey],
                     onBack = { selectedRef = null },
                     onUpload = { startUpload(activeRef) },
                     onShare = { FitStorage.share(context, activeRef) }
@@ -193,8 +153,8 @@ internal fun TracksScreen(onBack: () -> Unit) {
                         else -> {
                             val dateFmt = remember { SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault()) }
                             LazyColumn(Modifier.fillMaxSize()) {
-                                items(files, key = { it.displayName }) { ref ->
-                                    val upState = uploadStates[ref.displayName] ?: UploadUiState.Idle
+                                items(files, key = { it.uploadKey }) { ref ->
+                                    val upState = timeline.uploads[ref.uploadKey]
                                     Row(
                                         Modifier.fillMaxWidth()
                                             .clickable { selectedRef = ref }

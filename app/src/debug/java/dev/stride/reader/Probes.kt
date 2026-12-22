@@ -23,7 +23,14 @@ private const val PAGE_SIZE = 200
 internal suspend fun probe(arg: (String) -> String?): Map<String, Any?> {
     fun id(key: String) = arg(key)?.takeIf(flybyId::matches) ?: throw BadProbe(key)
     fun offset() = arg("offset")?.let { it.toIntOrNull()?.takeIf { n -> n >= 0 } ?: throw BadProbe("offset") } ?: 0
-    if (arg("cmd") == "refactor") return refactorProbe(requireNotNull(probeAppContext).cacheDir)
+    if (arg("cmd") == "refactor") {
+        val app = requireNotNull(probeAppContext)
+        return when (arg("source")) {
+            null -> refactorProbe(app.cacheDir)
+            "storage" -> fitStorageProbe(app)
+            else -> throw BadProbe("source")
+        }
+    }
     if (arg("cmd") == "week") {
         val sports = arg("sports")?.split(",")?.map { key ->
             WeekSport.entries.find { it.name.lowercase() == key } ?: throw BadProbe("sports")
@@ -647,7 +654,7 @@ internal fun manualProbeReport(
         seconds = 0,
         distanceKm = 5.0,
         description = "",
-        visibility = if ("only_me" in form.audiences) "only_me" else form.defaultVisibility
+        visibility = if (createdActivityId == null) form.visibilityFor(null) else "only_me"
     )
     val body = form.buildBody(draft)
     val bodyMap = (0 until body.size).associate { i -> body.name(i) to body.value(i) }
@@ -684,6 +691,8 @@ internal fun manualProbeReport(
         "visibilityFieldName" to form.visibilityFieldName,
         "audiences" to form.audiences,
         "defaultVisibility" to form.defaultVisibility,
+        "accountVisibility" to form.accountVisibility,
+        "initialVisibility" to form.visibilityFor(null),
         "preservedKeys" to form.preserved.map { it.first },
         "bodyKeys" to (0 until body.size).map { i -> body.name(i) },
         "formatted" to safeKeys.associateWith { bodyMap[it] }
@@ -700,6 +709,7 @@ private suspend fun manualProbe(sportArg: String?, source: String?): Map<String,
     val date = LocalDate.now()
     val time = LocalTime.of(12, 30)
     if (!send) return manualProbeReport(form, sportArg, date, time)
+    if ("only_me" !in form.audiences || form.visibilityFieldName == null) throw BadProbe("only_me")
     val resolvedSport = if (sportArg == null) {
         form.sports.firstOrNull { it == "Run" } ?: form.sports.firstOrNull() ?: "Run"
     } else {
@@ -715,7 +725,7 @@ private suspend fun manualProbe(sportArg: String?, source: String?): Map<String,
         seconds = 0,
         distanceKm = 5.0,
         description = "",
-        visibility = if ("only_me" in form.audiences) "only_me" else form.defaultVisibility
+        visibility = "only_me"
     )
     val activityId = ActivityApi.createManualWorkout(form, draft)
     return manualProbeReport(form, resolvedSport, date, time, createdActivityId = activityId)

@@ -61,6 +61,13 @@ class ManualWorkoutTest {
         assertTrue(form.timeUse12Hour)
         assertTrue(form.useSplitDurationFields)
         assertEquals(listOf("everyone", "only_me"), form.audiences)
+        val privateForm = form.copy(defaultVisibility = "only_me")
+        assertEquals("only_me", privateForm.visibilityFor(null))
+        assertEquals("everyone", privateForm.visibilityFor("everyone"))
+        val fromSettings = form.copy(accountVisibility = "only_me")
+        assertEquals("only_me", fromSettings.visibilityFor(null))
+        assertEquals("everyone", fromSettings.visibilityFor("everyone"))
+        assertEquals(form.defaultVisibility, form.copy(accountVisibility = "unsupported").visibilityFor(null))
 
         val draft = ManualWorkoutDraft(
             title = "",

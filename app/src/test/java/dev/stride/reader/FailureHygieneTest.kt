@@ -29,7 +29,6 @@ class FailureHygieneTest {
         "dev/stride/reader/StravaClient.kt" to 1,
         "dev/stride/reader/StravaLogin.kt" to 2,
         "dev/stride/reader/StravaSettings.kt" to 6,
-        "dev/stride/reader/TimelineState.kt" to 1,
         "dev/stride/reader/Training.kt" to 1,
         "dev/stride/reader/VpnTransport.kt" to 3,
         "dev/stride/reader/activity/ManualWorkout.kt" to 1,

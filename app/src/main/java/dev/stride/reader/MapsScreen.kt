@@ -204,6 +204,11 @@ private fun RowScope.SegmentMapStatus(map: Layer.SegmentMap, browser: MapBrowser
     var loading by remember(retry) { mutableStateOf(true) }
     LaunchedEffect(map, retry) {
         guarded(browser.expired) {
+            if (map.restored && !collection.complete) {
+                collection.rows = loadSegmentList(collection.tab)
+                check(map.segmentId == null || map.single != null) { "Сегмент больше не в списке" }
+                collection.complete = true
+            }
             snapshotFlow { map.rows }.collect { rows ->
                 loading = true
                 loadSegmentTracks(rows.filter { it.id !in collection.tracks }, { row, data, error ->
@@ -227,7 +232,7 @@ private fun RowScope.SegmentMapStatus(map: Layer.SegmentMap, browser: MapBrowser
     val count = lines.size
     val visible = if (browser.sport == ExploreSport.ALL) count else lines.count { it.sport == browser.sport.wire }
     val error = failure ?: collection.error.takeIf { map.single == null }
-    val pending = loading || map.single == null && !collection.complete && collection.error == null
+    val pending = loading || failure == null && map.single == null && !collection.complete && collection.error == null
     Surface(modifier = Modifier.weight(1f), shape = CircleShape, shadowElevation = 3.dp) {
         Row(Modifier.height(42.dp).clickable(enabled = !pending && error != null) {
             if (collection.error != null) collection.retry++

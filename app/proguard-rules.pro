@@ -36,6 +36,8 @@
 -keep class dev.stride.reader.TrainingStat { <fields>; <init>(...); }
 
 -keep class dev.stride.reader.SavedScreens { <fields>; <init>(...); }
+-keep class dev.stride.reader.WorkoutTarget { <fields>; <init>(...); }
+-keep class dev.stride.reader.ScreenRoute$* { *; }
 -keep class dev.stride.reader.SavedLayer { <fields>; <init>(...); }
 -keep class dev.stride.reader.SegmentEffort { <fields>; <init>(...); }
 -keep class dev.stride.reader.ClubSummary { <fields>; <init>(...); }

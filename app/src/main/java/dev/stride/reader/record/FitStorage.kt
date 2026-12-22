@@ -142,8 +142,9 @@ internal object FitStorage {
                 MediaStore.Downloads.SIZE,
                 MediaStore.Downloads.DATE_MODIFIED
             )
-            val selection = "${MediaStore.Downloads.RELATIVE_PATH} LIKE ? AND ${MediaStore.Downloads.DISPLAY_NAME} LIKE ?"
-            val args = arrayOf("%$SUBFOLDER%", "%.fit")
+            val selection = "${MediaStore.Downloads.RELATIVE_PATH} = ? AND ${MediaStore.Downloads.DISPLAY_NAME} LIKE ? " +
+                "AND ${MediaStore.Downloads.IS_PENDING} = 0"
+            val args = arrayOf("${Environment.DIRECTORY_DOWNLOADS}/$SUBFOLDER/", "%.fit")
             val sort = "${MediaStore.Downloads.DATE_MODIFIED} DESC"
             context.contentResolver.query(
                 MediaStore.Downloads.EXTERNAL_CONTENT_URI, projection, selection, args, sort
@@ -188,8 +189,9 @@ internal object FitStorage {
                 MediaStore.Downloads.SIZE,
                 MediaStore.Downloads.DATE_MODIFIED
             )
-            val selection = "${MediaStore.Downloads.RELATIVE_PATH} LIKE ? AND ${MediaStore.Downloads.DISPLAY_NAME} LIKE ?"
-            val args = arrayOf("%$SUBFOLDER%", "%.fit")
+            val selection = "${MediaStore.Downloads.RELATIVE_PATH} = ? AND ${MediaStore.Downloads.DISPLAY_NAME} LIKE ? " +
+                "AND ${MediaStore.Downloads.IS_PENDING} = 0"
+            val args = arrayOf("${Environment.DIRECTORY_DOWNLOADS}/$SUBFOLDER/", "%.fit")
             val sort = "${MediaStore.Downloads.DATE_MODIFIED} DESC"
             context.contentResolver.query(
                 MediaStore.Downloads.EXTERNAL_CONTENT_URI, projection, selection, args, sort
@@ -213,16 +215,6 @@ internal object FitStorage {
                     val shareUri = FileProvider.getUriForFile(context, "${context.packageName}.gpx", it)
                     FitFileRef(it.name, shareUri, it, it.length(), it.lastModified())
                 } ?: emptyList()
-        }
-    }
-
-    fun readBytes(context: Context, ref: FitFileRef): ByteArray {
-        return if (ref.file != null) {
-            ref.file.readBytes()
-        } else {
-            val uri = requireNotNull(ref.uri) { "FIT-файл недоступен" }
-            context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                ?: error("Не удалось прочитать FIT-файл")
         }
     }
 

@@ -13,6 +13,27 @@ class ActivityStoreTest {
     @Before fun fresh() = ActivityStore.use(MemoryActivityTable())
     @After fun reset() = ActivityStore.use(MemoryActivityTable())
 
+    @Test fun oldReadsLoseOnlyToAnEditOfTheSameId() = runBlocking {
+        val old = ActivityStore.request()
+        val edit = listOf(ActivityFacts("1", true))
+        ActivityStore.rememberFacts(old, edit, confirmedEdit = true)
+        val rows = listOf(ActivityFacts("1", false), ActivityFacts("2", false))
+        ActivityStore.rememberFacts(old, rows)
+        assertEquals(true, ActivityStore.get("1")?.race)
+        assertEquals(false, ActivityStore.get("2")?.race)
+        ActivityStore.rememberFacts(ActivityStore.request(), rows)
+        assertEquals(false, ActivityStore.get("1")?.race)
+    }
+
+    @Test fun clearedAccountRejectsInFlightFacts() = runBlocking {
+        val old = ActivityStore.request()
+        ActivityStore.clear()
+        assertThrows(StaleSession::class.java) {
+            runBlocking { ActivityStore.rememberFacts(old, listOf(ActivityFacts("1", true))) }
+        }
+        assertNull(ActivityStore.get("1"))
+    }
+
     @Test fun unknownKeepsKnownAndExplicitFalseReplacesTrue() = runBlocking {
         val start = ActivityStore.changes.value
         assertEquals(2, ActivityStore.record(listOf(ActivityFacts("10", true), ActivityFacts("11")), now = 5_000))

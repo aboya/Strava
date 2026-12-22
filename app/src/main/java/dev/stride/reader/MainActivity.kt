@@ -59,6 +59,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (BuildConfig.DEBUG) Debug.log("navigation created restoredBundle=${savedInstanceState != null}")
         session.attach(this)
         session.startup()
         debug = if (BuildConfig.DEBUG) Debug.register(this) { session.screen } else null
@@ -67,6 +68,11 @@ class MainActivity : ComponentActivity() {
                 Surface(Modifier.fillMaxSize()) { Stride(session, window) }
             }
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (BuildConfig.DEBUG) Debug.log("navigation saved layers=${session.timeline.layers.size}")
     }
 
     override fun onDestroy() {

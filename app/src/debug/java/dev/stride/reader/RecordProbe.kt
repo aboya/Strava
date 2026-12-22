@@ -29,6 +29,8 @@ import dev.stride.reader.record.SensorStore
 import dev.stride.reader.record.TrackRecorder
 import dev.stride.reader.record.TrackRecorderService
 import dev.stride.reader.record.TrackUploadParser
+import dev.stride.reader.record.TrackUploadState
+import dev.stride.reader.record.uploadFile
 import kotlinx.coroutines.delay
 import java.io.File
 import java.io.InputStream
@@ -114,6 +116,7 @@ internal fun recordProbe(context: Context): Map<String, Any?> {
                 "name" to ref.displayName,
                 "sizeBytes" to ref.sizeBytes,
                 "crcValid" to latestSummary?.crcValid,
+                "readStatus" to latestSummary?.status?.name,
                 "wasFinalized" to latestSummary?.wasFinalized,
                 "sport" to latestSummary?.sport?.name,
                 "records" to recs.size,
@@ -141,24 +144,24 @@ internal suspend fun uploadTrackProbe(context: Context, offset: Int, source: Str
     }
     val files = FitStorage.listFiles(context, limit = (offset + 1).coerceAtLeast(10))
     val ref = files.getOrNull(offset) ?: throw BadProbe("offset")
-    val bytes = FitStorage.readBytes(context, ref)
+    val file = ref.uploadFile(context)
     return if (!send) {
         val csrf = ActivityApi.fetchUploadCsrf()
-        val body = TrackUploadParser.buildUploadBody(csrf, ref.displayName, bytes)
+        val body = TrackUploadParser.buildUploadBody(csrf, file)
         mapOf(
             "mode" to "draft",
             "index" to offset,
             "fileCount" to files.size,
-            "fileSizeBytes" to bytes.size,
+            "fileSizeBytes" to file.size,
             "hasCsrf" to csrf.isNotBlank(),
             "multipartBytes" to body.contentLength()
         )
     } else {
-        val result = ActivityApi.uploadFitTrack(ref.displayName, bytes)
+        val result = requireNotNull(TrackUploadState().upload(file))
         mapOf(
             "mode" to "send",
             "index" to offset,
-            "fileSizeBytes" to bytes.size,
+            "fileSizeBytes" to file.size,
             "uploadId" to result.uploadId,
             "activityId" to result.activityId,
             "activityType" to result.activityType

@@ -20,8 +20,11 @@ internal object AthleteApi {
         return withContext(Dispatchers.Default) { parse(body) }
     }
 
-    suspend fun athlete(person: Person) = athleteData(person, "") { AthleteParser.overview(it, person.id) }
-        .also { ActivityStore.remember(it.graph?.workouts.orEmpty() + it.photoWorkouts.values) }
+    suspend fun athlete(person: Person): AthleteOverview {
+        val receipt = ActivityStore.request()
+        return athleteData(person, "") { AthleteParser.overview(it, person.id) }
+            .also { ActivityStore.remember(receipt, it.graph?.workouts.orEmpty() + it.photoWorkouts.values) }
+    }
 
     internal fun followRequestBody(targetId: AthleteId, viewerId: AthleteId): String {
         return JsonObject().apply {
@@ -76,10 +79,12 @@ internal object AthleteApi {
         return FollowStatus.NotFollowing
     }
 
-    suspend fun interval(person: Person, previous: Graph, choice: IntervalChoice) =
-        athleteData(person, choice.path(previous.choice) + "&_=" + System.currentTimeMillis(), true) {
+    suspend fun interval(person: Person, previous: Graph, choice: IntervalChoice): Graph {
+        val receipt = ActivityStore.request()
+        return athleteData(person, choice.path(previous.choice) + "&_=" + System.currentTimeMillis(), true) {
             AthleteParser.interval(it, person.id, previous, choice)
-        }.also { ActivityStore.remember(it.workouts) }
+        }.also { ActivityStore.remember(receipt, it.workouts) }
+    }
 
     suspend fun trophies(person: Person) =
         athleteData(person, "/trophy-case", client = StravaClient.trophyHttp, parse = AthleteTabs::trophies)

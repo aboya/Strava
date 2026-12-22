@@ -28,7 +28,7 @@ internal data class ManualWorkoutDraft(
     val seconds: Int,
     val distanceKm: Double,
     val description: String = "",
-    val visibility: String = "everyone"
+    val visibility: String? = null
 ) {
     val totalSeconds: Int get() = (hours.coerceAtLeast(0) * 3600) + (minutes.coerceAtLeast(0) * 60) + seconds.coerceAtLeast(0)
 }
@@ -58,8 +58,12 @@ internal data class ManualWorkoutForm(
     val minutesFieldName: String,
     val secondsFieldName: String,
     val elapsedFieldName: String,
-    val preserved: List<Pair<String, String>>
+    val preserved: List<Pair<String, String>>,
+    val accountVisibility: String? = null
 ) {
+    fun visibilityFor(choice: String?): String = choice?.takeIf { it in audiences }
+        ?: accountVisibility?.takeIf { it in audiences } ?: defaultVisibility
+
     fun buildBody(draft: ManualWorkoutDraft): FormBody {
         val totalSec = draft.totalSeconds
         require(totalSec > 0) { "Укажите длительность тренировки" }
@@ -72,7 +76,7 @@ internal data class ManualWorkoutForm(
         val normSeconds = totalSec % 60
         val resolvedTitle = draft.title.trim().ifEmpty { ManualWorkoutParser.defaultTitleForSport(draft.sport) }
         val resolvedSport = draft.sport.takeIf { it in sports } ?: sports.firstOrNull() ?: "Run"
-        val resolvedVisibility = draft.visibility.takeIf { it in audiences } ?: defaultVisibility
+        val resolvedVisibility = visibilityFor(draft.visibility)
 
         val formattedDateIso = draft.date.format(DateTimeFormatter.ISO_LOCAL_DATE) + "T00:00:00.000Z"
         val formattedDate = draft.date.format(DateTimeFormatter.ofPattern(datePattern, Locale.US))

@@ -11,7 +11,11 @@ class RefactorTest {
     @Test fun diagnosticCoversTheSameCodeAsTheApp() = runBlocking {
         val result = refactorProbe(java.io.File(System.getProperty("java.io.tmpdir")))
         for (key in listOf("cacheIsolated", "race", "keptSportCode", "sharedEdit", "deleted",
+            "keptConfirmedEdit", "staleAccountRejected", "stackRestored", "failedFitPreserved", "fitReplaced",
             "crcValid", "writeErrorRetained")) assertEquals(key, true, result[key])
+        assertEquals(true, result["opensAboveTracks"])
+        assertEquals(mapOf("posts" to 1, "polls" to 2, "completed" to true, "refreshes" to 1,
+            "retryAvailable" to true, "staleRetryIgnored" to true), result["upload"])
         assertNull(result["reportedRace"])
         assertEquals(1234.0, result["distanceMeters"])
         assertEquals(listOf("training.row"), result["skipped"])

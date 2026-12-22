@@ -1,97 +1,139 @@
 package dev.stride.reader
 
+import com.google.gson.JsonDeserializer
+import com.google.gson.JsonParseException
+import com.google.gson.JsonSerializer
 import java.lang.reflect.Modifier
 
-/**
- * The open screens as text in the saved state of the Activity. Android gives it back after it killed the process
- * in the background. Loaded data is not in it: a restored screen loads again.
- */
-internal class SavedScreens(val schema: Int, val owner: String?, val selected: Workout?, val outside: Boolean,
+// Screen arguments only. The website does not always return the sport on a detail page.
+internal class WorkoutTarget(val id: String, val mine: Boolean, val sport: String, val sportCode: String?,
+                             val athleteId: String?, val date: String) {
+    fun resolve(store: FeedStore): Workout {
+        val ref = Workout.ref(ActivityId(id).value, mine).copy(sport = sport, sportCode = sportCode,
+            athleteId = athleteId, date = date)
+        return store.workouts.current(store.find(ref) ?: ref) ?: ref
+    }
+
+    companion object {
+        fun of(item: Workout) = item.id?.let {
+            WorkoutTarget(it, item.mine, item.sport, item.sportCode, item.athleteId, item.date)
+        }
+    }
+}
+
+internal class SavedScreens(val schema: Int, val owner: String?, val selected: WorkoutTarget?, val outside: Boolean,
                             val mapFirst: Boolean, val layers: List<SavedLayer>) {
     companion object {
-        // The saved state of all windows together must stay below the binder limit of 1 MB.
+        private const val VERSION = 2
         private const val LIMIT = 100_000
-
-        // See FeedCache.schema: text written by another build of the app is not read.
-        private val layout = layoutOf(SavedScreens::class.java, SavedLayer::class.java, Workout::class.java,
-            Metric::class.java, Photo::class.java, Comment::class.java, Person::class.java, Challenge::class.java,
-            Position::class.java, SegmentEffort::class.java, ClubSummary::class.java, GalleryChallenge::class.java,
-            ActivityStats::class.java, Award::class.java, Highlight::class.java).hashCode()
+        // Explicit allowlist. No class is loaded from a name supplied by saved state.
+        private val types = listOf(ScreenRoute.Page::class.java, ScreenRoute.Detail::class.java,
+            ScreenRoute.Discussion::class.java, ScreenRoute.Athlete::class.java, ScreenRoute.Club::class.java,
+            ScreenRoute.Challenge::class.java, ScreenRoute.Likers::class.java, ScreenRoute.Album::class.java,
+            ScreenRoute.SegmentMap::class.java, ScreenRoute.Segment::class.java, ScreenRoute.Comparison::class.java)
+            .associateBy { it.simpleName }
+        private val layout = layoutOf(SavedScreens::class.java, SavedLayer::class.java, WorkoutTarget::class.java,
+            Person::class.java, SegmentEffort::class.java, ClubSummary::class.java, GalleryChallenge::class.java,
+            *types.values.toTypedArray())
+        private val schema = "$VERSION/$layout".hashCode()
+        private val gson = storedGson.newBuilder()
+            .registerTypeAdapter(ScreenRoute::class.java, JsonSerializer<ScreenRoute> { route, _, context ->
+                context.serialize(route, route.javaClass).asJsonObject.apply { addProperty("type", route.javaClass.simpleName) }
+            })
+            .registerTypeAdapter(ScreenRoute::class.java, JsonDeserializer<ScreenRoute> { json, _, context ->
+                val type = types[json.asJsonObject.field("type")] ?: throw JsonParseException("Unknown route")
+                context.deserialize<ScreenRoute>(json, type)
+            }).create()
 
         fun write(state: TimelineState): String? {
             if (state.demo || !state.pinned) return null
-            // Everything above a screen that cannot be saved is lost with it.
-            val layers = state.layers.map { SavedLayer.of(it, state.screens.entry(it).id) }
-                .takeWhile { it != null }.filterNotNull()
-            val selected = state.selected
-            for (count in layers.size downTo 0) {
-                val text = storedGson.toJson(SavedScreens(layout, state.store.ownerId, selected, state.outside != null,
-                    selected != null && state.mapFirst?.same(selected) == true, layers.take(count)))
-                if (text.length <= LIMIT) return text
+            val layers = state.layers.map { layer ->
+                val route = ScreenRoute.of(layer) ?: return null
+                SavedLayer(state.screens.entry(layer).id, route)
             }
-            return null
+            val selected = state.selected
+            val target = selected?.let { WorkoutTarget.of(it) ?: return null }
+            val text = gson.toJson(SavedScreens(schema, state.store.ownerId, target, state.outside != null,
+                selected != null && state.mapFirst?.same(selected) == true, layers))
+            return text.takeIf { it.length <= LIMIT }
         }
 
         fun read(text: String): SavedScreens? = try {
-            storedGson.fromJson(text, SavedScreens::class.java)?.takeIf { it.schema == layout }
-        } catch (_: com.google.gson.JsonParseException) {
+            gson.fromJson(text, SavedScreens::class.java)?.takeIf { it.schema == schema && it.layers.all { entry ->
+                !entry.id.isNullOrBlank() && types.containsKey(entry.route.javaClass.simpleName)
+            } }
+        } catch (_: RuntimeException) {
             null
         }
     }
 }
 
-// One class for all kinds: only the fields of the kind are filled.
-internal class SavedLayer(
-    val id: String, val kind: String,
-    val workout: Workout? = null, val flag: Boolean = false, val mapFirst: Boolean = false,
-    val person: Person? = null, val club: ClubSummary? = null, val challenge: GalleryChallenge? = null,
-    val target: String? = null, val sport: String? = null, val efforts: List<SegmentEffort>? = null,
-    val mine: Boolean = false,
-    val photos: List<Photo>? = null, val start: Int = 0, val workouts: Map<String, Workout>? = null
-) {
-    fun layer(owner: String?): Layer? = when (kind) {
-        "detail" -> workout?.let { Layer.Detail(it, flag, mapFirst) }
-        "discussion" -> workout?.let { Layer.Discussion(it) }
-        "athlete" -> person?.let { Layer.Athlete(it) }
-        "club" -> club?.let { Layer.Club(ClubState(it, owner)) }
-        "challenge" -> challenge?.let { Layer.Challenge(it) }
-        "likers" -> target?.let { Layer.Likers(LikeSource.Activity(it), false) }
-        "reply-likers" -> target?.let { Layer.Likers(LikeSource.Reply(it), true) }
-        "photos" -> photos?.let { Layer.Photos(it, start, workouts.orEmpty()) }
-        "segment" -> efforts()?.let { Layer.ProfileSegment(target.orEmpty(), sport.orEmpty(), it.first(), mine, flag) }
-        "comparison" -> efforts()?.let { Layer.Comparison(target.orEmpty(), sport.orEmpty(), it, person?.id) }
-        else -> plain[kind]
-    }
+internal class SavedLayer(val id: String, val route: ScreenRoute)
 
-    // The copy runs the constructor, which fills the fields that are not stored.
-    private fun efforts() = efforts?.map { it.copy() }?.ifEmpty { null }
+internal sealed interface ScreenRoute {
+    fun layer(store: FeedStore): Layer
+
+    class Page(val key: String) : ScreenRoute {
+        override fun layer(store: FeedStore) = plain.getValue(key)
+    }
+    class Detail(val target: WorkoutTarget, val fromLink: Boolean, val mapFirst: Boolean) : ScreenRoute {
+        override fun layer(store: FeedStore) = Layer.Detail(target.resolve(store), fromLink, mapFirst)
+    }
+    class Discussion(val target: WorkoutTarget) : ScreenRoute {
+        override fun layer(store: FeedStore) = Layer.Discussion(target.resolve(store))
+    }
+    class Athlete(val person: Person) : ScreenRoute {
+        override fun layer(store: FeedStore) = Layer.Athlete(person)
+    }
+    class Club(val summary: ClubSummary) : ScreenRoute {
+        override fun layer(store: FeedStore) = Layer.Club(ClubState(summary, store.ownerId))
+    }
+    class Challenge(val challenge: GalleryChallenge) : ScreenRoute {
+        override fun layer(store: FeedStore) = Layer.Challenge(challenge)
+    }
+    class Likers(val target: String, val reply: Boolean) : ScreenRoute {
+        override fun layer(store: FeedStore) =
+            Layer.Likers(if (reply) LikeSource.Reply(target) else LikeSource.Activity(target), reply)
+    }
+    class Album(val activityId: String?, val athleteId: String?, val start: Int, val link: Boolean) : ScreenRoute {
+        override fun layer(store: FeedStore) = Layer.Photos(emptyList(), start, emptyMap(), activityId, athleteId, link)
+    }
+    class SegmentMap(val tab: String, val segmentId: String?) : ScreenRoute {
+        override fun layer(store: FeedStore) = Layer.SegmentMap(
+            SegmentCollection(SegmentTab.entries.first { it.path == tab }), segmentId = segmentId, restored = true)
+    }
+    // The effort picks are bounded by the comparison limit. Rebuild transient dates via copy().
+    class Segment(val id: String, val sport: String, val effort: SegmentEffort, val mine: Boolean,
+                  val compare: Boolean) : ScreenRoute {
+        override fun layer(store: FeedStore) = Layer.ProfileSegment(id, sport, effort.copy(), mine, compare)
+    }
+    class Comparison(val id: String, val sport: String, val attempts: List<SegmentEffort>,
+                     val personalId: String?) : ScreenRoute {
+        override fun layer(store: FeedStore) = Layer.Comparison(id, sport, attempts.map { it.copy() }, personalId)
+    }
 
     companion object {
         private val plain = mapOf("maps" to Layer.Maps, "tracks" to Layer.Tracks, "manual" to Layer.ManualWorkout,
             "settings" to Layer.StravaSettings, "gear" to Layer.Gear, "segments" to Layer.Segments,
             "routes" to Layer.Routes, "challenges" to Layer.Challenges, "clubs" to Layer.Clubs)
 
-        // Null for a screen that lives on the loaded data of the one below it.
-        fun of(layer: Layer, id: String): SavedLayer? = when (layer) {
-            is Layer.SegmentMap -> null
-            is Layer.Detail -> SavedLayer(id, "detail", workout = layer.workout, flag = layer.fromLink,
-                mapFirst = layer.mapFirst)
-            is Layer.Discussion -> SavedLayer(id, "discussion", workout = layer.workout)
-            is Layer.Athlete -> SavedLayer(id, "athlete", person = layer.person)
-            is Layer.Club -> SavedLayer(id, "club", club = layer.club.summary)
-            is Layer.Challenge -> SavedLayer(id, "challenge", challenge = layer.challenge)
+        fun of(layer: Layer): ScreenRoute? = when (layer) {
+            Layer.Maps, Layer.Tracks, Layer.ManualWorkout, Layer.StravaSettings, Layer.Gear,
+            Layer.Segments, Layer.Routes, Layer.Challenges, Layer.Clubs -> Page(plain.entries.first { it.value === layer }.key)
+            is Layer.SegmentMap -> SegmentMap(layer.collection.tab.path, layer.segmentId)
+            is Layer.Detail -> WorkoutTarget.of(layer.workout)?.let { Detail(it, layer.fromLink, layer.mapFirst) }
+            is Layer.Discussion -> WorkoutTarget.of(layer.workout)?.let(::Discussion)
+            is Layer.Athlete -> Athlete(layer.person)
+            is Layer.Club -> Club(layer.club.summary)
+            is Layer.Challenge -> Challenge(layer.challenge)
             is Layer.Likers -> when (val source = layer.source) {
-                is LikeSource.Activity -> SavedLayer(id, "likers", target = source.id)
-                is LikeSource.Reply -> SavedLayer(id, "reply-likers", target = source.id)
+                is LikeSource.Activity -> Likers(source.id, false)
+                is LikeSource.Reply -> Likers(source.id, true)
                 null -> null
             }
-            is Layer.Photos -> SavedLayer(id, "photos", photos = layer.photos, start = layer.start,
-                workouts = layer.workouts)
-            is Layer.ProfileSegment -> SavedLayer(id, "segment", target = layer.segmentId, sport = layer.sport,
-                efforts = listOf(layer.effort), mine = layer.mine, flag = layer.compare)
-            is Layer.Comparison -> SavedLayer(id, "comparison", target = layer.segmentId, sport = layer.sport,
-                efforts = layer.attempts, person = layer.personalId?.let { Person(it, "", null) })
-            else -> plain.entries.firstOrNull { it.value === layer }?.let { SavedLayer(id, it.key) }
+            is Layer.Photos -> Album(layer.activityId, layer.athleteId, layer.start, layer.link)
+            is Layer.ProfileSegment -> Segment(layer.segmentId, layer.sport, layer.effort, layer.mine, layer.compare)
+            is Layer.Comparison -> Comparison(layer.segmentId, layer.sport, layer.attempts, layer.personalId)
         }
     }
 }

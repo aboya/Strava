@@ -35,7 +35,7 @@ internal suspend fun TimelineState.handle(command: DebugCommand, screen: Screen)
                         Layer.Gear -> "gear"
                         Layer.Segments -> "segments"
                         Layer.Routes -> "routes"
-                        is Layer.SegmentMap -> "segment-map"
+                        is Layer.SegmentMap -> "segment-map(${it.collection.tab.path},${it.segmentId},rows=${it.rows.size})"
                         Layer.Challenges -> "challenges"
                         is Layer.Challenge -> "challenge(${it.challenge.id})"
                         Layer.Clubs -> "clubs"
@@ -79,6 +79,11 @@ internal suspend fun TimelineState.handle(command: DebugCommand, screen: Screen)
                 else layers += Layer.Likers(source.takeUnless { demo }, source is LikeSource.Reply)
             "athlete" -> if (command.id == null) Debug.log(Debug.USAGE)
                 else layers += Layer.Athlete(Person(command.id, command.personName ?: "Спортсмен ${command.id}", null))
+            "segment_map" -> {
+                val tab = SegmentTab.entries.firstOrNull { it.path == command.personName } ?: SegmentTab.STARRED
+                layers += Layer.Segments
+                layers += Layer.SegmentMap(SegmentCollection(tab), segmentId = command.id, restored = true)
+            }
             "my_profile" -> store.tabs.firstNotNullOfOrNull { it.feed?.athlete }?.let {
                 openAthlete(Person(it, "Вы", null))
             }
