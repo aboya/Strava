@@ -2,6 +2,7 @@ package dev.stride.reader
 
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
+import dev.stride.reader.activity.ActivityStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
@@ -53,10 +54,11 @@ internal object ClubApi : ClubRequests, ClubsRequests {
             .add("_method", method)
             .add("authenticity_token", form.token)
             .build()
-        StravaClient.request(url, activityRedirect = true) {
+        // The club page, by its id or by its short name.
+        StravaClient.submit(url) {
             from("$ORIGIN/clubs/$clubId", origin = true)
             post(body)
-        }
+        }.moved("club.membership") { it.pathSegments.size == 2 && it.pathSegments[0] == "clubs" }
     }
 
     override suspend fun join(clubId: ClubId) {
@@ -102,6 +104,7 @@ internal object ClubApi : ClubRequests, ClubsRequests {
         }
         val body = html(url, "$ORIGIN/clubs/$clubId/recent_activity")
         return withContext(Dispatchers.Default) { ClubParser.recentActivities(body, clubId) }
+            .also { ActivityStore.remember(it.workouts) }
     }
 
     override suspend fun posts(clubId: String, cursor: Cursor?, athleteId: String?): ClubPostsPage {

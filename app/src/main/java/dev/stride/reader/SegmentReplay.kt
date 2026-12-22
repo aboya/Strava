@@ -12,7 +12,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.google.gson.JsonParser
 import dev.stride.reader.activity.ActivityApi
-import kotlinx.coroutines.CancellationException
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -133,14 +132,14 @@ private class AttemptSource(private val segmentId: String, private val page: Act
 internal fun AttemptReplay(segmentId: String, page: ActivityPage, sport: String, analysis: AnalysisState,
                            compared: List<Attempt>, history: List<Attempt>, tiles: TileSource?,
                            expired: () -> Unit, back: () -> Unit, open: (Attempt) -> Unit) {
-    val drawer = remember { mutableStateOf(false) }
-    var details by remember { mutableStateOf<Attempt?>(null) }
+    val drawer = retain("replay.drawer") { mutableStateOf(false) }
+    var details by retain("replay.details") { mutableStateOf<Attempt?>(null) }
     var failed by remember { mutableStateOf<Failure?>(null) }
     var retry by remember { mutableIntStateOf(0) }
     val source = remember(segmentId, page) { AttemptSource(segmentId, page, analysis) }
     val rows = compared + history.filter { row -> compared.none { it.effort.id == row.effort.id } }
     // The history keeps loading while the map is open. Rows already shown keep their selection and colour.
-    val known = remember { HashMap<String, ReplayTrack<Attempt>>() }
+    val known = retain("replay.known") { HashMap<String, ReplayTrack<Attempt>>() }
     val tracks = remember(rows.map { it.effort.id }) {
         rows.mapIndexed { i, attempt ->
             known.getOrPut(attempt.effort.id) {

@@ -32,14 +32,14 @@ internal fun ChallengesScreen(
     expired: () -> Unit,
     openChallenge: (GalleryChallenge) -> Unit
 ) {
-    var sport by remember { mutableStateOf(ChallengeSport.ALL) }
-    var refresh by remember { mutableIntStateOf(0) }
-    var cards by remember(sport, refresh) { mutableStateOf<List<GalleryChallenge>?>(null) }
-    var failed by remember(sport, refresh) { mutableStateOf<Failure?>(null) }
-    var pending by remember { mutableStateOf<Long?>(null) }
-    val snackbar = remember { SnackbarHostState() }
-    val scope = rememberCoroutineScope()
-    LaunchedEffect(sport, refresh) {
+    var sport by retain("sport") { mutableStateOf(ChallengeSport.ALL) }
+    var refresh by retain("refresh") { mutableIntStateOf(0) }
+    var cards by retain("cards", sport, refresh) { mutableStateOf<List<GalleryChallenge>?>(null) }
+    var failed by retain("failed", sport, refresh) { mutableStateOf<Failure?>(null) }
+    var pending by retain("pending") { mutableStateOf<Long?>(null) }
+    val snackbar = retain("snackbar") { SnackbarHostState() }
+    val scope = screenScope()
+    LoadOnce("cards.load", sport, refresh) {
         guarded(expired) {
             cards = ChallengeApi.challenges(sport)
         }.onFailure { failure ->

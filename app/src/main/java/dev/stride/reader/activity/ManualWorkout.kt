@@ -1,6 +1,10 @@
 package dev.stride.reader.activity
 
-import dev.stride.reader.FeedParser
+import dev.stride.reader.METERS_PER_MILE
+import dev.stride.reader.field
+import dev.stride.reader.react
+import dev.stride.reader.reactProps
+import dev.stride.reader.rows
 import dev.stride.reader.Sport
 import okhttp3.FormBody
 import org.jsoup.Jsoup
@@ -113,7 +117,7 @@ internal data class ManualWorkoutForm(
     private fun formatDistance(distanceKm: Double, unit: String): String {
         val converted = when (unit.lowercase(Locale.US)) {
             "m", "meter", "meters", "metre", "metres" -> return (distanceKm * 1000.0).roundToInt().toString()
-            "mi", "mile", "miles" -> distanceKm * 0.621371
+            "mi", "mile", "miles" -> distanceKm * 1000 / METERS_PER_MILE
             "yd", "yds", "yard", "yards" -> return (distanceKm * 1093.6133).roundToInt().toString()
             else -> distanceKm
         }
@@ -199,13 +203,9 @@ internal object ManualWorkoutParser {
         }
 
         val nameFieldName = findName(listOf("activity[name]", "name"), inputNames) ?: "activity[name]"
-        val descriptionReact = form.selectFirst("[data-react-class=ActivityDescriptionEdit]")?.let { el ->
-            runCatching {
-                com.google.gson.JsonParser.parseString(el.attr("data-react-props")).asJsonObject
-            }.getOrNull()
-        }
+        val descriptionReact = form.react("ActivityDescriptionEdit")
         val descriptionFieldName = findName(listOf("activity[description]", "description"), textareaNames + inputNames)
-            ?: descriptionReact?.get("inputName")?.takeIf { it.isJsonPrimitive }?.asString?.trim()?.takeIf { it.isNotEmpty() }
+            ?: descriptionReact.field("inputName")
             ?: "activity[description]"
 
         val distanceFieldName = findName(listOf("activity[distance]", "distance"), inputNames) ?: "activity[distance]"
@@ -255,22 +255,16 @@ internal object ManualWorkoutParser {
         val visibilitySelect = selects.firstOrNull {
             it.attr("name") in setOf("activity[visibility]", "visibility")
         }
-        val visibilityReact = form.selectFirst("[data-react-class=VisibilitySetting]")?.let { el ->
-            runCatching {
-                com.google.gson.JsonParser.parseString(el.attr("data-react-props")).asJsonObject
-            }.getOrNull()
-        }
+        val visibilityReact = form.react("VisibilitySetting")
         val visibilityFieldName = visibilitySelect?.attr("name")
             ?: if (visibilityReact != null || "activity[visibility]" in allFieldNames) "activity[visibility]" else null
         val audiences = when {
             visibilitySelect != null -> visibilitySelect.select("option[value]").map { it.attr("value").trim() }.filter { it.isNotEmpty() }
-            visibilityReact != null -> visibilityReact.getAsJsonArray("options")
-                ?.mapNotNull { it.asJsonObject["value"]?.asString?.trim()?.takeIf(String::isNotEmpty) }
-                .orEmpty()
+            visibilityReact != null -> visibilityReact.rows("options").mapNotNull { it.field("value") }
             else -> emptyList()
         }.ifEmpty { if (visibilityFieldName != null) defaultAudiences else emptyList() }
         val defaultVisibility = visibilitySelect?.selectFirst("option[selected]")?.attr("value")?.trim()
-            ?: visibilityReact?.get("selectedValue")?.takeIf { it.isJsonPrimitive }?.asString?.trim()
+            ?: visibilityReact.field("selectedValue")
             ?: audiences.firstOrNull()
             ?: "everyone"
 
@@ -319,10 +313,7 @@ internal object ManualWorkoutParser {
                 }
             }
             form.selectFirst("[data-react-class=PerceivedExertionInput]")?.let { el ->
-                val exertionField = runCatching {
-                    com.google.gson.JsonParser.parseString(el.attr("data-react-props")).asJsonObject
-                        .get("inputName")?.takeIf { it.isJsonPrimitive }?.asString?.trim()
-                }.getOrNull()?.takeIf { it.isNotEmpty() } ?: "activity[perceived_exertion]"
+                val exertionField = el.reactProps().field("inputName") ?: "activity[perceived_exertion]"
                 if (exertionField !in inputNames && exertionField !in managedFields) {
                     add(exertionField to "")
                 }

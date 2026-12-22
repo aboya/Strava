@@ -2,6 +2,7 @@ package dev.stride.reader
 
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import org.jsoup.Jsoup
 import java.util.Locale
 
 internal enum class ChallengeSport(val label: String, val code: String) {
@@ -72,19 +73,18 @@ internal data class GalleryChallenge(
             val root = JsonParser.parseString(body).asJsonObject
             if (root["loggedIn"]?.asBoolean == false) throw LoginRequired()
             require(root["challenges"]?.isJsonArray == true || root["gallerySections"]?.isJsonObject == true)
-            fun JsonObject.text(key: String) = get(key)?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
             val cards = buildList {
                 root["promotedChallenge"]?.takeIf { it.isJsonObject }?.let { add(it) }
-                root.getAsJsonArray("challenges")?.let { addAll(it) }
-                root.getAsJsonObject("gallerySections")?.entrySet()?.forEach { (_, section) ->
-                    if (section.isJsonObject) section.asJsonObject.getAsJsonArray("challenges")?.let { addAll(it) }
+                root.array("challenges")?.let { addAll(it) }
+                root.obj("gallerySections")?.entrySet()?.forEach { (_, section) ->
+                    if (section.isJsonObject) section.asJsonObject.array("challenges")?.let { addAll(it) }
                 }
             }
             return cards.mapNotNull { entry ->
-                val card = entry.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapNotNull null
+                val card = entry.asObj ?: return@mapNotNull null
                 val id = card.text("id").toLongOrNull()?.takeIf { it > 0 } ?: return@mapNotNull null
                 val joined = card.text("joined").toBooleanStrictOrNull() ?: return@mapNotNull null
-                fun detail(key: String) = card.getAsJsonObject("summaryBulletEntries")
+                fun detail(key: String) = card.obj("summaryBulletEntries")
                     ?.getAsJsonObject(key)?.text("title").orEmpty()
                 val rawUrl = card.text("url")
                 val url = when {
@@ -100,15 +100,6 @@ internal data class GalleryChallenge(
 }
 
 internal object ChallengeParser {
-    private fun JsonObject.str(key: String): String =
-        get(key)?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
-
-    private fun JsonObject.intOrNull(key: String): Int? =
-        get(key)?.takeIf { it.isJsonPrimitive }?.asString?.toIntOrNull()
-
-    private fun JsonObject.doubleOrNull(key: String): Double? =
-        get(key)?.takeIf { it.isJsonPrimitive }?.asString?.toDoubleOrNull()
-
     fun allCountries(): List<ChallengeCountry> {
         val ru = Locale("ru")
         return Locale.getISOCountries().mapNotNull { iso2 ->
@@ -143,54 +134,50 @@ internal object ChallengeParser {
     }
 
     fun parseContext(html: String): ChallengeContext {
-        val match = Regex("""data-react-props=(["'])(.*?)\1""").findAll(html)
-            .firstOrNull { it.groupValues[2].contains("currentAthlete") }
+        val athlete = Jsoup.parse(html).select("[data-react-props]")
+            .firstNotNullOfOrNull { it.reactProps().obj("currentAthlete") }
             ?: return ChallengeContext(emptyList(), null, null)
-        val unescaped = org.jsoup.parser.Parser.unescapeEntities(match.groupValues[2], false)
-        val root = JsonParser.parseString(unescaped).asJsonObject
-        val athlete = root.getAsJsonObject("currentAthlete")
-            ?: return ChallengeContext(emptyList(), null, null)
-        val clubs = athlete.getAsJsonObject("clubs")?.entrySet()?.map { (id, nameEl) ->
-            ChallengeClub(id, nameEl.takeIf { it.isJsonPrimitive }?.asString.orEmpty())
+        val clubs = athlete.obj("clubs")?.entrySet()?.map { (id, nameEl) ->
+            ChallengeClub(id, nameEl.asText.orEmpty())
         }?.filter { it.id.isNotBlank() && it.name.isNotBlank() }.orEmpty()
-        val countryName = athlete.str("country").ifBlank { null }
+        val countryName = athlete.text("country").ifBlank { null }
         val iso3 = countryName?.let(::countryIso3)
         return ChallengeContext(clubs, iso3, countryName)
     }
 
     private fun parseEntry(obj: JsonObject, viewerId: String?): LeaderboardEntry? {
-        val athlete = obj.getAsJsonObject("athlete") ?: return null
-        val athleteId = athlete.str("idStr").ifBlank { athlete.str("id") }
+        val athlete = obj.obj("athlete") ?: return null
+        val athleteId = athlete.text("idStr").ifBlank { athlete.text("id") }
         if (athleteId.isBlank()) return null
-        val place = obj.intOrNull("place") ?: obj.intOrNull("overallRank") ?: return null
-        val overallRank = obj.intOrNull("overallRank") ?: place
+        val place = obj.int("place") ?: obj.int("overallRank") ?: return null
+        val overallRank = obj.int("overallRank") ?: place
         return LeaderboardEntry(
             place = place,
             overallRank = overallRank,
             athleteId = athleteId,
-            name = athlete.str("name"),
-            avatar = athlete.str("profile"),
-            location = athlete.str("location"),
-            dimensionValue = obj.str("dimensionValue"),
-            value = obj.doubleOrNull("value") ?: 0.0,
-            progressPercentage = obj.str("progressPercentage"),
-            progressFraction = (obj.doubleOrNull("progressFraction") ?: 0.0).toFloat().coerceIn(0f, 1f),
+            name = athlete.text("name"),
+            avatar = athlete.text("profile"),
+            location = athlete.text("location"),
+            dimensionValue = obj.text("dimensionValue"),
+            value = obj.number("value") ?: 0.0,
+            progressPercentage = obj.text("progressPercentage"),
+            progressFraction = (obj.number("progressFraction") ?: 0.0).toFloat().coerceIn(0f, 1f),
             isCurrentAthlete = viewerId != null && viewerId == athleteId
         )
     }
 
     fun parseLeaderboard(body: String, pageSize: Int = 20): ChallengeLeaderboardPage {
         val root = JsonParser.parseString(body).asJsonObject
-        val show = root["showLeaderboard"]?.takeIf { it.isJsonPrimitive }?.asBoolean ?: true
-        val dimension = root.str("dimension")
-        val size = root.intOrNull("size") ?: 0
-        val viewerObj = root["viewingAthletePublicEntry"]?.takeIf { it.isJsonObject }?.asJsonObject
-        val viewerId = viewerObj?.getAsJsonObject("athlete")?.let {
-            it.str("idStr").ifBlank { it.str("id") }
+        val show = root.flag("showLeaderboard") ?: true
+        val dimension = root.text("dimension")
+        val size = root.int("size") ?: 0
+        val viewerObj = root.obj("viewingAthletePublicEntry")
+        val viewerId = viewerObj.obj("athlete")?.let {
+            it.text("idStr").ifBlank { it.text("id") }
         }?.takeIf { it.isNotBlank() }
-        val viewerPlace = viewerObj?.intOrNull("place") ?: viewerObj?.intOrNull("overallRank")
-        val entries = root.getAsJsonArray("entries")?.mapNotNull { el ->
-            el.takeIf { it.isJsonObject }?.asJsonObject?.let { parseEntry(it, viewerId) }
+        val viewerPlace = viewerObj?.int("place") ?: viewerObj?.int("overallRank")
+        val entries = root.array("entries")?.mapNotNull { el ->
+            el.asObj?.let { parseEntry(it, viewerId) }
         }.orEmpty()
         val lastPlace = entries.lastOrNull()?.place ?: 0
         val hasMore = entries.size >= pageSize && (size <= 0 || lastPlace < size)

@@ -107,11 +107,11 @@ private data class LinkedEffort(val page: ActivityPage, val segment: Segment, va
 
 @Composable
 internal fun LinkedSegmentScreen(layer: Layer.LinkedSegment, timeline: TimelineState, expired: () -> Unit) {
-    var loaded by remember { mutableStateOf<LinkedEffort?>(null) }
-    var profile by remember { mutableStateOf<Profile?>(null) }
-    var failure by remember { mutableStateOf<String?>(null) }
-    var retry by remember { mutableIntStateOf(0) }
-    LaunchedEffect(retry) {
+    var loaded by retain("effort.loaded") { mutableStateOf<LinkedEffort?>(null) }
+    var profile by retain("effort.profile") { mutableStateOf<Profile?>(null) }
+    var failure by retain("effort.failure") { mutableStateOf<String?>(null) }
+    var retry by retain("effort.retry") { mutableIntStateOf(0) }
+    LoadOnce("effort", retry) {
         failure = null
         try {
             val target = if (layer is Layer.ProfileSegment && layer.compare) layer.comparison(timeline.store) else layer

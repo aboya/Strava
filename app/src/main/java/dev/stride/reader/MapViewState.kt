@@ -47,7 +47,7 @@ internal fun rememberMapBrowser(store: FeedStore, expired: () -> Unit): MapBrows
     val context = LocalContext.current
     val prefs = remember(context) { context.getSharedPreferences("maps", Context.MODE_PRIVATE) }
     val key = remember(store) { "view-${store.ownerId ?: "local"}" }
-    val browser = remember(store, prefs) {
+    val browser = retain("browser", store, prefs) {
         MapBrowser(store, MapViewState.decode(prefs.getString(key, null)), expired)
     }
     fun save(view: MapViewState) {

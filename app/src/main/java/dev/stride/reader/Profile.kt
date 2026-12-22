@@ -96,7 +96,7 @@ internal fun parseLaps(body: String, streams: SegmentStreams? = null): Profile? 
     for (record in laps) {
         if (!record.isJsonObject) continue
         val lap = record.asJsonObject
-        fun number(key: String) = lap[key]?.takeIf { it.isJsonPrimitive }?.asString
+        fun number(key: String) = lap.field(key)
             ?.toDoubleOrNull()?.takeIf(Double::isFinite)
         val first = number("start_index")?.toInt()
         val last = number("end_index")?.toInt()
@@ -238,7 +238,7 @@ internal fun intervalStats(range: IntRange, time: List<Double?>, watts: List<Dou
 internal fun parseProfile(body: String, movingSeconds: Int? = null, elapsedSeconds: Int? = null,
                           keepStreams: Boolean = false): Profile? {
     val data = JsonParser.parseString(body).asJsonObject
-    fun stream(name: String) = data[name]?.takeIf { it.isJsonArray }?.asJsonArray
+    fun stream(name: String) = data.array(name)
     val distance = stream("distance") ?: return null
     fun samples(name: String) = stream(name)?.map {
         if (it.isJsonPrimitive) it.asString.toDoubleOrNull()?.takeIf(Double::isFinite) else null

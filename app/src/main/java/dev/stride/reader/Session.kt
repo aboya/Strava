@@ -3,6 +3,8 @@ package dev.stride.reader
 import dev.stride.reader.activity.ActivityStore
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.Application
+import android.content.Context
 import android.graphics.Bitmap
 import android.os.SystemClock
 import android.webkit.CookieManager
@@ -14,31 +16,56 @@ import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
-import androidx.activity.ComponentActivity
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.edit
-import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.AndroidViewModel
 import com.google.gson.Gson
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
-class Session(private val owner: ComponentActivity) {
-    val accounts = AccountStore(owner)
+// Keeps the session while the Activity is recreated, as after a change of theme or language.
+class SessionModel(app: Application) : AndroidViewModel(app) {
+    val session = Session(app)
+    override fun onCleared() = session.close()
+}
+
+class Session(private val app: Context) {
+    // The website needs the window: reCAPTCHA and the login page.
+    private var activity: Activity? = null
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var started = false
+    val accounts = AccountStore(app)
     var hasPassword by mutableStateOf(false)
         private set
-    private val preferences = owner.getSharedPreferences("navigation", Activity.MODE_PRIVATE)
+    private val preferences = app.getSharedPreferences("navigation", Activity.MODE_PRIVATE)
     private var returning: Boolean
         get() = preferences.getBoolean("checkDashboard", false)
         set(value) { preferences.edit { putBoolean("checkDashboard", value) } }
+    // The session came from the saved password, so the same account can be signed in again unnoticed.
+    private var savedLogin: Boolean
+        get() = preferences.getBoolean("savedLogin", false)
+        set(value) { preferences.edit { putBoolean("savedLogin", value) } }
 
     var screen by mutableStateOf(if (returning) Screen.CHECK else Screen.HOME)
         private set
     var message by mutableStateOf("")
         private set
-    private val live = FeedStore(owner.lifecycleScope, FeedCache(java.io.File(owner.cacheDir, "feed")))
+    private val live = FeedStore(scope, FeedCache(java.io.File(app.cacheDir, "feed")))
     // The sample screen swaps in its own offline store.
     internal var feeds by mutableStateOf(live)
+        private set
+    private var timelineScope = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
+    // What is open above the feed. It stays until the next sign-in or sign-out.
+    internal var timeline by mutableStateOf(TimelineState(live, demo = false, timelineScope))
         private set
     var loading by mutableStateOf(false)
         private set
@@ -52,17 +79,41 @@ class Session(private val owner: ComponentActivity) {
     private var autoAttempted = false
 
     init {
-        HttpTransport.configure(NetworkSettings(owner).readConfig())
-        HttpTransport.attachCache(owner.cacheDir)
-        ActivityStore.attach(owner)
+        HttpTransport.configure(NetworkSettings(app).readConfig())
+        HttpTransport.attachCache(app.cacheDir)
+        ActivityStore.attach(app)
+        StravaCookies.attach(app)
+        SignIn.provider = ::signInAgain
     }
 
-    private fun asset(name: String) = owner.assets.open(name).bufferedReader().use { it.readText() }
+    fun attach(owner: Activity) {
+        activity = owner
+    }
+
+    // The next Activity may be attached already.
+    fun detach(owner: Activity) {
+        if (activity === owner) activity = null
+    }
+
+    // The next session may have registered its own login already.
+    fun close() {
+        if (SignIn.provider == ::signInAgain) SignIn.provider = null
+        scope.cancel()
+    }
+
+    private fun show(store: FeedStore) {
+        timelineScope.cancel()
+        timelineScope = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
+        feeds = store
+        timeline = TimelineState(store, store.offline, timelineScope)
+    }
+
+    private fun asset(name: String) = app.assets.open(name).bufferedReader().use { it.readText() }
 
     @SuppressLint("SetJavaScriptEnabled")
     fun createBrowser(): WebView {
         WebView.setWebContentsDebuggingEnabled(false)
-        val view = WebView(owner)
+        val view = WebView(activity ?: app)
         browser = view
         view.settings.apply {
             javaScriptEnabled = true
@@ -98,11 +149,13 @@ class Session(private val owner: ComponentActivity) {
     // Вызывается один раз при запуске. Если сессии нет, но сохранён пароль —
     // пробуем войти автоматически, иначе показываем приветствие или проверку.
     fun startup() {
+        if (started) return
+        started = true
         if (screen == Screen.CHECK) refresh(instant = true) else if (screen == Screen.HOME) autoSignIn()
     }
 
     // Прямой вход без участия пользователя: токен reCAPTCHA из скрытого WebView,
-    // сам вход — на OkHttp, затем лента открывается по перенесённой cookie.
+    // сам вход — на OkHttp, cookie остаются в хранилище приложения.
     // Возвращает true, если попытка запущена.
     fun autoSignIn(): Boolean {
         if (autoSigningIn) return false
@@ -114,11 +167,8 @@ class Session(private val owner: ComponentActivity) {
         message = ""
         loading = true
         screen = Screen.AUTH
-        owner.lifecycleScope.launch {
-            val minter = RecaptchaMinter(owner)
-            val result = runCatching { StravaLogin(minter).signIn(account) }
-                .getOrDefault(StravaLogin.Result.FAILED)
-            runCatching { minter.release() }
+        scope.launch {
+            val result = signIn(account, sameAccount = false)
             autoSigningIn = false
             if (screen != Screen.AUTH) return@launch
             when (result) {
@@ -134,7 +184,34 @@ class Session(private val owner: ComponentActivity) {
         return true
     }
 
+    private suspend fun signIn(account: Account, sameAccount: Boolean): StravaLogin.Result {
+        val minter = RecaptchaMinter(activity ?: return StravaLogin.Result.FAILED)
+        return try {
+            StravaLogin(minter).signIn(account, sameAccount).also {
+                if (it == StravaLogin.Result.SUCCESS) savedLogin = true
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Debug.log("Вход: ${Debug.failure(e)}")
+            StravaLogin.Result.FAILED
+        } finally {
+            withContext(NonCancellable) { minter.release() }
+        }
+    }
+
+    // Behind an open screen, when Strava stops accepting the session. See SignIn.
+    private suspend fun signInAgain(): Boolean = withContext(Dispatchers.Main) {
+        if (autoSigningIn || !savedLogin) return@withContext false
+        val account = optional("Сохранённый вход") { accounts.read() } ?: return@withContext false
+        val done = signIn(account, sameAccount = true) == StravaLogin.Result.SUCCESS
+        // Do not try the same password once more from expired().
+        if (!done) autoAttempted = true
+        done
+    }
+
     fun accountChanged(deleted: Boolean) {
+        savedLogin = false
         if (deleted) {
             hasPassword = false
             logout()
@@ -167,27 +244,26 @@ class Session(private val owner: ComponentActivity) {
             })()
         """.trimIndent()) { result ->
             if (result != "true" && screen == Screen.LOGIN) {
-                Toast.makeText(owner, "Проверьте email и откройте пустое поле пароля.", Toast.LENGTH_SHORT).show()
+                Toast.makeText(app, "Проверьте email и откройте пустое поле пароля.", Toast.LENGTH_SHORT).show()
             }
         }
     }
 
-    // Loading the own activities also checks the session. On a start with a live session the cached
-    // feed shows at once and the check runs behind it. After a sign-in the cache waits for the check,
-    // because a different account may have signed in.
+    // The first page of the subscriptions also checks the session. On a start with a live session the
+    // cached feed shows at once and the check runs behind it. After a sign-in the cache waits for the
+    // check, because a different account may have signed in. The own activities and the week follow
+    // on their own and hold nothing up.
     fun refresh(instant: Boolean = false) {
         val current = ++navigation
-        feeds = live
+        show(live)
         screen = Screen.CHECK
         loading = true
-        owner.lifecycleScope.launch {
-            val tab = live[FeedType.MINE]
-            if (instant && live.restore(FeedType.MINE) && current == navigation) {
-                live.selected = 0
-                screen = Screen.FEED
-            }
+        live.selected = live.tabs.indexOfFirst { it.type == FeedType.FOLLOWING }
+        scope.launch {
+            val tab = live[FeedType.FOLLOWING]
+            if (live.restore(FeedType.FOLLOWING) && instant && current == navigation) screen = Screen.FEED
+            if (instant) refreshOwn()
             try {
-                live.restore(FeedType.MINE)
                 live.refresh(tab)
                 if (current != navigation) return@launch
                 returning = true
@@ -195,7 +271,8 @@ class Session(private val owner: ComponentActivity) {
                 loading = false
                 lastChecked = SystemClock.elapsedRealtime()
                 screen = Screen.FEED
-            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                if (!instant) refreshOwn()
+            } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: LoginRequired) {
                 if (current == navigation) expired()
@@ -203,10 +280,16 @@ class Session(private val owner: ComponentActivity) {
                 // With cached entries the feed stays open and offers a retry.
                 if (current == navigation) {
                     loading = false
-                    error("Не удалось загрузить тренировки. Проверьте подключение и повторите.")
+                    error("Не удалось загрузить ленту. Проверьте подключение и повторите.")
                 }
             }
         }
+    }
+
+    private suspend fun refreshOwn() {
+        live.restore(FeedType.MINE)
+        val current = navigation
+        live.refreshInBackground(live[FeedType.MINE], { if (current == navigation) expired() })
     }
 
     fun expired() {
@@ -224,17 +307,15 @@ class Session(private val owner: ComponentActivity) {
         browser?.loadUrl(url)
     }
 
-    internal var workoutOpen = false
-
     // Back in the app after a minute: the open tab gets its first page without leaving the feed.
     fun resume() {
-        if (screen != Screen.FEED || workoutOpen || SystemClock.elapsedRealtime() - lastChecked < 60_000) return
+        if (screen != Screen.FEED || timeline.pinned || SystemClock.elapsedRealtime() - lastChecked < 60_000) return
         lastChecked = SystemClock.elapsedRealtime()
         live.refreshInBackground(live.tab, ::expired)
     }
 
     fun sample() {
-        feeds = FeedStore.sample(owner.lifecycleScope, requireNotNull(FeedParser.parse(asset("sample.json"))))
+        show(FeedStore.sample(scope, requireNotNull(FeedParser.parse(asset("sample.json")))))
         screen = Screen.SAMPLE
     }
 
@@ -246,7 +327,7 @@ class Session(private val owner: ComponentActivity) {
         navigation++
         message = text
         loading = false
-        feeds = live
+        show(live)
         live.clear()
         screen = Screen.HOME
     }
@@ -255,8 +336,10 @@ class Session(private val owner: ComponentActivity) {
         navigation++
         screen = Screen.SIGN_OUT
         returning = false
+        savedLogin = false
         Csrf.forget()
-        owner.lifecycleScope.launch {
+        StravaCookies.store.clear()
+        scope.launch {
             live.forgetAll()
             Images.clear()
             runCatching { ActivityStore.clear() }.onFailure { Debug.log("Хранилище тренировок: ${Debug.failure(it)}") }
@@ -301,6 +384,14 @@ class Session(private val owner: ComponentActivity) {
         """.trimIndent(), null)
     }
 
+    // The login page is done: the session moves from the WebView into the app's own cookie store.
+    private fun signedIn() {
+        if (!StravaCookies.importWebView()) return error("Не удалось проверить сессию Strava.")
+        savedLogin = false
+        Csrf.forget()
+        refresh()
+    }
+
     private inner class Client : WebViewClient() {
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
             request.isForMainFrame && !Navigation.allowed(request.url.toString())
@@ -320,10 +411,10 @@ class Session(private val owner: ComponentActivity) {
             if (browser !== view || url != view.url) return
             loading = false
             when (Navigation.finished(screen, url)) {
-                Action.READ_FEED -> refresh()
+                Action.READ_FEED -> signedIn()
                 Action.RETURN_HOME -> expired()
                 Action.FILL_EMAIL -> fillEmail(view)
-                Action.GO_TO_FEED -> refresh()
+                Action.GO_TO_FEED -> signedIn()
                 Action.SHOW_PAGE -> if (screen == Screen.CHECK) screen = Screen.WEB
                 Action.IGNORE, Action.RETRY -> if (screen == Screen.CHECK) error("Не удалось проверить сессию Strava.")
             }

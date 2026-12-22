@@ -1,7 +1,6 @@
 package dev.stride.reader
 
 import com.google.gson.JsonElement
-import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
@@ -14,8 +13,6 @@ import java.util.Locale
 
 private val numericId = Regex("[0-9]{1,20}")
 
-private fun JsonObject?.field(key: String) =
-    this?.get(key)?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
 
 // `following` is known only from kudos and reaction lists. Comment authors omit it.
 data class Person(
@@ -28,12 +25,12 @@ data class Person(
 
     companion object {
         fun parse(element: JsonElement?): Person? {
-            val data = element?.takeIf { it.isJsonObject }?.asJsonObject ?: return null
-            val id = data.field("id").takeIf { it.matches(numericId) } ?: return null
-            val name = data.field("name").ifBlank { data.field("athlete_name") }.ifBlank { return null }
-            return Person(id, name, data.field("avatar_url").ifBlank { null }, data.field("location"),
-                data.field("is_following").takeIf { it.isNotEmpty() }?.let { it == "true" },
-                data.field("is_private") == "true")
+            val data = element.asObj ?: return null
+            val id = data.text("id").takeIf { it.matches(numericId) } ?: return null
+            val name = data.text("name").ifBlank { data.text("athlete_name") }.ifBlank { return null }
+            return Person(id, name, data.text("avatar_url").ifBlank { null }, data.text("location"),
+                data.text("is_following").takeIf { it.isNotEmpty() }?.let { it == "true" },
+                data.text("is_private") == "true")
         }
     }
 }
@@ -55,7 +52,7 @@ internal sealed interface LikeSource {
 }
 
 internal fun parseLikers(body: String): List<Person> =
-    JsonParser.parseString(body).asJsonObject.getAsJsonArray("athletes")
+    JsonParser.parseString(body).asJsonObject.array("athletes")
         ?.mapNotNull { Person.parse(it) }?.distinctBy { it.id }.orEmpty()
 
 internal data class RichText(val text: String, val mentions: List<IntRange> = emptyList())
@@ -71,9 +68,11 @@ internal fun commentText(message: JsonElement): RichText {
         text.append(part)
     }
     if (message.isJsonArray) {
-        for (part in message.asJsonArray) {
-            val data = part.takeIf { it.isJsonObject }?.asJsonObject
-            add(data?.get("text")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty(), data.field("type").contains("mention"))
+        for (item in message.asJsonArray) {
+            val data = item.asObj
+            // Not text(): spaces at the edges separate the parts.
+            val part = data?.get("text")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+            add(part, data.text("type").contains("mention"))
         }
     } else if (message.isJsonPrimitive) {
         fun walk(node: org.jsoup.nodes.Node) {
@@ -161,7 +160,7 @@ internal fun parseAthletePage(page: Element, id: String): AthletePage {
     return AthletePage(
         name = heading?.selectFirst(".athlete-name")?.text()?.ifBlank { null }
             ?: meta("og:title")?.substringBefore(" | ")?.ifBlank { null },
-        avatar = heading?.selectFirst("[data-react-class=AvatarWrapper]")?.reactProps().field("src").ifBlank { null }
+        avatar = heading?.selectFirst("[data-react-class=AvatarWrapper]")?.reactProps().text("src").ifBlank { null }
             ?: meta("og:image")?.takeIf { it.contains("/athletes/$id/") },
         location = heading?.selectFirst(".location")?.text()?.ifBlank { null },
         bio = heading?.selectFirst(".description-content")?.text()?.ifBlank { null },

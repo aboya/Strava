@@ -1,6 +1,5 @@
 package dev.stride.reader
 
-import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import java.time.Instant
 import java.time.LocalDateTime
@@ -16,11 +15,6 @@ internal data class MapSegment(
     val sport: String? = null
 ) {
     companion object {
-        private fun JsonObject.text(name: String) = get(name)?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
-        private fun JsonObject.id(name: String) = text(name).takeIf { it.matches(StravaIds.pattern) }
-        private fun JsonObject.obj(name: String) = get(name)?.takeIf { it.isJsonObject }?.asJsonObject
-        private fun JsonObject.array(name: String) = get(name)?.takeIf { it.isJsonArray }?.asJsonArray
-        private fun JsonObject.number(name: String) = text(name).toDoubleOrNull()?.takeIf(Double::isFinite)
 
         fun parse(html: String, id: String): MapSegment {
             val p = SegmentOverview.pageProps(html, id)
@@ -30,13 +24,13 @@ internal data class MapSegment(
             val elevation = streams?.array("elevation")
             val points = if (distance == null || elevation == null || distance.size() != elevation.size()) emptyList()
             else (0 until distance.size()).mapNotNull { i ->
-                fun value(v: com.google.gson.JsonElement) = v.takeIf { it.isJsonPrimitive }?.asString
+                fun value(v: com.google.gson.JsonElement) = v.asText
                     ?.toDoubleOrNull()?.takeIf(Double::isFinite)
                 Point(value(distance[i]) ?: return@mapNotNull null, value(elevation[i]) ?: return@mapNotNull null)
             }
             val metrics = p.obj("measurements")
             val meters = metrics?.number("distance")
-            val records = p.array("topSegmentEfforts")?.mapNotNull { it.takeIf { it.isJsonObject }?.asJsonObject }
+            val records = p.array("topSegmentEfforts")?.mapNotNull { it.asObj }
             fun record(type: String): SegmentEffort? {
                 val e = records?.firstOrNull { it.text("leaderboardType").equals(type, true) }
                     ?.obj("leaderboardEffort") ?: return null

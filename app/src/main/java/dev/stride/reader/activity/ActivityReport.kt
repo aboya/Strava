@@ -1,5 +1,9 @@
 package dev.stride.reader.activity
 
+import dev.stride.reader.array
+import dev.stride.reader.asObj
+import dev.stride.reader.field
+import dev.stride.reader.obj
 import dev.stride.reader.StravaIds
 import com.google.gson.JsonArray
 import com.google.gson.JsonElement
@@ -34,33 +38,30 @@ internal data class ReportAnswer(val questionKey: String, val choiceKey: String)
 internal object ActivityReportParser {
     private val numericId = StravaIds.pattern
 
-    private fun JsonObject.str(key: String): String? =
-        get(key)?.takeIf { it.isJsonPrimitive }?.asString?.trim()?.takeIf { it.isNotEmpty() }
-
     private fun textBlock(element: JsonElement?): String? {
         val raw = when {
             element == null || element.isJsonNull -> return null
             element.isJsonPrimitive -> element.asString
-            element.isJsonObject -> element.asJsonObject.str("text") ?: return null
+            element.isJsonObject -> element.asJsonObject.field("text") ?: return null
             else -> return null
         }.trim()
         return raw.takeIf { it.isNotEmpty() }?.let(::plainDescription)?.takeIf { it.isNotEmpty() }
     }
 
     private fun parseQuestion(obj: JsonObject): ReportQuestion? {
-        val key = obj.str("key") ?: return null
-        val title = obj.str("title") ?: return null
-        val questionType = obj.str("questionType") ?: "SingleSelect"
+        val key = obj.field("key") ?: return null
+        val title = obj.field("title") ?: return null
+        val questionType = obj.field("questionType") ?: "SingleSelect"
         val subtitle = textBlock(obj.get("subtitle"))
-        val choices = obj.getAsJsonArray("choices")?.mapNotNull { el ->
-            val c = el.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapNotNull null
-            val cKey = c.str("key") ?: return@mapNotNull null
-            val cText = c.str("text") ?: return@mapNotNull null
-            val next = c.get("nextQuestion")?.takeIf { it.isJsonObject }?.asJsonObject?.let(::parseQuestion)
+        val choices = obj.array("choices")?.mapNotNull { el ->
+            val c = el.asObj ?: return@mapNotNull null
+            val cKey = c.field("key") ?: return@mapNotNull null
+            val cText = c.field("text") ?: return@mapNotNull null
+            val next = c.obj("nextQuestion")?.let(::parseQuestion)
             ReportChoice(
                 key = cKey,
                 text = cText,
-                subtext = c.str("subtext"),
+                subtext = c.field("subtext"),
                 description = textBlock(c.get("description")),
                 nextQuestion = next
             )
@@ -80,11 +81,11 @@ internal object ActivityReportParser {
     fun parseQuestions(body: String): ReportPrompt {
         val root = JsonParser.parseString(body).asJsonObject
         val report = requireNotNull(root.getAsJsonObject("reportQuestions")) { "Missing reportQuestions" }
-        val questions = report.getAsJsonArray("questions")?.mapNotNull { el ->
-            el.takeIf { it.isJsonObject }?.asJsonObject?.let(::parseQuestion)
+        val questions = report.array("questions")?.mapNotNull { el ->
+            el.asObj?.let(::parseQuestion)
         }.orEmpty()
         require(questions.isNotEmpty()) { "Empty report questions" }
-        val confirmationTitle = report.str("confirmationTitle") ?: "Жалоба отправлена"
+        val confirmationTitle = report.field("confirmationTitle") ?: "Жалоба отправлена"
         val confirmationSubtitle = textBlock(report.get("confirmationSubtitle"))
         return ReportPrompt(confirmationTitle, confirmationSubtitle, questions)
     }

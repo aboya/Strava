@@ -28,7 +28,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.IOException
 import java.util.Locale
 
 internal data class RecordingNotificationContent(
@@ -106,6 +109,29 @@ internal fun buildRecordingNotificationContent(
     )
 }
 
+/** Moving time of a recording. Counts on the monotonic clock, so setting the phone's time does not change it. */
+internal class RecordingClock(private val now: () -> Long = SystemClock::elapsedRealtime) {
+    private var counted = 0L
+    private var since: Long? = null
+
+    fun start(countedMs: Long) {
+        counted = countedMs
+        since = now()
+    }
+
+    fun resume() {
+        if (since == null) since = now()
+    }
+
+    fun pause(): Long {
+        counted = elapsedMs()
+        since = null
+        return counted
+    }
+
+    fun elapsedMs(): Long = counted + (since?.let { now() - it } ?: 0L)
+}
+
 internal enum class RecordingPhase { IDLE, RECORDING, PAUSED }
 
 internal data class RecordingState(
@@ -167,18 +193,16 @@ internal object TrackRecorder {
     }
 
     internal fun update(transform: (RecordingState) -> RecordingState) {
-        _state.value = transform(_state.value)
+        _state.update(transform)
     }
 
     fun setSport(sport: WorkoutSport) {
-        if (_state.value.phase == RecordingPhase.IDLE) {
-            _state.value = _state.value.copy(sport = sport)
-        }
+        update { if (it.phase == RecordingPhase.IDLE) it.copy(sport = sport) else it }
     }
 
-    fun refreshLastFile(context: Context) {
-        val latest = runCatching { FitStorage.findLatest(context) }.getOrNull()
-        _state.value = _state.value.copy(lastFile = latest)
+    suspend fun refreshLastFile(context: Context) {
+        val latest = withContext(Dispatchers.IO) { runCatching { FitStorage.findLatest(context) }.getOrNull() }
+        update { it.copy(lastFile = latest) }
     }
 
     fun start(context: Context, sport: WorkoutSport) {
@@ -245,9 +269,13 @@ internal class TrackRecorderService : Service() {
     private lateinit var notification: RecordingNotification
     private var wakeLock: PowerManager.WakeLock? = null
 
+    // Everything that touches the file runs here, in the order it was asked for: a stop waits for the last
+    // point. Not cancelled with the service, so a started finalization finishes.
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val files = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     private var fileHandle: FitFileHandle? = null
     private var fitWriter: FitWriter? = null
-    private val fitLock = Any()
+    private var writeFailure: String? = null
     @Volatile
     private var trackLog: TrackLogWriter? = null
 
@@ -257,18 +285,17 @@ internal class TrackRecorderService : Service() {
     // The geoid offset outlives a recording; the selector and the filter start with each one.
     private val seaLevel = MslAltitude()
     private val mslSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
-    // Replaced under fitLock. The same pipeline replays raw logs in the recordreplay probe.
+    // Replaced in files. The same pipeline replays raw logs in the recordreplay probe.
     @Volatile
     private var pipeline = RecordingPipeline(mslSupported, seaLevel = seaLevel)
-    @OptIn(ExperimentalCoroutinesApi::class)
-    private val trackDispatcher = Dispatchers.IO.limitedParallelism(1)
 
-    private var activeStartWallMs = 0L
-    private var accumulatedTimerMs = 0L
+    // On the main thread.
+    private val clock = RecordingClock()
     @Volatile
     private var gpsPollMs = 1_000L
 
     private var sensorsActive = false
+
     private inline fun logEvent(
         type: String,
         tsMs: Long = System.currentTimeMillis(),
@@ -282,11 +309,11 @@ internal class TrackRecorderService : Service() {
         super.onCreate()
         sensorStore = SensorStore(this)
         gpsPollMs = sensorStore.gpsPollIntervalMs()
-        ble = BleSensorManager(this)
+        ble = SensorLinks.manager(this)
         if (BuildConfig.DEBUG) {
             ble.diagnosticListener = { ev -> trackLog?.logBleEvent(ev) }
         }
-        locations = LocationSources(this, { gpsPollMs }, { trackLog }, ::handleLocation)
+        locations = LocationSources(this, { gpsPollMs }, { trackLog }, onFix = ::handleLocation)
         motion = MotionSensors(this)
         if (BuildConfig.DEBUG) imuLogger = ImuLogger(this) { imuLog }
         notification = RecordingNotification(this, sensorStore)
@@ -357,174 +384,126 @@ internal class TrackRecorderService : Service() {
         wakeLock = null
     }
 
+    private class Opened(
+        val handle: FitFileHandle,
+        val writer: FitWriter,
+        val sport: WorkoutSport,
+        val resumed: FitSummary? = null
+    )
+
     private fun beginNewRecording(sport: WorkoutSport) {
         val now = System.currentTimeMillis()
-        scope.launch(Dispatchers.IO) {
-            val result = runCatching {
-                closeFileQuietly()
-                closeLogQuietly()
-                val handle = FitStorage.createNew(this@TrackRecorderService, sport, now)
-                val writer = FitWriter(handle.channel, sport, now, resumeFrom = null)
-                val log = if (BuildConfig.DEBUG) {
-                    runCatching {
-                        TrackLogWriter(FitStorage.createOrOpenLog(this@TrackRecorderService, handle.ref.displayName, now))
-                    }.getOrNull()
-                } else null
-                Triple(handle, writer, log)
+        openRecording("Ошибка создания FIT-файла") {
+            val handle = FitStorage.createNew(this, sport, now)
+            closingOnError(handle) { Opened(handle, FitWriter(handle.channel, sport, now, resumeFrom = null), sport) }
+        }
+    }
+
+    private fun resumeLastRecording() = openRecording("Не удалось открыть последний файл") {
+        val latest = FitStorage.findLatest(this) ?: error("Нет сохранённого FIT-файла")
+        val handle = FitStorage.openForAppend(this, latest)
+        closingOnError(handle) {
+            val summary = FitReader.read(handle.channel)
+            val writer = FitWriter(handle.channel, summary.sport, summary.startTimeMs, resumeFrom = summary)
+            Opened(handle, writer, summary.sport, summary)
+        }
+    }
+
+    private inline fun <T> closingOnError(handle: FitFileHandle, block: () -> T): T = try {
+        block()
+    } catch (e: Exception) {
+        runCatching { handle.close() }
+        throw e
+    }
+
+    private fun openRecording(failed: String, open: () -> Opened) {
+        files.launch {
+            // Start was pressed twice.
+            if (fitWriter != null) return@launch
+            val opened = try {
+                open()
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    TrackRecorder.update { it.copy(error = e.message ?: failed) }
+                    TrackRecorder.setServiceStatus(false, null)
+                    releaseWakeLock()
+                    stopSelf()
+                }
+                return@launch
             }
-            result.onSuccess { (handle, writer, log) ->
-                synchronized(fitLock) {
-                    fileHandle = handle
-                    fitWriter = writer
-                    pipeline = RecordingPipeline(mslSupported, seaLevel = seaLevel)
-                }
-                if (BuildConfig.DEBUG) {
-                    trackLog = log
-                    TrackRecorder.activeLogWriter = log
-                    openImuLog(handle.ref.displayName)
-                    motion.imuTracker.snapshotAndReset()
-                    logSessionHeader(
-                        event = "session_start",
-                        sport = sport,
-                        fitName = handle.ref.displayName,
-                        resumedRecords = 0,
-                        resumedDistanceM = 0.0
-                    )
-                }
-                accumulatedTimerMs = 0L
-                activeStartWallMs = System.currentTimeMillis()
+            val summary = opened.resumed
+            val records = summary?.records.orEmpty()
+            fileHandle = opened.handle
+            fitWriter = opened.writer
+            pipeline = RecordingPipeline(mslSupported, seaLevel = seaLevel,
+                filter = if (summary != null) TrackFilter(records, summary.totalDistanceMeters) else TrackFilter())
+            if (BuildConfig.DEBUG) openLogs(opened)
+            // The time between the first and the last record would count pauses (it showed 1:36:57
+            // instead of 1:16:19 on 2026-12-19).
+            val elapsed = recordsTimerMs(records)
+            val last = records.lastOrNull()
+            withContext(Dispatchers.Main) {
+                clock.start(elapsed)
+                // Before the phase changes: the preview lets the sensors go when it does.
+                ensureSensorsAndPollingActive()
                 TrackRecorder.update {
                     it.copy(
                         phase = RecordingPhase.RECORDING,
-                        sport = sport,
-                        points = emptyList(),
-                        elapsedMs = 0L,
-                        distanceMeters = 0.0,
-                        speedMps = 0.0,
-                        currentFile = handle.ref,
-                        lastFile = handle.ref,
+                        sport = opened.sport,
+                        points = records,
+                        currentLocation = last?.let { p -> geoPoint(p.lat, p.lon) } ?: it.currentLocation,
+                        trackBearingDeg = if (records.size >= 2) {
+                            val prev = records[records.lastIndex - 1]
+                            GeoMath.bearingDegrees(prev.lat, prev.lon, records.last().lat, records.last().lon)
+                        } else if (summary != null) 0f else it.trackBearingDeg,
+                        elapsedMs = elapsed,
+                        distanceMeters = summary?.totalDistanceMeters ?: 0.0,
+                        speedMps = last?.speedMps ?: 0.0,
+                        currentFile = opened.handle.ref,
+                        lastFile = opened.handle.ref,
                         error = null
                     )
                 }
-                scope.launch(Dispatchers.Main.immediate) {
-                    ensureSensorsAndPollingActive()
-                    startTimerLoop()
-                    notification.update()
-                }
-            }.onFailure { err ->
-                TrackRecorder.update { it.copy(error = err.message ?: "Ошибка создания FIT-файла") }
-                TrackRecorder.setServiceStatus(false, null)
-                releaseWakeLock()
-                stopSelf()
+                startTimerLoop()
+                notification.update()
             }
         }
     }
 
-    private fun resumeLastRecording() {
-        scope.launch(Dispatchers.IO) {
-            val result = runCatching {
-                closeFileQuietly()
-                closeLogQuietly()
-                val latest = FitStorage.findLatest(this@TrackRecorderService)
-                    ?: error("Нет сохранённого FIT-файла")
-                val handle = FitStorage.openForAppend(this@TrackRecorderService, latest)
-                val summary = FitReader.read(handle.channel)
-                val writer = FitWriter(handle.channel, summary.sport, summary.startTimeMs, resumeFrom = summary)
-                val log = if (BuildConfig.DEBUG) {
-                    runCatching {
-                        TrackLogWriter(
-                            FitStorage.createOrOpenLog(
-                                this@TrackRecorderService,
-                                handle.ref.displayName,
-                                System.currentTimeMillis()
-                            )
-                        )
-                    }.getOrNull()
-                } else null
-                listOf(handle, writer, summary, log)
-            }
-            result.onSuccess { parts ->
-                val handle = parts[0] as FitFileHandle
-                val writer = parts[1] as FitWriter
-                val summary = parts[2] as FitSummary
-                val log = parts[3] as TrackLogWriter?
-                synchronized(fitLock) {
-                    fileHandle = handle
-                    fitWriter = writer
-                    pipeline = RecordingPipeline(mslSupported, seaLevel = seaLevel,
-                        filter = TrackFilter(summary.records, summary.totalDistanceMeters))
-                }
-                if (BuildConfig.DEBUG) {
-                    trackLog = log
-                    TrackRecorder.activeLogWriter = log
-                    openImuLog(handle.ref.displayName)
-                    motion.imuTracker.snapshotAndReset()
-                    logSessionHeader(
-                        event = "session_resume",
-                        sport = summary.sport,
-                        fitName = handle.ref.displayName,
-                        resumedRecords = summary.records.size,
-                        resumedDistanceM = summary.totalDistanceMeters
-                    )
-                }
-                // Wall-clock span would count pauses (it showed 1:36:57 instead of 1:16:19 on 2026-12-19).
-                val priorElapsed = recordsTimerMs(summary.records)
-                accumulatedTimerMs = priorElapsed
-                activeStartWallMs = System.currentTimeMillis()
-                val lastPt = summary.records.lastOrNull()
-                val bearing = if (summary.records.size >= 2) {
-                    val prev = summary.records[summary.records.lastIndex - 1]
-                    val curr = summary.records.last()
-                    GeoMath.bearingDegrees(prev.lat, prev.lon, curr.lat, curr.lon)
-                } else 0f
-                TrackRecorder.update {
-                    it.copy(
-                        phase = RecordingPhase.RECORDING,
-                        sport = summary.sport,
-                        points = summary.records,
-                        currentLocation = lastPt?.let { p -> geoPoint(p.lat, p.lon) },
-                        trackBearingDeg = bearing,
-                        elapsedMs = priorElapsed,
-                        distanceMeters = summary.totalDistanceMeters,
-                        speedMps = lastPt?.speedMps ?: 0.0,
-                        currentFile = handle.ref,
-                        lastFile = handle.ref,
-                        error = null
-                    )
-                }
-                scope.launch(Dispatchers.Main.immediate) {
-                    ensureSensorsAndPollingActive()
-                    startTimerLoop()
-                    notification.update()
-                }
-            }.onFailure { err ->
-                TrackRecorder.update { it.copy(error = err.message ?: "Не удалось открыть последний файл") }
-                TrackRecorder.setServiceStatus(false, null)
-                releaseWakeLock()
-                stopSelf()
-            }
-        }
+    // A recording goes on without the event log.
+    private fun openLogs(opened: Opened) {
+        val name = opened.handle.ref.displayName
+        val log = runCatching {
+            TrackLogWriter(FitStorage.createOrOpenLog(this, name, System.currentTimeMillis()))
+        }.getOrNull()
+        trackLog = log
+        TrackRecorder.activeLogWriter = log
+        openImuLog(name)
+        motion.imuTracker.snapshotAndReset()
+        logSessionHeader(
+            event = if (opened.resumed == null) "session_start" else "session_resume",
+            sport = opened.sport,
+            fitName = name,
+            resumedRecords = opened.resumed?.records?.size ?: 0,
+            resumedDistanceM = opened.resumed?.totalDistanceMeters ?: 0.0
+        )
     }
 
     private fun pauseRecording() {
         val state = TrackRecorder.state.value
         if (state.phase != RecordingPhase.RECORDING) return
-        accumulatedTimerMs += (System.currentTimeMillis() - activeStartWallMs).coerceAtLeast(0L)
+        val elapsed = clock.pause()
         timerJob?.cancel()
         if (BuildConfig.DEBUG) {
             logEvent("lifecycle") {
-                mapOf("event" to "pause", "elapsedMs" to accumulatedTimerMs, "distanceM" to state.distanceMeters)
+                mapOf("event" to "pause", "elapsedMs" to elapsed, "distanceM" to state.distanceMeters)
             }
             trackLog?.requestFlush()
             imuLog?.flush()
         }
-        scope.launch(Dispatchers.IO) {
-            synchronized(fitLock) {
-                fitWriter?.writeTimerEvent(System.currentTimeMillis(), start = false)
-            }
-        }
+        writeTimerEvent(start = false)
         // Keep foreground service, GPS, and BLE sensors hot!
-        TrackRecorder.update { it.copy(phase = RecordingPhase.PAUSED, elapsedMs = accumulatedTimerMs) }
+        TrackRecorder.update { it.copy(phase = RecordingPhase.PAUSED, elapsedMs = elapsed) }
         notification.update()
     }
 
@@ -532,76 +511,110 @@ internal class TrackRecorderService : Service() {
         val state = TrackRecorder.state.value
         if (state.phase != RecordingPhase.PAUSED) return
         acquireWakeLock()
-        activeStartWallMs = System.currentTimeMillis()
+        clock.resume()
+        // The wheel may have turned during the pause.
+        ble.snapshotAndConsumeBikeDistance()
         if (BuildConfig.DEBUG) {
             motion.imuTracker.snapshotAndReset()
             logEvent("lifecycle") {
-                mapOf("event" to "resume", "elapsedMs" to accumulatedTimerMs, "distanceM" to state.distanceMeters)
+                mapOf("event" to "resume", "elapsedMs" to clock.elapsedMs(), "distanceM" to state.distanceMeters)
             }
         }
-        scope.launch(Dispatchers.IO) {
-            synchronized(fitLock) {
-                fitWriter?.writeTimerEvent(System.currentTimeMillis(), start = true)
-            }
-        }
+        writeTimerEvent(start = true)
         TrackRecorder.update { it.copy(phase = RecordingPhase.RECORDING) }
         startTimerLoop()
         notification.update()
     }
 
+    private fun writeTimerEvent(start: Boolean) {
+        val at = System.currentTimeMillis()
+        files.launch { writing { fitWriter?.writeTimerEvent(at, start) } }
+    }
+
+    // A full disk must not take the recording down: the track goes on in memory and the screen says why
+    // the file does not grow.
+    private inline fun writing(block: () -> Unit) {
+        val failure = try {
+            block()
+            null
+        } catch (e: IOException) {
+            logEvent("fit_write_failed") { mapOf("error" to e.javaClass.simpleName, "message" to e.message) }
+            "Не удалось записать точку в файл: ${e.message ?: e.javaClass.simpleName}"
+        }
+        if (failure != writeFailure) {
+            writeFailure = failure
+            TrackRecorder.update { it.copy(error = failure) }
+        }
+    }
+
     private fun stopRecording() {
+        clock.pause()
         timerJob?.cancel()
         bleCollectJob?.cancel()
         stopSensorsAndPolling()
-        releaseWakeLock()
         val endMs = System.currentTimeMillis()
-        val stateSnap = TrackRecorder.state.value
-        logEvent("lifecycle", endMs) {
-            mapOf(
-                "event" to "stop",
-                "elapsedMs" to stateSnap.elapsedMs,
-                "distanceM" to stateSnap.distanceMeters,
-                "pointsCount" to stateSnap.points.size
-            )
-        }
-        scope.launch(Dispatchers.IO) {
-            synchronized(fitLock) {
-                runCatching { fitWriter?.smoothTrack() }
-                    .onSuccess { change ->
-                        change?.let { (before, after) ->
-                            logEvent("track_smooth", endMs) { mapOf("distanceBeforeM" to before, "distanceAfterM" to after) }
-                        }
-                    }
-                    .onFailure { e -> logEvent("track_smooth", endMs) { mapOf("error" to e.javaClass.simpleName) } }
-                runCatching { fitWriter?.finalizeFile(endMs) }
-                closeFileQuietly()
+        // After the points that are still on their way to the file.
+        files.launch {
+            if (fitWriter == null) {
+                // Stop was pressed twice, or there was nothing to stop.
+                withContext(Dispatchers.Main) { stopSelf() }
+                return@launch
             }
-            closeLogQuietly()
-            val latest = runCatching { FitStorage.findLatest(this@TrackRecorderService) }.getOrNull()
-            TrackRecorder.update {
-                it.copy(
-                    phase = RecordingPhase.IDLE,
-                    currentFile = null,
-                    lastFile = latest ?: it.lastFile,
-                    connectedSensors = emptySet(),
-                    heartRate = null,
-                    cadence = null,
-                    power = null,
-                    temperatureC = null
+            val stateSnap = TrackRecorder.state.value
+            logEvent("lifecycle", endMs) {
+                mapOf(
+                    "event" to "stop",
+                    "elapsedMs" to stateSnap.elapsedMs,
+                    "distanceM" to stateSnap.distanceMeters,
+                    "pointsCount" to stateSnap.points.size
                 )
             }
-            TrackRecorder.setServiceStatus(false, null)
-            scope.launch(Dispatchers.Main.immediate) {
+            runCatching { fitWriter?.smoothTrack() }
+                .onSuccess { change ->
+                    change?.let { (before, after) ->
+                        logEvent("track_smooth", endMs) { mapOf("distanceBeforeM" to before, "distanceAfterM" to after) }
+                    }
+                }
+                .onFailure { e -> logEvent("track_smooth", endMs) { mapOf("error" to e.javaClass.simpleName) } }
+            val failure = finishFile { it.finalizeFile(endMs) }
+            closeLogQuietly()
+            val latest = runCatching { FitStorage.findLatest(this@TrackRecorderService) }.getOrNull()
+            withContext(Dispatchers.Main) {
+                showIdle(failure?.let { "FIT-файл не завершён: $it. Записанные точки сохранены, запись можно продолжить." }, latest)
+                releaseWakeLock()
+                TrackRecorder.setServiceStatus(false, null)
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
             }
         }
     }
 
-    private fun closeFileQuietly() {
-        runCatching { fileHandle?.close() }
-        fileHandle = null
+    private fun showIdle(error: String?, latest: FitFileRef?) = TrackRecorder.update {
+        it.copy(
+            phase = RecordingPhase.IDLE,
+            currentFile = null,
+            lastFile = latest ?: it.lastFile,
+            connectedSensors = emptySet(),
+            heartRate = null,
+            cadence = null,
+            power = null,
+            temperatureC = null,
+            error = error
+        )
+    }
+
+    /** Runs [last] and closes the file. Returns what went wrong. */
+    private fun finishFile(last: (FitWriter) -> Unit): String? {
+        val writer = fitWriter
+        val handle = fileHandle
         fitWriter = null
+        fileHandle = null
+        writeFailure = null
+        val steps = listOf({ writer?.let(last) }, { handle?.close() })
+        return steps.mapNotNull { step -> runCatching { step() }.exceptionOrNull() }.firstOrNull()?.let { e ->
+            logEvent("fit_finish_failed") { mapOf("error" to e.javaClass.simpleName, "message" to e.message) }
+            e.message ?: e.javaClass.simpleName
+        }
     }
 
     // A recording goes on without the sensor file; the event log then says why it is missing.
@@ -687,7 +700,9 @@ internal class TrackRecorderService : Service() {
             ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) ==
             PackageManager.PERMISSION_GRANTED
         if (btGranted) {
-            ble.connectConfigured()
+            SensorLinks.hold(this, this)
+            // What the wheel did before the start is not part of the recording.
+            ble.snapshotAndConsumeBikeDistance()
         }
         bleCollectJob?.cancel()
         bleCollectJob = scope.launch {
@@ -714,7 +729,7 @@ internal class TrackRecorderService : Service() {
         locations.stop()
         motion.stop()
         imuLogger?.stop()
-        ble.disconnectAll()
+        SensorLinks.release(this)
     }
 
     private fun startTimerLoop() {
@@ -722,7 +737,7 @@ internal class TrackRecorderService : Service() {
         timerJob = scope.launch {
             while (TrackRecorder.state.value.phase == RecordingPhase.RECORDING) {
                 ble.refreshFreshness()
-                val total = accumulatedTimerMs + (System.currentTimeMillis() - activeStartWallMs).coerceAtLeast(0L)
+                val total = clock.elapsedMs()
                 TrackRecorder.update { it.copy(elapsedMs = total) }
                 notification.update()
                 delay(1_000L)
@@ -784,8 +799,8 @@ internal class TrackRecorderService : Service() {
         val pollMs = gpsPollMs
         val log = trackLog
 
-        // One worker keeps fixes in arrival order even when the geoid lookup below blocks.
-        scope.launch(trackDispatcher) {
+        // In arrival order even when the geoid lookup below blocks.
+        files.launch {
             // The platform geoid model reads files and may block; without it the altitude stays empty.
             val resolvedSample = geoidFallback?.let { copy ->
                 runCatching {
@@ -793,46 +808,35 @@ internal class TrackRecorderService : Service() {
                     current.withSeaLevel(sample, copy.altitude, copy.mslAltitudeMeters)
                 }.onFailure { logEvent("geoid_failed", nowMs) { mapOf("error" to it.javaClass.simpleName) } }.getOrNull()
             } ?: sample
-            var updatedPoints: List<FitRecord>? = null
-            var updatedDist = 0.0
-            var speed = 0.0
-            synchronized(fitLock) {
-                val writer = fitWriter ?: return@synchronized
-                // A new recording may have replaced the pipeline since the fix was selected.
-                val active = pipeline
-                val filter = active.filter
-                val trace = active.offer(resolvedSample, state.sport, sensors, accelMoving, pollMs)
-                if (BuildConfig.DEBUG) {
-                    log?.logFilter(resolvedSample, state.sport, pollMs, accelMoving, lastMotionAgeMs, imuSummary, sensors, trace)
+            val writer = fitWriter ?: return@launch
+            // A new recording may have replaced the pipeline since the fix was selected.
+            val active = pipeline
+            val filter = active.filter
+            val trace = active.offer(resolvedSample, state.sport, sensors, accelMoving, pollMs)
+            if (BuildConfig.DEBUG) {
+                log?.logFilter(resolvedSample, state.sport, pollMs, accelMoving, lastMotionAgeMs, imuSummary, sensors, trace)
+            }
+            val accepted = trace.accepted
+            if (accepted == null) {
+                TrackRecorder.update { it.copy(speedMps = filter.smoothedSpeedMps()) }
+                return@launch
+            }
+            writing {
+                writer.appendRecord(accepted)
+                for ((idx, fixed) in trace.splineUpdates) {
+                    writer.updateRecordInPlace(idx, fixed)
                 }
-                val accepted = trace.accepted
-                val splineUpdates = trace.splineUpdates
-                if (accepted != null) {
-                    writer.appendRecord(accepted)
-                    for ((idx, fixed) in splineUpdates) {
-                        writer.updateRecordInPlace(idx, fixed)
-                    }
-                    if (writer.currentRecords().size % 5 == 0 || splineUpdates.isNotEmpty()) {
-                        writer.flushHeaderAndCrc()
-                    }
-                    updatedPoints = filter.currentPoints()
-                    updatedDist = filter.totalDistanceMeters()
-                    speed = accepted.speedMps
-                } else {
-                    speed = filter.smoothedSpeedMps()
+                if (writer.recordCount % 5 == 0 || trace.splineUpdates.isNotEmpty()) {
+                    writer.flushHeaderAndCrc()
                 }
             }
-            if (updatedPoints != null) {
-                val pts = updatedPoints
-                TrackRecorder.update {
-                    it.copy(
-                        points = pts,
-                        distanceMeters = updatedDist,
-                        speedMps = speed
-                    )
-                }
-            } else {
-                TrackRecorder.update { it.copy(speedMps = speed) }
+            val points = filter.currentPoints()
+            TrackRecorder.update {
+                it.copy(
+                    points = points,
+                    distanceMeters = filter.totalDistanceMeters(),
+                    speedMps = accepted.speedMps
+                )
             }
         }
     }
@@ -841,9 +845,16 @@ internal class TrackRecorderService : Service() {
         timerJob?.cancel()
         bleCollectJob?.cancel()
         stopSensorsAndPolling()
-        closeLogQuietly()
+        ble.diagnosticListener = null
         releaseWakeLock()
         TrackRecorder.setServiceStatus(false, null)
+        // Without a stop: the system took the service away in the middle of a recording.
+        files.launch {
+            if (fitWriter == null) return@launch
+            finishFile { it.flushHeaderAndCrc() }
+            closeLogQuietly()
+            showIdle("Запись прервана системой. Записанные точки сохранены, запись можно продолжить.", null)
+        }
         scope.cancel()
         super.onDestroy()
     }

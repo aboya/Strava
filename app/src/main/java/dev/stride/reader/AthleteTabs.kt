@@ -51,7 +51,7 @@ internal object AthleteTabs {
             val id = li.attr("data-athlete-id").takeIf { it.matches(Regex("[0-9]{1,20}")) } ?: return@mapNotNull null
             val name = li.selectFirst(".text-callout a")?.text()?.ifBlank { null } ?: return@mapNotNull null
             val avatar = li.selectFirst("[data-react-class=AvatarWrapper]")?.reactProps()
-                ?.get("src")?.takeIf { it.isJsonPrimitive }?.asString
+                .field("src")
             Person(id, name, avatar, li.selectFirst(".location")?.text().orEmpty())
         }
         return AthleteList(people.distinctBy { it.id }, root.selectFirst(".next_page a") != null)

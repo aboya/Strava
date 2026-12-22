@@ -6,7 +6,6 @@ import dev.stride.reader.activity.ReportAnswer
 import dev.stride.reader.activity.ReportChoice
 import dev.stride.reader.activity.ReportPrompt
 import dev.stride.reader.activity.ReportQuestion
-import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -35,7 +34,6 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalUriHandler
@@ -50,7 +48,20 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private enum class EditSubScreen { EDIT, CROP, MAP_VISIBILITY, CREATE_SEGMENT }
+// What the workout page opens over itself.
+private sealed interface WorkoutPane {
+    // Opened from the map in the feed: going back from the map returns to the feed.
+    class Map(val direct: Boolean) : WorkoutPane
+    class Of(val segment: Segment) : WorkoutPane
+    data object Flyby : WorkoutPane
+    data object Group : WorkoutPane
+    data object Matched : WorkoutPane
+    data object Results : WorkoutPane
+    data object Edit : WorkoutPane
+    data object Crop : WorkoutPane
+    data object MapVisibility : WorkoutPane
+    data object CreateSegment : WorkoutPane
+}
 
 internal val WorkoutColors = darkColorScheme(surface = Color(0xFF141412), onSurface = Color.White,
     onSurfaceVariant = Color(0xFFE0E0DF), outlineVariant = Color(0xFF333332),
@@ -108,35 +119,30 @@ internal fun WorkoutScreen(
     fresh: (Workout) -> Unit,
     saved: (Workout, Changes) -> Unit
 ) {
-    var attempt by remember { mutableIntStateOf(0) }
-    val load = remember(item.id, attempt) { DetailLoad() }
-    val scope = rememberCoroutineScope()
-    val snackbar = remember { SnackbarHostState() }
+    var attempt by retain("attempt") { mutableIntStateOf(0) }
+    val load = retain("load", attempt) { DetailLoad() }
+    val scope = screenScope()
+    val snackbar = retain("snackbar") { SnackbarHostState() }
+    val panes = retain("panes") { Panes<WorkoutPane>(scope, if (mapFirst) WorkoutPane.Map(direct = true) else null) }
+    val states = paneStates(panes)
     val expiredNow by rememberUpdatedState(expired)
-    val actions = remember(item.id) { WorkoutActions(scope, demo, { expiredNow() }, { snackbar.showSnackbar(it) }, { attempt++ }) }
+    val actions = retain("actions") { WorkoutActions(scope, demo, { expiredNow() }, { snackbar.showSnackbar(it) }, { attempt++ }) }
     fun retrySection(block: suspend () -> Unit) {
         scope.launch { guarded(expired) { block() } }
     }
     var editMenuOpen by remember { mutableStateOf(false) }
     var moreMenuOpen by remember { mutableStateOf(false) }
     var showReport by remember { mutableStateOf(false) }
-    var editSubScreen by remember { mutableStateOf<EditSubScreen?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
     var showAdjustElevation by remember { mutableStateOf(false) }
     val actionBusy = actions.busy
     val context = LocalContext.current
-    var showingMatched by remember(item.id) { mutableStateOf(false) }
-    var showingResults by remember { mutableStateOf(false) }
-    val resultsScroll = rememberLazyListState()
-    var segment by remember { mutableStateOf<Segment?>(null) }
-    var showingGroup by remember { mutableStateOf(false) }
-    var showingFlyby by remember(item.id) { mutableStateOf(false) }
     val scroll = rememberLazyListState()
     var showDeviceSplits by rememberSaveable(item.id) { mutableStateOf(true) }
-    var retry by remember { mutableIntStateOf(0) }
-    val lapSelection = remember(item.id, attempt, retry) { SplitSelection() }
-    val kmSelection = remember(item.id, attempt, retry) { SplitSelection() }
-    LaunchedEffect(load) {
+    var retry by retain("retry") { mutableIntStateOf(0) }
+    val lapSelection = retain("laps", attempt, retry) { SplitSelection() }
+    val kmSelection = retain("kilometers", attempt, retry) { SplitSelection() }
+    LoadOnce("page", load) {
         val id = item.id
         if (!demo && id != null) timeline.setDetailLoading(id, true)
         try {
@@ -179,9 +185,6 @@ internal fun WorkoutScreen(
     val deviceSplits = measured?.device.orEmpty()
     val route = load.route
     val hasRoute = page?.hasRoute ?: item.hasMapPreview
-    var fullMap by remember { mutableStateOf(mapFirst) }
-    // Opened from the map in the feed: going back from the map returns to the feed.
-    var direct by remember { mutableStateOf(mapFirst) }
     val best = load.best
     val loaded = WorkoutResults(best?.getOrNull().orEmpty(), page?.segments.orEmpty(), if (activity.challenge != null) 1 else 0,
         loading = hasEfforts && !demo && page != null && best == null, failed = best?.isFailure == true)
@@ -200,102 +203,80 @@ internal fun WorkoutScreen(
     val mapMissing = load.routeFailed || !hasRoute && (failed || page != null)
     // Without a track the activity opened from its map shows the details instead.
     LaunchedEffect(mapMissing, mapReady) {
-        if (mapMissing && !mapReady) {
-            fullMap = false
-            direct = false
+        if (mapMissing && !mapReady) panes.open.filterIsInstance<WorkoutPane.Map>().forEach(panes::close)
+    }
+    val pane = panes.open.lastOrNull { pane ->
+        when (pane) {
+            is WorkoutPane.Map -> !mapMissing || mapReady
+            is WorkoutPane.Of -> page != null
+            WorkoutPane.Matched -> page?.matched != null
+            else -> true
         }
     }
-    if (fullMap && !(mapMissing && !mapReady)) {
-        BackHandler { if (direct) back() else fullMap = false }
-        // No header: the map takes the whole screen and the system back gesture closes it.
-        Overlay {
-            if (mapReady) RouteTracks(route, source, profile, activity.usesShoes)
-            else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = Orange, strokeWidth = 3.dp)
-            }
+    if (pane != null) {
+        fun close() = panes.close(pane)
+        // The page changed on the website: closes the form and loads the page again.
+        fun reload(message: String) {
+            close()
+            if (!demo) attempt++
+            scope.launch { snackbar.showSnackbar(message) }
         }
-        return
-    }
-    if (showingFlyby) {
-        FlybyScreen(activity, timeline) { showingFlyby = false }
-        return
-    }
-    if (showingGroup) {
-        CompanionList(
-            activityId = activity.id,
-            sport = activity.sport,
-            date = activity.date,
-            headers = page?.streams,
-            people = page?.companions.orEmpty(),
-            demo = demo,
-            expired = expired,
-            athlete = timeline::openAthlete,
-            workout = timeline::openLinkedWorkout,
-            close = { showingGroup = false }
-        )
-        return
-    }
-    val selected = segment
-    if (selected != null && page != null) {
-        SegmentScreens(selected, page, profile, route, timeline, expired) { segment = null }
-        return
-    }
-    val matchedRuns = page?.matched
-    if (showingMatched && matchedRuns != null) {
-        MatchedRunsScreen(matchedRuns, page, profile, route, timeline, expired) { showingMatched = false }
-        return
-    }
-    if (showingResults) {
-        MaterialTheme(colorScheme = WorkoutColors) {
-            ResultsScreen(results, retryBest, { segment = it }, resultsScroll) { showingResults = false }
-        }
-        return
-    }
-    when (editSubScreen) {
-        EditSubScreen.EDIT -> {
-            WorkoutEditor(activity, demo, demoChanges, expired, { editSubScreen = null }) { changes, shoe, mediaChanged ->
-                val updated = activity.copy(
-                    title = changes.name.trim(), description = changes.description,
-                    photos = if (!mediaChanged) activity.photos else activity.photos.filter { photo ->
-                        changes.media.any { it.id == photo.mediaId }
-                    },
-                    sport = Sport.labels[changes.sport] ?: changes.sport,
-                    gear = if (changes.sport in shoeSports) shoe ?: activity.gear else if (activity.usesShoes) "" else activity.gear
-                )
-                load.page = page?.copy(workout = updated)
-                saved(updated.copy(metrics = item.metrics), changes)
-                editSubScreen = null
-                if (!demo) attempt++
-            }
-            return
-        }
-        EditSubScreen.CROP -> {
-            CropActivityScreen(activity, demo, expired, {
-                editSubScreen = null
-                if (!demo) attempt++
-                scope.launch { snackbar.showSnackbar("Тренировка обрезана") }
-            }) { editSubScreen = null }
-            return
-        }
-        EditSubScreen.MAP_VISIBILITY -> {
-            EditMapVisibilityScreen(activity, demo, expired, {
-                editSubScreen = null
-                if (!demo) attempt++
-                scope.launch { snackbar.showSnackbar("Видимость карты обновлена") }
-            }) { editSubScreen = null }
-            return
-        }
-        EditSubScreen.CREATE_SEGMENT -> {
-            CreateSegmentScreen(activity, page?.streams?.token, demo, expired, { segId ->
-                editSubScreen = null
-                if (!demo) attempt++
-                scope.launch {
-                    snackbar.showSnackbar(if (segId != null) "Сегмент создан (#$segId)" else "Сегмент создан")
+        states.Show(panes, pane) {
+            when (pane) {
+                is WorkoutPane.Map -> {
+                    BackHandler { if (pane.direct) back() else close() }
+                    // No header: the map takes the whole screen and the system back gesture closes it.
+                    Overlay {
+                        if (mapReady) RouteTracks(route, source, profile, activity.usesShoes)
+                        else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(color = Orange, strokeWidth = 3.dp)
+                        }
+                    }
                 }
-            }) { editSubScreen = null }
-            return
+                WorkoutPane.Flyby -> FlybyScreen(activity, timeline, ::close)
+                WorkoutPane.Group -> CompanionList(
+                    activityId = activity.id,
+                    sport = activity.sport,
+                    date = activity.date,
+                    headers = page?.streams,
+                    people = page?.companions.orEmpty(),
+                    demo = demo,
+                    expired = expired,
+                    athlete = timeline::openAthlete,
+                    workout = timeline::openLinkedWorkout,
+                    close = ::close
+                )
+                is WorkoutPane.Of -> if (page != null) SegmentScreens(pane.segment, page, profile, route, timeline, expired, close = ::close)
+                WorkoutPane.Matched -> page?.matched?.let { matched ->
+                    MatchedRunsScreen(matched, page, profile, route, timeline, expired, ::close)
+                }
+                WorkoutPane.Results -> MaterialTheme(colorScheme = WorkoutColors) {
+                    ResultsScreen(results, retryBest, { panes.open(WorkoutPane.Of(it)) }, rememberLazyListState(), ::close)
+                }
+                WorkoutPane.Edit -> WorkoutEditor(activity, demo, demoChanges, expired, ::close) { changes, shoe, mediaChanged ->
+                    val updated = activity.copy(
+                        title = changes.name.trim(), description = changes.description,
+                        photos = if (!mediaChanged) activity.photos else activity.photos.filter { photo ->
+                            changes.media.any { it.id == photo.mediaId }
+                        },
+                        sport = Sport.labels[changes.sport] ?: changes.sport,
+                        gear = if (changes.sport in shoeSports) shoe ?: activity.gear else if (activity.usesShoes) "" else activity.gear,
+                        race = changes.race
+                    )
+                    load.page = page?.copy(workout = updated)
+                    saved(updated.copy(metrics = item.metrics), changes)
+                    close()
+                    if (!demo) attempt++
+                }
+                WorkoutPane.Crop -> CropActivityScreen(activity, demo, expired, { reload("Тренировка обрезана") }, ::close)
+                WorkoutPane.MapVisibility -> EditMapVisibilityScreen(activity, demo, expired,
+                    { reload("Видимость карты обновлена") }, ::close)
+                WorkoutPane.CreateSegment -> CreateSegmentScreen(activity, page?.streams?.token, demo, expired, { segId ->
+                    reload(if (segId != null) "Сегмент создан (#$segId)" else "Сегмент создан")
+                }, ::close)
+            }
         }
-        null -> Unit
+        return
     }
     if (showAdjustElevation) {
         val isCorrected = actions.elevationSource(page) == "lookup"
@@ -397,7 +378,7 @@ internal fun WorkoutScreen(
                                         text = { Text("Edit Activity") },
                                         onClick = {
                                             editMenuOpen = false
-                                            editSubScreen = EditSubScreen.EDIT
+                                            panes.open(WorkoutPane.Edit)
                                         }
                                     )
                                     DropdownMenuItem(
@@ -405,7 +386,7 @@ internal fun WorkoutScreen(
                                         enabled = hasRoute,
                                         onClick = {
                                             editMenuOpen = false
-                                            editSubScreen = EditSubScreen.CROP
+                                            panes.open(WorkoutPane.Crop)
                                         }
                                     )
                                     DropdownMenuItem(
@@ -413,7 +394,7 @@ internal fun WorkoutScreen(
                                         enabled = hasRoute,
                                         onClick = {
                                             editMenuOpen = false
-                                            editSubScreen = EditSubScreen.MAP_VISIBILITY
+                                            panes.open(WorkoutPane.MapVisibility)
                                         }
                                     )
                                     DropdownMenuItem(
@@ -421,7 +402,7 @@ internal fun WorkoutScreen(
                                         enabled = hasRoute,
                                         onClick = {
                                             editMenuOpen = false
-                                            editSubScreen = EditSubScreen.CREATE_SEGMENT
+                                            panes.open(WorkoutPane.CreateSegment)
                                         }
                                     )
                                     DropdownMenuItem(
@@ -489,7 +470,7 @@ internal fun WorkoutScreen(
                             Summary(activity, profile, page == null && !failed, busy, like, likers, comments, timeline.author(activity), timeline::openAthlete,
                                 page?.companions.orEmpty(), { index ->
                                     timeline.layers += Layer.Photos(activity.photos, index, emptyMap())
-                                }, { showingFlyby = true }) { showingGroup = true }
+                                }, { panes.open(WorkoutPane.Flyby) }) { panes.open(WorkoutPane.Group) }
                         }
                         // Lap means replace the streams without a notice.
                         val failure = measured?.error
@@ -530,18 +511,18 @@ internal fun WorkoutScreen(
                         }
                         page?.matched?.let { matched ->
                             item(key = "matched") {
-                                MatchedRunsSummary(matched, activity.id) { showingMatched = true }
+                                MatchedRunsSummary(matched, activity.id) { panes.open(WorkoutPane.Matched) }
                             }
                         }
                         if (page != null && (hasEfforts || results.segments.isNotEmpty() || results.challenges > 0)) {
                             item(key = "results") {
-                                ResultsSummary(results, retryBest, { segment = it }) { showingResults = true }
+                                ResultsSummary(results, retryBest, { panes.open(WorkoutPane.Of(it)) }) { panes.open(WorkoutPane.Results) }
                             }
                         }
                         if (hasRoute) item(key = "route") {
                             Box(Modifier.fillMaxWidth().height(mapHeight), contentAlignment = Alignment.Center) {
                                 when {
-                                    demo || source != null -> RouteMap(route, source, { fullMap = true }, Modifier.fillMaxSize())
+                                    demo || source != null -> RouteMap(route, source, { panes.open(WorkoutPane.Map(direct = false)) }, Modifier.fillMaxSize())
                                     load.routeFailed -> {
                                         WorkoutMap(activity, demo)
                                         Button(onClick = { retrySection { load.loadRoute(activity) } }, modifier = Modifier.align(Alignment.BottomCenter)) {
@@ -584,17 +565,17 @@ private fun WorkoutEditor(
     item: Workout, demo: Boolean, previous: Changes?, expired: () -> Unit,
     close: () -> Unit, saved: (Changes, String?, Boolean) -> Unit
 ) {
-    val scope = rememberCoroutineScope()
-    var request by remember { mutableIntStateOf(0) }
-    var form by remember { mutableStateOf<EditForm?>(null) }
-    var draft by remember { mutableStateOf<Changes?>(null) }
-    var saving by remember { mutableStateOf(false) }
+    val scope = screenScope()
+    var request by retain("request") { mutableIntStateOf(0) }
+    var form by retain("form") { mutableStateOf<EditForm?>(null) }
+    var draft by retain("draft") { mutableStateOf<Changes?>(null) }
+    var saving by retain("saving") { mutableStateOf(false) }
     val context = LocalContext.current
-    val uploads = remember { MediaUploads() }
-    var uploading by remember { mutableStateOf<String?>(null) }
+    val uploads = retain("uploads") { MediaUploads() }
+    var uploading by retain("uploading") { mutableStateOf<String?>(null) }
     var discard by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(request) {
+    var error by retain("error") { mutableStateOf<String?>(null) }
+    LoadOnce("form", request) {
         error = null
         guarded(expired) {
             val result = if (demo) demoForm(item, previous) else ActivityApi.editor(item)

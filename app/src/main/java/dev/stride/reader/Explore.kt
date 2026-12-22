@@ -2,7 +2,6 @@ package dev.stride.reader
 
 import com.google.gson.Gson
 import com.google.gson.JsonParser
-import org.jsoup.Jsoup
 import java.io.Writer
 import java.util.Locale
 import kotlin.math.*
@@ -36,9 +35,7 @@ internal val MapPoint.latitude get() = Math.toDegrees(atan(sinh(PI * (1 - 2 * y)
 internal val MapPoint.longitude get() = x.mod(1.0) * 360 - 180
 
 internal fun mapHome(html: String): Camera {
-    val data = requireNotNull(Jsoup.parse(html).selectFirst("script#__NEXT_DATA__")).data()
-    val location = JsonParser.parseString(data).asJsonObject.getAsJsonObject("props")
-        .getAsJsonObject("pageProps").getAsJsonArray("defaultLocation")
+    val location = requireNotNull(nextProps(html).array("defaultLocation"))
     val point = geoPoint(location[1].asDouble, location[0].asDouble)
     return Camera(point.x, point.y, 13.0)
 }
@@ -127,14 +124,14 @@ internal fun suggestedRoutes(body: String): List<ExploreLine> {
             else parts.add(line.toMutableList())
         }
         val lines = parts.filter { it.size >= 2 }.ifEmpty { return@mapNotNull null }
-        fun text(key: String) = row[key]?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
-        val photo = row["routePolylineData"]?.takeIf { it.isJsonObject }?.asJsonObject
-            ?.get("media")?.takeIf { it.isJsonArray }?.asJsonArray?.firstNotNullOfOrNull { media ->
+        fun text(key: String) = row.text(key)
+        val photo = row.obj("routePolylineData")
+            .array("media")?.firstNotNullOfOrNull { media ->
                 var value = media
                 for (key in listOf("mediaDetails", "imageUrlWithMetadata", "imageUrl")) {
-                    value = value.takeIf { it.isJsonObject }?.asJsonObject?.get(key) ?: return@firstNotNullOfOrNull null
+                    value = value.asObj?.get(key) ?: return@firstNotNullOfOrNull null
                 }
-                value.takeIf { it.isJsonPrimitive }?.asString?.takeIf(Photo::allowed)
+                value.asText?.takeIf(Photo::allowed)
             }
         ExploreLine(text("uid"), text("title"), text("routeType"), row["length"].asDouble,
             text("elevationGain").toDoubleOrNull(), null, text("locationSummary"), lines, photo = photo)

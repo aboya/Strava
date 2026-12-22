@@ -1,6 +1,5 @@
 package dev.stride.reader
 
-import dev.stride.reader.activity.ActivityApi
 
 import android.Manifest
 import android.content.Context
@@ -116,13 +115,13 @@ private fun HeatIcon(active: Boolean) {
 
 @Composable
 internal fun MapsScreen(state: TimelineState, expired: () -> Unit, library: Layer.SegmentMap? = null) {
-    val browser = if (library == null) rememberMapBrowser(state.store, expired) else remember(library) {
+    val browser = if (library == null) rememberMapBrowser(state.store, expired) else retain("browser", library) {
         MapBrowser(state.store, MapViewState(mode = ExploreMode.SEGMENTS), expired).apply { this.library = library }
     }
-    val snackbar = remember { SnackbarHostState() }
-    var board by remember { mutableStateOf<ExploreLine?>(null) }
-    LaunchedEffect(browser) {
-        if (library != null) return@LaunchedEffect
+    val snackbar = retain("snackbar") { SnackbarHostState() }
+    var board by retain("board") { mutableStateOf<ExploreLine?>(null) }
+    LoadOnce("home", browser) {
+        if (library != null) return@LoadOnce
         guarded(expired) {
             browser.home = MapApi.home()
         }.onFailure { failure ->
@@ -214,7 +213,7 @@ private fun RowScope.SegmentMapStatus(map: Layer.SegmentMap, browser: MapBrowser
                 loading = false
                 if (map.single != null) {
                     val lines = browser.savedLines.orEmpty()
-                    if (lines.isNotEmpty()) browser.select(lines)
+                    if (lines.isNotEmpty() && browser.selected == null) browser.select(lines)
                 }
             }
         }.onFailure {
@@ -271,9 +270,9 @@ private fun <T> RowScope.MapFilter(current: T, options: List<T>, label: (T) -> S
 
 @Composable
 private fun MapBoard(item: ExploreLine, browser: MapBrowser, state: TimelineState, back: () -> Unit) {
-    var filter by remember { mutableStateOf(BoardFilter.ALL) }
-    var opening by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
+    var filter by retain("leaders.filter", item) { mutableStateOf(BoardFilter.ALL) }
+    var opening by retain("leaders.opening", item) { mutableStateOf(false) }
+    val scope = screenScope()
     Overlay {
         TopBar(item.name, back)
         Column(Modifier.widthIn(max = 680.dp).fillMaxSize()) {
@@ -308,8 +307,8 @@ private fun MapBoard(item: ExploreLine, browser: MapBrowser, state: TimelineStat
 private fun MapPopup(browser: MapBrowser, item: ExploreLine, state: TimelineState, sheet: Modifier,
                      leaders: () -> Unit) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val popup = remember(item) { MapPopupState(scope, browser, item, state.store.ownerId) }
+    val scope = screenScope()
+    val popup = retain("popup", item) { MapPopupState(scope, browser, item, state.store.ownerId) }
     val details = popup.details
     val leader = details?.leader
     val record = details?.record

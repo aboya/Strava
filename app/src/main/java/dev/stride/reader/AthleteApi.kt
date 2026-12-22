@@ -1,6 +1,7 @@
 package dev.stride.reader
 
 import com.google.gson.JsonObject
+import dev.stride.reader.activity.ActivityStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -20,6 +21,7 @@ internal object AthleteApi {
     }
 
     suspend fun athlete(person: Person) = athleteData(person, "") { AthleteParser.overview(it, person.id) }
+        .also { ActivityStore.remember(it.graph?.workouts.orEmpty() + it.photoWorkouts.values) }
 
     internal fun followRequestBody(targetId: AthleteId, viewerId: AthleteId): String {
         return JsonObject().apply {
@@ -33,9 +35,9 @@ internal object AthleteApi {
 
     internal fun parseFollowResponse(body: String): FollowStatus {
         val json = com.google.gson.JsonParser.parseString(body).asJsonObject
-        val followId = json["follow_id"]?.takeIf { it.isJsonPrimitive }?.asString?.trim()
+        val followId = json.field("follow_id")?.trim()
             ?.takeIf(StravaIds::valid)
-        val approved = json["approved"]?.takeIf { it.isJsonPrimitive }?.asBoolean ?: true
+        val approved = json.flag("approved") ?: true
         return if (approved) FollowStatus.Following(followId) else FollowStatus.Requested(followId)
     }
 
@@ -77,7 +79,7 @@ internal object AthleteApi {
     suspend fun interval(person: Person, previous: Graph, choice: IntervalChoice) =
         athleteData(person, choice.path(previous.choice) + "&_=" + System.currentTimeMillis(), true) {
             AthleteParser.interval(it, person.id, previous, choice)
-        }
+        }.also { ActivityStore.remember(it.workouts) }
 
     suspend fun trophies(person: Person) =
         athleteData(person, "/trophy-case", client = StravaClient.trophyHttp, parse = AthleteTabs::trophies)

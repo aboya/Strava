@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -136,7 +137,7 @@ internal fun PhotoWorkoutButton(workout: Workout, modifier: Modifier, open: (Wor
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun PhotoViewer(layer: Layer.Photos, visible: Boolean, state: TimelineState) {
+internal fun PhotoViewer(layer: Layer.Photos, state: TimelineState) {
     val photos = layer.photos
     val start = layer.start
     val pager = rememberPagerState(initialPage = start.coerceIn(0, max(0, photos.lastIndex))) { photos.size }
@@ -144,7 +145,7 @@ internal fun PhotoViewer(layer: Layer.Photos, visible: Boolean, state: TimelineS
     var editing by remember(current.url) { mutableStateOf(false) }
     var saving by remember(current.url) { mutableStateOf(false) }
     fun closeEditor() { if (!saving) editing = false }
-    BackHandler(enabled = editing && visible) { closeEditor() }
+    BackHandler(enabled = editing) { closeEditor() }
     Surface(Modifier.fillMaxSize(), color = Color.Black, contentColor = Color.White) {
         Column(Modifier.fillMaxSize()) {
             Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -157,7 +158,7 @@ internal fun PhotoViewer(layer: Layer.Photos, visible: Boolean, state: TimelineS
             HorizontalPager(pager, Modifier.fillMaxWidth().weight(1f), userScrollEnabled = !editing,
                 key = { photos[it].url }) { page ->
                 val photo = photos[page]
-                if (photo.video) VideoPage(photo, visible && page == pager.settledPage)
+                if (photo.video) VideoPage(photo, page == pager.settledPage)
                 else ZoomablePhoto(photo)
             }
             key(current.url) {
@@ -202,7 +203,7 @@ internal fun PhotoViewer(layer: Layer.Photos, visible: Boolean, state: TimelineS
 
 @Composable
 private fun CaptionEditor(caption: String, saving: Boolean, failed: Boolean, cancel: () -> Unit, save: (String) -> Unit) {
-    var draft by remember { mutableStateOf(caption) }
+    var draft by rememberSaveable { mutableStateOf(caption) }
     val focus = remember { FocusRequester() }
     LaunchedEffect(focus) { focus.requestFocus() }
     MaterialTheme(colorScheme = WorkoutColors) {

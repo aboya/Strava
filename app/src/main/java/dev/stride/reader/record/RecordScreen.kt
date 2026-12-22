@@ -2,16 +2,10 @@ package dev.stride.reader.record
 
 import android.Manifest
 import android.content.pm.PackageManager
-import android.hardware.Sensor
-import android.hardware.SensorEvent
-import android.hardware.SensorEventListener
-import android.hardware.SensorManager
-import android.location.LocationManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -35,11 +29,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
-import androidx.core.location.LocationListenerCompat
-import androidx.core.location.LocationManagerCompat
-import androidx.core.location.LocationRequestCompat
 import dev.stride.reader.Camera
 import dev.stride.reader.MapButton
 import dev.stride.reader.MapPoint
@@ -54,6 +44,20 @@ import dev.stride.reader.rememberTileSource
 import kotlinx.coroutines.delay
 import java.util.Locale
 import kotlin.math.abs
+
+// Each second brings a new list with the same records but the last few, so only those are projected.
+internal class TrackProjection {
+    private var records: List<FitRecord> = emptyList()
+    private var points: List<MapPoint> = emptyList()
+
+    fun of(next: List<FitRecord>): List<MapPoint> {
+        val known = records
+        val old = points
+        points = next.mapIndexed { i, r -> if (known.getOrNull(i) === r) old[i] else geoPoint(r.lat, r.lon) }
+        records = next
+        return points
+    }
+}
 
 @Composable
 internal fun RecordScreen(modifier: Modifier = Modifier, bottomBar: Boolean = true) {
@@ -86,80 +90,45 @@ internal fun RecordScreen(modifier: Modifier = Modifier, bottomBar: Boolean = tr
         if (state.phase != RecordingPhase.IDLE) {
             onDispose { }
         } else {
-            val fineGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
-                PackageManager.PERMISSION_GRANTED
-            val lm = context.getSystemService(LocationManager::class.java)
-            val listener = LocationListenerCompat { location ->
-                if (TrackRecorder.state.value.phase == RecordingPhase.IDLE) {
-                    val pt = geoPoint(location.latitude, location.longitude)
-                    TrackRecorder.update { cur ->
-                        val bearing = if (location.hasBearing() && location.speed > 0.5f) {
+            val source = LocationSources(context, SensorStore(context)::gpsPollIntervalMs, { null }, preview = true) { location, _, _ ->
+                TrackRecorder.update { cur ->
+                    if (cur.phase != RecordingPhase.IDLE) cur else cur.copy(
+                        currentLocation = geoPoint(location.latitude, location.longitude),
+                        trackBearingDeg = if (location.hasBearing() && location.speed > 0.5f) {
                             location.bearing
                         } else {
                             cur.trackBearingDeg
                         }
-                        cur.copy(currentLocation = pt, trackBearingDeg = bearing)
-                    }
+                    )
                 }
             }
-            if (fineGranted && lm != null) {
-                val provider = when {
-                    lm.isProviderEnabled(LocationManager.GPS_PROVIDER) -> LocationManager.GPS_PROVIDER
-                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                        lm.isProviderEnabled(LocationManager.FUSED_PROVIDER) -> LocationManager.FUSED_PROVIDER
-                    lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER) -> LocationManager.NETWORK_PROVIDER
-                    else -> null
-                }
-                if (provider != null) {
-                    val pollMs = SensorStore(context).gpsPollIntervalMs()
-                    val req = LocationRequestCompat.Builder(pollMs)
-                        .setQuality(LocationRequestCompat.QUALITY_HIGH_ACCURACY)
-                        .setMinUpdateIntervalMillis(pollMs)
-                        .setMinUpdateDistanceMeters(0f)
-                        .build()
-                    runCatching {
-                        LocationManagerCompat.requestLocationUpdates(
-                            lm, provider, req, ContextCompat.getMainExecutor(context), listener
-                        )
-                    }
-                }
-            }
-            onDispose {
-                if (lm != null) {
-                    runCatching { LocationManagerCompat.removeUpdates(lm, listener) }
-                }
-            }
+            runCatching { source.start() }
+            onDispose { source.stop() }
         }
     }
 
     // Preview configured BLE sensors while on the map in IDLE so HR/Power/Speed indicators appear before Start.
-    val previewBle = remember(context) { BleSensorManager(context) }
-    LaunchedEffect(previewBle, state.phase) {
-        if (state.phase != RecordingPhase.IDLE) {
-            previewBle.disconnectAll()
-            return@LaunchedEffect
-        }
+    DisposableEffect(context, state.phase) {
+        val holder = Any()
         val btGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
-        if (!btGranted || SensorStore(context).all().isEmpty()) return@LaunchedEffect
-        previewBle.connectConfigured()
-        previewBle.info.collect { info ->
-            if (TrackRecorder.state.value.phase == RecordingPhase.IDLE) {
-                TrackRecorder.update {
-                    it.copy(
-                        connectedSensors = info.connectedRoles,
-                        heartRate = info.heartRate,
-                        cadence = info.cadence,
-                        power = info.power,
-                        temperatureC = info.temperatureC
-                    )
-                }
-            }
+        if (state.phase == RecordingPhase.IDLE && btGranted && SensorStore(context).all().isNotEmpty()) {
+            SensorLinks.hold(context, holder)
         }
+        onDispose { SensorLinks.release(holder) }
     }
-    DisposableEffect(previewBle, state.phase) {
-        onDispose {
-            previewBle.disconnectAll()
+    LaunchedEffect(context, state.phase) {
+        if (state.phase != RecordingPhase.IDLE) return@LaunchedEffect
+        SensorLinks.manager(context).info.collect { info ->
+            TrackRecorder.update {
+                if (it.phase != RecordingPhase.IDLE) it else it.copy(
+                    connectedSensors = info.connectedRoles,
+                    heartRate = info.heartRate,
+                    cadence = info.cadence,
+                    power = info.power,
+                    temperatureC = info.temperatureC
+                )
+            }
         }
     }
 
@@ -168,61 +137,10 @@ internal fun RecordScreen(modifier: Modifier = Modifier, bottomBar: Boolean = tr
         if (state.phase != RecordingPhase.IDLE) {
             onDispose { }
         } else {
-            val sm = context.getSystemService(SensorManager::class.java)
-            val rotSensor = sm?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
-            val accSensor = sm?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
-            val magSensor = sm?.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD)
-            val hasCompass = rotSensor != null || (accSensor != null && magSensor != null)
-            TrackRecorder.update { it.copy(hasCompass = hasCompass) }
-
-            val accelVals = FloatArray(3)
-            val magVals = FloatArray(3)
-            var hasA = false
-            var hasM = false
-            val listener = object : SensorEventListener {
-                override fun onSensorChanged(event: SensorEvent) {
-                    when (event.sensor.type) {
-                        Sensor.TYPE_ROTATION_VECTOR -> {
-                            val r = FloatArray(9)
-                            val o = FloatArray(3)
-                            SensorManager.getRotationMatrixFromVector(r, event.values)
-                            SensorManager.getOrientation(r, o)
-                            val deg = ((Math.toDegrees(o[0].toDouble()) + 360.0) % 360.0).toFloat()
-                            TrackRecorder.update { it.copy(compassAzimuthDeg = deg, hasCompass = true) }
-                        }
-                        Sensor.TYPE_ACCELEROMETER -> {
-                            System.arraycopy(event.values, 0, accelVals, 0, 3)
-                            hasA = true
-                            if (rotSensor == null && hasM) {
-                                val r = FloatArray(9)
-                                val i = FloatArray(9)
-                                val o = FloatArray(3)
-                                if (SensorManager.getRotationMatrix(r, i, accelVals, magVals)) {
-                                    SensorManager.getOrientation(r, o)
-                                    val deg = ((Math.toDegrees(o[0].toDouble()) + 360.0) % 360.0).toFloat()
-                                    TrackRecorder.update { it.copy(compassAzimuthDeg = deg, hasCompass = true) }
-                                }
-                            }
-                        }
-                        Sensor.TYPE_MAGNETIC_FIELD -> {
-                            System.arraycopy(event.values, 0, magVals, 0, 3)
-                            hasM = true
-                        }
-                    }
-                }
-                override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
-            }
-            if (sm != null && hasCompass) {
-                if (rotSensor != null) {
-                    sm.registerListener(listener, rotSensor, SensorManager.SENSOR_DELAY_UI)
-                } else {
-                    accSensor?.let { sm.registerListener(listener, it, SensorManager.SENSOR_DELAY_UI) }
-                    magSensor?.let { sm.registerListener(listener, it, SensorManager.SENSOR_DELAY_UI) }
-                }
-            }
-            onDispose {
-                sm?.unregisterListener(listener)
-            }
+            val compass = MotionSensors(context)
+            TrackRecorder.update { it.copy(hasCompass = compass.hasCompass) }
+            compass.startCompass()
+            onDispose { compass.stop() }
         }
     }
 
@@ -268,9 +186,8 @@ internal fun RecordScreen(modifier: Modifier = Modifier, bottomBar: Boolean = tr
         }
     }
 
-    val mapPoints = remember(state.points) {
-        state.points.map { geoPoint(it.lat, it.lon) }
-    }
+    val projection = remember { TrackProjection() }
+    val mapPoints = remember(state.points) { projection.of(state.points) }
     val mapRoute = remember(mapPoints.size, state.currentLocation) {
         when {
             mapPoints.size >= 2 -> Route(listOf(mapPoints))
@@ -555,7 +472,6 @@ internal fun RecordScreen(modifier: Modifier = Modifier, bottomBar: Boolean = tr
                         Surface(
                             onClick = {
                                 runWithPermissions {
-                                    previewBle.disconnectAll()
                                     TrackRecorder.start(context, state.sport)
                                 }
                             },
@@ -572,7 +488,6 @@ internal fun RecordScreen(modifier: Modifier = Modifier, bottomBar: Boolean = tr
                             onClick = {
                                 if (hasLast) {
                                     runWithPermissions {
-                                        previewBle.disconnectAll()
                                         TrackRecorder.resumeLast(context)
                                     }
                                 }

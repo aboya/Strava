@@ -247,21 +247,26 @@ internal class FeedStore(
         if (request == FeedTab.Request.MORE) loadMore(tab, expired) else refreshInBackground(tab, expired)
     }
 
+    fun find(item: Workout) = tabs.firstNotNullOfOrNull { it.feed?.workouts?.find { workout -> workout.same(item) } }
+
     // Applies a change to the workout in every tab where it is loaded.
     fun update(item: Workout, change: (Workout) -> Workout) {
         for (tab in tabs) {
             val feed = tab.feed ?: continue
             if (feed.workouts.none { it.same(item) }) continue
-            tab.feed = feed.copy(workouts = feed.workouts.map { if (it.same(item)) change(it) else it })
+            tab.feed = feed.change(item, change)
             scope.launch { save(tab) }
         }
     }
 
     fun remove(item: Workout) {
+        item.id?.let(calendar::removed)
         for (tab in tabs) {
-            val feed = tab.feed ?: continue
-            if (feed.workouts.none { it.same(item) }) continue
-            tab.feed = feed.copy(workouts = feed.workouts.filterNot { it.same(item) })
+            val listed = tab.feed?.workouts.orEmpty().any { it.same(item) }
+            val counted = item.id != null && tab.week?.rows.orEmpty().any { it.id == item.id }
+            if (!listed && !counted) continue
+            tab.feed = tab.feed?.without(item)
+            tab.week = tab.week?.let { week -> week.copy(rows = week.rows.filterNot { it.id == item.id }) }
             scope.launch { save(tab) }
         }
     }
@@ -307,7 +312,7 @@ internal class FeedStore(
         val week = tab.week
         cache ?: return
         withContext(Dispatchers.IO) {
-            runCatching { cache.write(tab.type, feed, savedAt, week) }
+            runCatching { cache.write(tab.type, feed, savedAt, week) { tab.feed === feed } }
                 .onFailure { Debug.log("Кеш ${tab.type}: ${Debug.failure(it)}") }
         }
     }

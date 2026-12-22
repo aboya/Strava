@@ -30,8 +30,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.launch
 
 @Composable
 internal fun ChallengeLeaderboardScreen(
@@ -41,7 +39,7 @@ internal fun ChallengeLeaderboardScreen(
     expired: () -> Unit
 ) {
     val countries = remember { ChallengeParser.allCountries() }
-    val board = remember(challenge.id) { ChallengeBoardState(challenge, countries) }
+    val board = retain("board", challenge.id) { ChallengeBoardState(challenge, countries) }
     val filter = board.filter
     val gender = board.gender
     val context = board.context.value
@@ -50,12 +48,12 @@ internal fun ChallengeLeaderboardScreen(
 
     var showClubMenu by remember { mutableStateOf(false) }
     var showCountryDialog by remember { mutableStateOf(false) }
-    val snackbar = remember { SnackbarHostState() }
+    val snackbar = retain("snackbar") { SnackbarHostState() }
     val listState = rememberLazyListState()
 
     // Optional context; the club and country boards ask for it again when they need it.
-    LaunchedEffect(board) { board.loadContext(expired) }
-    LaunchedEffect(board, board.key, board.board.section.version) { board.load(expired) }
+    LoadOnce("context", board) { board.loadContext(expired) }
+    LoadOnce("board.load", board, board.key, board.board.section.version) { board.load(expired) }
     NearEnd(listState, enabled = board.board.canLoadMore, margin = 5) { board.board.more(expired) }
 
 

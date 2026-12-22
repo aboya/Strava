@@ -1,23 +1,19 @@
 package dev.stride.reader
 
-import android.webkit.CookieManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
 import okhttp3.MultipartBody
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
-import java.util.concurrent.TimeUnit
 
 /**
  * Автологин прямыми HTTP-запросами по протоколу из дампа flows_login
  * (см. память login-protocol). reCAPTCHA-токен берётся у [RecaptchaMinter];
- * сессию ведёт собственный CookieJar OkHttp. При успехе cookie `_strava4_session`
- * переносится в общий Android CookieManager, и лента открывается в WebView как
- * при восстановленной сессии.
+ * вход ведёт собственный CookieJar OkHttp. При успехе его cookie заменяют
+ * содержимое [StravaCookies].
  *
  * Пароль нигде не логируется и не покидает запрос к strava.com.
  */
@@ -31,7 +27,7 @@ class StravaLogin(private val minter: RecaptchaMinter) {
     private val jar = SimpleCookieJar()
     private fun client() = HttpTransport.newBuilder { cookieJar(jar) }.build()
 
-    suspend fun signIn(account: Account): Result = withContext(Dispatchers.IO) {
+    suspend fun signIn(account: Account, sameAccount: Boolean): Result = withContext(Dispatchers.IO) {
         if (account.email.isBlank() || account.password.isEmpty()) return@withContext Result.NEEDS_MANUAL
 
         val csrf = fetchCsrf() ?: return@withContext Result.FAILED
@@ -64,7 +60,10 @@ class StravaLogin(private val minter: RecaptchaMinter) {
         ) ?: return@withContext Result.FAILED
 
         if (!session.optBoolean("success", false)) return@withContext Result.NEEDS_MANUAL
-        if (!exportCookies()) return@withContext Result.FAILED
+        val cookies = jar.all()
+        if (cookies.none { it.name == SESSION_COOKIE }) return@withContext Result.FAILED
+        Csrf.forget()
+        StravaCookies.store.replace(cookies, sameAccount)
         Result.SUCCESS
     }
 
@@ -104,26 +103,6 @@ class StravaLogin(private val minter: RecaptchaMinter) {
         }.getOrNull()
     }
 
-    // Переносим cookies в общий CookieManager, чтобы WebView открыл /dashboard.
-    private fun exportCookies(): Boolean {
-        val stored = jar.all()
-        if (stored.none { it.name == SESSION_COOKIE }) return false
-        val manager = CookieManager.getInstance()
-        manager.setAcceptCookie(true)
-        stored.forEach { cookie ->
-            val attributes = buildString {
-                append("${cookie.name}=${cookie.value}")
-                if (!cookie.hostOnly) append("; Domain=${cookie.domain}")
-                append("; Path=${cookie.path}")
-                if (cookie.secure) append("; Secure")
-                if (cookie.httpOnly) append("; HttpOnly")
-            }
-            manager.setCookie("$ORIGIN/", attributes)
-        }
-        manager.flush()
-        return true
-    }
-
     private class SimpleCookieJar : CookieJar {
         private val store = mutableListOf<Cookie>()
 
@@ -143,7 +122,6 @@ class StravaLogin(private val minter: RecaptchaMinter) {
     }
 
     companion object {
-        private const val SESSION_COOKIE = "_strava4_session"
         private val CSRF_META = Regex("""<meta name="csrf" content="([^"]+)"""")
     }
 }

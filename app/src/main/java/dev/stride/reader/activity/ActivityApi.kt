@@ -13,8 +13,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.RequestBody.Companion.asRequestBody
 
 // Every request that returns data about activities: the feed, the training list, the calendar,
@@ -35,25 +33,13 @@ internal object ActivityApi : DetailRequests {
             .build().toString()
     }
 
-    // A failed write must not fail the response that has already arrived.
-    private suspend fun remember(facts: List<ActivityFacts>) {
-        try {
-            ActivityStore.record(facts)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Debug.log("Хранилище тренировок: ${Debug.failure(e)}")
-        }
-    }
-
-    private fun Workout.facts() = id?.let { ActivityFacts(it, race) }
-
     suspend fun feed(type: FeedType, cursor: Cursor? = null): Feed {
-        val body = StravaClient.request(feedUrl(type, cursor))
+        // The first page is HTML, the continuation is JSON.
+        val body = StravaClient.request(feedUrl(type, cursor)) { if (cursor != null) xhr("application/json") }
         val feed = withContext(Dispatchers.Default) {
             FeedParser.read(body, type, cursor?.athlete)
         }
-        remember(feed.workouts.mapNotNull { it.facts() })
+        ActivityStore.remember(feed.workouts)
         return feed
     }
 
@@ -62,7 +48,7 @@ internal object ActivityApi : DetailRequests {
     override suspend fun details(item: Workout): ActivityPage {
         val html = activityHtml(requireNotNull(item.id))
         val page = withContext(Dispatchers.Default) { WorkoutHtml.details(html, item) }
-        remember(listOfNotNull(page.workout.facts()))
+        ActivityStore.remember(listOf(page.workout))
         return page
     }
 
@@ -76,7 +62,7 @@ internal object ActivityApi : DetailRequests {
             desktop().xhr(JS_ACCEPT).from(TRAINING)
         }
         val result = withContext(Dispatchers.Default) { TrainingPage.parse(body, page, filter) }
-        remember(result.stats.map { ActivityFacts(it.id, it.race) })
+        ActivityStore.rememberFacts(result.stats.map { ActivityFacts(it.id, it.race) })
         return result
     }
 
@@ -92,15 +78,19 @@ internal object ActivityApi : DetailRequests {
         val id = item.activityId
         val html = StravaClient.request("${StravaClient.activity(id)}/edit")
         val form = withContext(Dispatchers.Default) { WorkoutHtml.edit(html, id.value) }
-        remember(listOf(ActivityFacts(id.value, form.initial.race)))
+        ActivityStore.rememberFacts(listOf(ActivityFacts(id.value, form.initial.race)))
         return form
     }
 
     suspend fun save(item: Workout, form: EditForm, changes: Changes) {
         require(item.mine)
         val id = item.activityId
-        StravaClient.request(StravaClient.activity(id), form, changes)
-        remember(listOf(ActivityFacts(id.value, changes.race)))
+        val url = StravaClient.activity(id)
+        StravaClient.submit(url) {
+            from("$url/edit", origin = true)
+            post(form.body(changes))
+        }.movedTo("activity.edit", "/activities/$id")
+        ActivityStore.rememberFacts(listOf(ActivityFacts(id.value, changes.race)))
     }
 
     // The file is encoded only after the metadata response, which sets the size limit.
@@ -306,17 +296,18 @@ internal object ActivityApi : DetailRequests {
             val fields = (0 until body.size).joinToString { i -> "${body.name(i)}(len=${body.value(i).length})" }
             dev.stride.reader.Debug.log("manual POST ${form.actionPath}: $fields")
         }
-        val response = StravaClient.request(url, activityRedirect = true) {
+        val answer = StravaClient.submit(url) {
             desktop().from("$ORIGIN/upload/manual", origin = true)
             header("Accept-Language", "en-US,en;q=0.9")
             header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
             post(body)
         }
-        return ManualWorkoutParser.parseRedirectActivityId(response)
-            ?: throw ManualWorkoutException(
-                ManualWorkoutParser.parseFormError(response)
-                    ?: "Strava не создала тренировку. Проверьте введённые данные."
-            )
+        if (answer is FormAnswer.Page) throw ManualWorkoutException(
+            ManualWorkoutParser.parseFormError(answer.html)
+                ?: "Strava не создала тренировку. Проверьте введённые данные."
+        )
+        val target = answer.moved("activity.create") { ManualWorkoutParser.parseRedirectActivityId(it.encodedPath) != null }
+        return requireNotNull(ManualWorkoutParser.parseRedirectActivityId(target.encodedPath))
     }
 
     private suspend fun activityCsrf(activityId: ActivityId): String {
@@ -336,10 +327,10 @@ internal object ActivityApi : DetailRequests {
             .add("authenticity_token", token)
             .add("_method", "put")
             .build()
-        StravaClient.request(url, activityRedirect = true) {
+        StravaClient.submit(url) {
             desktop().from(StravaClient.activity(activityId), origin = true)
             post(body)
-        }
+        }.movedTo("activity.elevation", "/activities/$activityId")
     }
 
     suspend fun refreshAchievements(activityId: ActivityId, existingCsrf: String? = null) {
@@ -349,10 +340,10 @@ internal object ActivityApi : DetailRequests {
             .add("_method", "post")
             .add("authenticity_token", token)
             .build()
-        StravaClient.request(url, activityRedirect = true) {
+        StravaClient.submit(url) {
             desktop().from(StravaClient.activity(activityId), origin = true)
             post(body)
-        }
+        }.movedTo("activity.achievements", "/activities/$activityId")
     }
 
     suspend fun deleteActivity(activityId: ActivityId, existingCsrf: String? = null) {
@@ -362,10 +353,10 @@ internal object ActivityApi : DetailRequests {
             .add("_method", "delete")
             .add("authenticity_token", token)
             .build()
-        StravaClient.request(url, activityRedirect = true) {
+        StravaClient.submit(url) {
             desktop().from(url, origin = true)
             post(body)
-        }
+        }.movedTo("activity.delete", "/athlete/training")
     }
 
     suspend fun loadMapVisibility(activityId: ActivityId): MapVisibilityData {
@@ -423,10 +414,12 @@ internal object ActivityApi : DetailRequests {
             .add("start_index", startIndex.toString())
             .add("end_index", endIndex.toString())
             .build()
-        StravaClient.request(url, activityRedirect = true) {
+        // Strava answers 200 while it works on the crop, or redirects.
+        val answer = StravaClient.submit(url) {
             desktop().from(url, origin = true)
             post(body)
         }
+        if (answer is FormAnswer.Moved) answer.moved("activity.truncate") { it.encodedPath.startsWith("/activities/$activityId") }
         val statusUrl = "$ORIGIN/activities/truncate_status".toHttpUrl().newBuilder()
             .addQueryParameter("activity_id", activityId.value)
             .build()

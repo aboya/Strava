@@ -26,6 +26,15 @@ internal object MetricLabel {
     )
 }
 
+internal const val METERS_PER_MILE = 1609.344
+
+private val units = mapOf("km/h" to "км/ч", "mi/h" to "ми/ч", "km" to "км", "mi" to "ми", "ft" to "фт", "m" to "м",
+    "bpm" to "уд/мин")
+private val unit = Regex("""(?<!\p{L})(?:km/h|mi/h|km|mi|ft|m|bpm)(?!\p{L})""")
+
+// Units of the website in Russian, the same for the feed, the lists and the activity page.
+internal fun siteUnits(value: String) = value.replace(unit) { units.getValue(it.value) }
+
 /**
  * The numbers behind the summary cells, read once from their text. Calculations use these,
  * not the labels: a changed label or unit gives null here instead of a wrong number.
@@ -49,8 +58,8 @@ internal data class ActivityStats(
             return when (match.groupValues[2].lowercase()) {
                 "км", "km" -> value * 1000
                 "м", "m", "" -> value
-                "mi" -> value * 1609.344
-                "ft" -> value * 0.3048
+                "mi", "ми" -> value * METERS_PER_MILE
+                "ft", "фт" -> value * 0.3048
                 else -> null
             }
         }

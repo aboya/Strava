@@ -130,7 +130,7 @@ internal data class TrainingPage(val rows: List<Workout>, val total: Int, val ne
                 val row = it.asJsonObject
                 // Rides can also have an athlete_gear_id. Only bike_id identifies a bicycle.
                 if (gear != null && (row["sport_type"]?.asString != filter.effectiveSport ||
-                    row[gear.kind.field]?.takeIf { id -> id.isJsonPrimitive }?.asString != gear.id)) null
+                    row[gear.kind.field].asText != gear.id)) null
                 else workout(row, stats)
             }
             val next = if (models.size() > 0 && page.toLong() * size < total) page + 1 else null
@@ -141,7 +141,7 @@ internal data class TrainingPage(val rows: List<Workout>, val total: Int, val ne
         private val compactOffset = Regex("""([+-]\d\d)(\d\d)$""")
 
         private fun workout(row: JsonObject, stats: MutableList<TrainingStat>): Workout {
-            fun value(key: String) = row[key]?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+            fun value(key: String) = row.text(key)
             fun number(key: String) = value(key).toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0 }
             val id = value("id_str").ifEmpty { value("id") }
             require(id.matches(Regex("[0-9]{1,20}")))
@@ -152,7 +152,7 @@ internal data class TrainingPage(val rows: List<Workout>, val total: Int, val ne
             val start = value("start_time").takeIf { it.isNotBlank() }?.let {
                 runCatching { OffsetDateTime.parse(it.replace(compactOffset, "$1:$2")).toEpochSecond() }.getOrNull()
             }
-            val tags = row["tags"]?.takeIf { it.isJsonObject }?.asJsonObject
+            val tags = row.obj("tags")
             // Both fields come with every row of the captured pages. Without them the tag is unknown.
             val race = if (tags == null && !row.has("selected_tag_type")) null else value("selected_tag_type") in raceTags ||
                 raceTags.any { tags?.get(it)?.takeIf { v -> v.isJsonPrimitive }?.asBoolean == true }

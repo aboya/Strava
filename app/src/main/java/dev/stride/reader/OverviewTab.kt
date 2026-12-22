@@ -23,7 +23,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.CancellationException
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -87,15 +86,15 @@ private fun IntervalChoice.title(): String =
 internal fun OverviewTab(profile: AthleteOverview, layer: Layer.Athlete, state: TimelineState,
                          expired: () -> Unit, external: () -> Unit) {
     val graph = layer.graph
-    var request by remember {
+    var request by retain("interval.request") {
         mutableStateOf(graph?.takeIf { profile.missingWindow(it) != null }?.choice)
     }
-    var failed by remember { mutableStateOf<IntervalChoice?>(null) }
-    LaunchedEffect(request) {
-        val choice = request ?: return@LaunchedEffect
+    var failed by retain("interval.failed") { mutableStateOf<IntervalChoice?>(null) }
+    LoadOnce("interval", request) {
+        val choice = request ?: return@LoadOnce
         failed = null
         guarded(expired) {
-            val current = requireNotNull(graph)
+            val current = requireNotNull(layer.graph)
             val result = if (choice == current.choice) current else AthleteApi.interval(layer.person, current, choice)
             layer.graph = result
             profile.missingWindow(result)?.let { missing ->

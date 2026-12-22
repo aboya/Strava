@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -46,18 +45,18 @@ internal fun ClubsScreen(
     expired: () -> Unit,
     openClub: (ClubSummary) -> Unit
 ) {
-    var tab by remember { mutableStateOf(ClubsTab.MINE) }
-    val clubs = remember(store) {
+    var tab by retain("tab") { mutableStateOf(ClubsTab.MINE) }
+    val clubs = retain("clubs", store) {
         ClubsState({ store.ownerId ?: store[FeedType.MINE].feed?.workouts?.firstNotNullOfOrNull { it.athleteId } })
     }
     var sportMenu by remember { mutableStateOf(false) }
     val pendingClubId = clubs.pending
-    val snackbar = remember { SnackbarHostState() }
-    val scope = rememberCoroutineScope()
+    val snackbar = retain("snackbar") { SnackbarHostState() }
+    val scope = screenScope()
     val focus = LocalFocusManager.current
     val searchListState = rememberLazyListState()
 
-    LaunchedEffect(clubs, clubs.mine.version) { clubs.loadMine(expired) }
+    LoadOnce("mine", clubs, clubs.mine.version) { clubs.loadMine(expired) }
     LaunchedEffect(clubs, clubs.results.section.version) {
         if (clubs.query != null && clubs.results.page == null) clubs.results.refresh(expired)
     }

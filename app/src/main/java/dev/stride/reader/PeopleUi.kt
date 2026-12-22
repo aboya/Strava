@@ -19,6 +19,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material3.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -91,15 +92,15 @@ internal fun Discussion(
 ) {
     val colors = MaterialTheme.colorScheme
     val state = rememberLazyListState()
-    var draft by remember { mutableStateOf("") }
-    var awaitingPostedComment by remember { mutableStateOf(false) }
-    var previousCount by remember { mutableIntStateOf(item.thread.size) }
-    var deleting by remember { mutableStateOf<Comment?>(null) }
-    var preview by remember { mutableStateOf<List<Person>>(emptyList()) }
-    LaunchedEffect(item.id, item.kudos) {
+    var draft by rememberSaveable { mutableStateOf("") }
+    var awaitingPostedComment by retain("awaitingPostedComment") { mutableStateOf(false) }
+    var previousCount by retain("previousCount") { mutableIntStateOf(item.thread.size) }
+    var deleting by retain("deleting") { mutableStateOf<Comment?>(null) }
+    var preview by retain("preview") { mutableStateOf<List<Person>>(emptyList()) }
+    LoadOnce("faces", item.id, item.kudos) {
         if (item.kudos == 0) {
             preview = emptyList()
-            return@LaunchedEffect
+            return@LoadOnce
         }
         try {
             preview = faces()
@@ -479,10 +480,10 @@ internal fun DeleteCommentDialog(
 @Composable
 internal fun LikersScreen(title: String, load: suspend () -> List<Person>, expired: () -> Unit,
                           back: () -> Unit, open: (Person) -> Unit) {
-    var people by remember { mutableStateOf<List<Person>?>(null) }
-    var failed by remember { mutableStateOf<Failure?>(null) }
-    var attempt by remember { mutableIntStateOf(0) }
-    LaunchedEffect(attempt) {
+    var people by retain("people") { mutableStateOf<List<Person>?>(null) }
+    var failed by retain("failed") { mutableStateOf<Failure?>(null) }
+    var attempt by retain("attempt") { mutableIntStateOf(0) }
+    LoadOnce("people.load", attempt) {
         failed = null
         guarded(expired) {
             people = load()

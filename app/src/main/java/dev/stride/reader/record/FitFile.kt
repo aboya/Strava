@@ -207,6 +207,7 @@ internal class FitWriter(
     private val records = mutableListOf<FitRecord>()
     private var climb = ClimbCounter()
     private var timerTimeMs = 0L
+    private val crc = RunningCrc(channel)
     // Records of a finalized file were smoothed when it was finalized, so a resumed run smooths only its own.
     private val smoothFrom = if (resumeFrom?.wasFinalized == true) resumeFrom.records.size else 0
 
@@ -242,21 +243,19 @@ internal class FitWriter(
         }
     }
 
-    fun currentRecords(): List<FitRecord> = records.toList()
+    val recordCount: Int get() = records.size
 
     fun appendRecord(record: FitRecord): FitRecord {
-        val prev = records.lastOrNull()
-        if (prev != null) {
-            val dt = (record.timestampMs - prev.timestampMs).coerceIn(0L, 10_000L)
-            timerTimeMs += dt
-        }
-        climb.add(record.altitudeMeters)
         val offset = dataEndOffset
         val saved = record.copy(fileOffset = offset)
         val bytes = encodeRecord(saved)
         channel.position(offset)
         writeFully(bytes)
+        // Counted only once it is in the file: a full disk fails above and leaves the writer as it was.
         dataEndOffset = offset + bytes.size
+        val prev = records.lastOrNull()
+        if (prev != null) timerTimeMs += (record.timestampMs - prev.timestampMs).coerceIn(0L, 10_000L)
+        climb.add(record.altitudeMeters)
         records.add(saved)
         syncHeaderAndTrailerCrc(flush = false)
         return saved
@@ -265,9 +264,12 @@ internal class FitWriter(
     fun updateRecordInPlace(index: Int, updated: FitRecord) {
         if (index !in records.indices) return
         val existing = records[index]
+        // The filter counts one more after a point that could not be written.
+        if (existing.timestampMs != updated.timestampMs) return
         if (existing.fileOffset < FitProtocol.HEADER_SIZE) return
         val replacement = updated.copy(fileOffset = existing.fileOffset)
         val bytes = encodeRecord(replacement)
+        crc.changedAt(existing.fileOffset)
         channel.position(existing.fileOffset)
         writeFully(bytes)
         records[index] = replacement
@@ -357,29 +359,12 @@ internal class FitWriter(
     private fun syncHeaderAndTrailerCrc(flush: Boolean) {
         val dataSize = (dataEndOffset - FitProtocol.HEADER_SIZE).coerceAtLeast(0L)
         writeHeader(dataSize)
-        val fileCrc = computeChannelCrc(dataEndOffset)
+        val fileCrc = crc.upTo(dataEndOffset)
         val crcBuf = ByteBuffer.allocate(2).order(ByteOrder.LITTLE_ENDIAN).putShort(fileCrc.toShort()).array()
         channel.position(dataEndOffset)
         writeFully(crcBuf)
         channel.truncate(dataEndOffset + 2)
         if (flush) channel.force(false)
-    }
-
-    private fun computeChannelCrc(length: Long): Int {
-        var crc = 0
-        val buf = ByteBuffer.allocate(4096)
-        var pos = 0L
-        while (pos < length) {
-            buf.clear()
-            val toRead = minOf(4096L, length - pos).toInt()
-            buf.limit(toRead)
-            channel.position(pos)
-            val read = channel.read(buf)
-            if (read <= 0) break
-            crc = FitProtocol.crc16(buf.array(), 0, read, crc)
-            pos += read
-        }
-        return crc
     }
 
     private fun writeDefinition(localNum: Int, globalMesgNum: Int, fields: List<FitFieldDef>) {
@@ -522,6 +507,47 @@ internal class FitWriter(
         while (buf.hasRemaining()) {
             channel.write(buf)
         }
+    }
+}
+
+/**
+ * CRC of a growing FIT file without rereading it on every record. The header ends with its own CRC, which
+ * makes the CRC of the whole header zero, so the count starts after it whatever size the header declares.
+ * A rewritten record costs only the bytes since the block it is in.
+ */
+internal class RunningCrc(private val channel: FileChannel) {
+    private var end = START
+    private var value = 0
+    // CRC of the data before each block.
+    private val blocks = mutableListOf(0)
+    private val buffer = ByteBuffer.allocate(BLOCK)
+
+    fun changedAt(offset: Long) {
+        if (offset >= end) return
+        val block = ((offset - START).coerceAtLeast(0L) / BLOCK).toInt()
+        end = START + block.toLong() * BLOCK
+        value = blocks[block]
+        while (blocks.size > block + 1) blocks.removeAt(blocks.lastIndex)
+    }
+
+    fun upTo(length: Long): Int {
+        while (end < length) {
+            val blockEnd = START + blocks.size.toLong() * BLOCK
+            buffer.clear()
+            buffer.limit((minOf(length, blockEnd) - end).toInt())
+            channel.position(end)
+            val read = channel.read(buffer)
+            if (read <= 0) break
+            value = FitProtocol.crc16(buffer.array(), 0, read, value)
+            end += read
+            if (end == blockEnd) blocks.add(value)
+        }
+        return value
+    }
+
+    private companion object {
+        const val START = FitProtocol.HEADER_SIZE.toLong()
+        const val BLOCK = 4096
     }
 }
 

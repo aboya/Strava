@@ -35,6 +35,16 @@ internal class MotionSensors(context: Context) : SensorEventListener {
     private var lastRotationNs = 0L
     private var lastMagNs = 0L
 
+    // For the map before a recording.
+    fun startCompass() {
+        if (rotationSensor != null) {
+            sensorManager.registerListener(this, rotationSensor, SensorManager.SENSOR_DELAY_UI)
+        } else if (hasCompass) {
+            sensorManager.registerListener(this, accelSensor, SensorManager.SENSOR_DELAY_UI)
+            sensorManager.registerListener(this, magSensor, SensorManager.SENSOR_DELAY_UI)
+        }
+    }
+
     fun start() {
         rotationSensor?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_UI) }
         accelSensor?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL) }

@@ -52,20 +52,20 @@ private fun ListStatus(error: String?, empty: Boolean, more: Boolean, message: S
 
 @Composable
 internal fun SavedSegmentsScreen(state: TimelineState, expired: () -> Unit) {
-    val tabs = remember { SegmentTab.entries.map { SegmentCollection(it) } }
-    var selected by remember { mutableIntStateOf(0) }
+    val tabs = retain("tabs") { SegmentTab.entries.map { SegmentCollection(it) } }
+    var selected by retain("selected") { mutableIntStateOf(0) }
     val current = tabs[selected]
     val stars = LocalSegmentStars.current
     // Let an open tab finish paging while another tab is selected.
     for (group in tabs) key(group) {
         val starred = group.tab == SegmentTab.STARRED
         val revision = if (starred) stars.revision else 0
-        if (group == current || group.rows.isNotEmpty()) LaunchedEffect(group.retry, revision) {
-            if (group.complete && group.loadedRevision == revision) return@LaunchedEffect
+        if (group == current || group.rows.isNotEmpty()) LoadOnce("list.${group.tab}", group.retry, revision) {
+            if (group.complete && group.loadedRevision == revision) return@LoadOnce
             if (starred && group.complete && !stars.missingAdditions(group.rows)) {
                 group.rows = stars.retained(group.rows)
                 group.loadedRevision = revision
-                return@LaunchedEffect
+                return@LoadOnce
             }
             val refreshing = group.complete
             group.complete = false
@@ -145,12 +145,12 @@ private fun SegmentListRow(row: SavedSegment, tab: SegmentTab, open: () -> Unit)
 
 @Composable
 internal fun SavedRoutesScreen(state: TimelineState, expired: () -> Unit) {
-    var query by remember { mutableStateOf("") }
-    var sport by remember { mutableStateOf<String?>(null) }
+    var query by retain("query") { mutableStateOf("") }
+    var sport by retain("sport") { mutableStateOf<String?>(null) }
     val filter = RouteFilter(query.trim(), sport)
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var pending by remember { mutableStateOf<SavedRoute?>(null) }
+    val scope = screenScope()
+    var pending by retain("pending") { mutableStateOf<SavedRoute?>(null) }
     fun notify(message: String) {
         scope.launch { state.snackbar.showSnackbar(message) }
     }
@@ -215,13 +215,13 @@ internal fun SavedRoutesScreen(state: TimelineState, expired: () -> Unit) {
 @Composable
 private fun RouteTiles(filter: RouteFilter, expired: () -> Unit,
                        exporting: String?, export: (SavedRoute) -> Unit) {
-    val scroll = remember { LazyListState() }
-    val pager = remember { RoutePager(filter) }
-    val rows = remember { mutableStateListOf<SavedRoute>() }
-    var error by remember { mutableStateOf<String?>(null) }
-    var retry by remember { mutableIntStateOf(0) }
-    var more by remember { mutableStateOf(true) }
-    LaunchedEffect(retry) {
+    val scroll = retain("tiles.scroll", filter) { LazyListState() }
+    val pager = retain("tiles.pager", filter) { RoutePager(filter) }
+    val rows = retain("tiles.rows", filter) { mutableStateListOf<SavedRoute>() }
+    var error by retain("tiles.error", filter) { mutableStateOf<String?>(null) }
+    var retry by retain("tiles.retry", filter) { mutableIntStateOf(0) }
+    var more by retain("tiles.more", filter) { mutableStateOf(true) }
+    LoadOnce("tiles", filter, retry) {
         error = null
         if (filter.query.isNotEmpty()) delay(300)
         try {

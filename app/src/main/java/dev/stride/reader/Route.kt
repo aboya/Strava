@@ -67,8 +67,8 @@ internal class Route(val segments: List<List<MapPoint>>) {
     companion object {
         fun parse(json: String): Route? {
             val root = JsonParser.parseString(json).asJsonObject
-            val points = root["latlng"]?.takeIf { it.isJsonArray }?.asJsonArray ?: return null
-            return fromCoordinates(points, root["privacy"]?.takeIf { it.isJsonArray }?.asJsonArray)
+            val points = root.array("latlng") ?: return null
+            return fromCoordinates(points, root.array("privacy"))
         }
 
         fun fromCoordinates(points: com.google.gson.JsonArray, privacy: com.google.gson.JsonArray? = null): Route? {
@@ -82,7 +82,7 @@ internal class Route(val segments: List<List<MapPoint>>) {
             }
             points.forEachIndexed { index, point ->
                 val pair = point.takeIf { it.isJsonArray && it.asJsonArray.size() == 2 }?.asJsonArray
-                fun coordinate(i: Int) = pair?.get(i)?.takeIf { it.isJsonPrimitive }?.asString?.toDoubleOrNull()
+                fun coordinate(i: Int) = pair?.get(i).asText?.toDoubleOrNull()
                 val lat = coordinate(0)
                 val lon = coordinate(1)
                 val flag = privacy?.get(index)

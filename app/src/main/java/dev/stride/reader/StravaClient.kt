@@ -1,6 +1,6 @@
 package dev.stride.reader
 
-import android.webkit.CookieManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
@@ -20,16 +20,29 @@ import java.io.IOException
 internal class LoginRequired : IOException()
 internal class HttpFailure(val status: Int, val detail: String? = null) : IOException()
 
-// Cookies of the signed-in account. The app keeps them in the WebView store that the login screen fills.
-internal interface SessionCookies {
-    fun get(url: String): String?
-    fun set(url: String, header: String)
+// The user signed out or changed the account while the request was running.
+internal class StaleSession : CancellationException("Another session")
+
+/**
+ * The answer to a form or to a link that leads elsewhere: the site either redirects or renders a page.
+ * Only the caller knows which redirect means success, so it names the target itself.
+ */
+internal sealed interface FormAnswer {
+    data class Moved(val target: HttpUrl) : FormAnswer
+    data class Page(val html: String) : FormAnswer
 }
 
-internal object WebViewCookies : SessionCookies {
-    override fun get(url: String): String? = CookieManager.getInstance().getCookie(url)
-    override fun set(url: String, header: String) = CookieManager.getInstance().setCookie(url, header)
+// Strava did not take the form: it answered with a page, or led somewhere else than after a success.
+internal class FormRejected(val form: String, val reason: String) : IOException("$form: $reason")
+
+internal fun FormAnswer.moved(form: String, expected: (HttpUrl) -> Boolean): HttpUrl = when (this) {
+    is FormAnswer.Page -> throw FormRejected(form, "page")
+    is FormAnswer.Moved -> target.takeIf { Navigation.allowed(it.toString()) && expected(it) }
+        ?: throw FormRejected(form, "redirect")
 }
+
+internal fun FormAnswer.movedTo(form: String, path: String): HttpUrl =
+    moved(form) { it.encodedPath.trimEnd('/') == path }
 
 // Numeric Strava ids: activities, athletes, segments, clubs, routes, efforts.
 internal object StravaIds {
@@ -108,8 +121,8 @@ internal object Csrf {
 }
 
 internal object StravaClient {
-    // Tests swap the WebView store for a map and answer requests with an interceptor.
-    @Volatile var cookies: SessionCookies = WebViewCookies
+    // StravaCookies puts its store here. Tests swap it for a map and answer requests with an interceptor.
+    @Volatile var cookies: SessionCookies = CookieStore()
     @Volatile internal var testClient: OkHttpClient? = null
 
     internal val timeoutSeconds: Int get() = HttpTransport.timeoutSeconds
@@ -130,44 +143,28 @@ internal object StravaClient {
         }
     }
 
-    internal suspend fun request(url: String, edit: EditForm? = null, changes: Changes? = null,
-                                client: OkHttpClient? = null, activityRedirect: Boolean = false,
-                                configure: Request.Builder.() -> Unit = {}): String =
-        executeRequest(url, client, configure = {
-            if (edit != null) {
-                from("$url/edit", origin = true)
-                post(edit.body(requireNotNull(changes)))
-            } else if (url.startsWith("$DASHBOARD/feed?") || url.contains("/streams?")) {
-                xhr("application/json")
-            }
-            configure()
-        }) { response, target, requestUrl ->
-            when {
-                edit != null -> {
-                    check(response.code == 302 && target == requestUrl)
-                    ""
-                }
-                activityRedirect && response.isRedirect && target != null && Navigation.allowed(target.toString()) ->
-                    target.encodedPath
-                else -> requireNotNull(response.body).string().also(Csrf::capture)
-            }
+    // The body of a successful answer. A redirect is a failure here, see submit.
+    internal suspend fun request(url: String, client: OkHttpClient? = null,
+                                 configure: Request.Builder.() -> Unit = {}): String =
+        executeRequest(url, client, configure = configure) { response, _ ->
+            requireNotNull(response.body).string().also(Csrf::capture)
         }
 
-    internal suspend fun requestRedirectLocation(
-        url: String,
-        client: OkHttpClient? = null,
-        configure: Request.Builder.() -> Unit = {}
-    ): String? = executeRequest(url, client, allowRedirect = true, configure = configure) { response, target, _ ->
-        if (response.isRedirect) target?.takeIf { Navigation.allowed(it.toString()) }?.toString() else null
-    }
+    // Forms of the website, and links that only redirect.
+    internal suspend fun submit(url: String, client: OkHttpClient? = null,
+                                configure: Request.Builder.() -> Unit = {}): FormAnswer =
+        executeRequest(url, client, allowRedirect = true, configure = configure) { response, target ->
+            if (response.isRedirect) FormAnswer.Moved(target ?: throw FormRejected("redirect", "no target"))
+            else FormAnswer.Page(requireNotNull(response.body).string().also(Csrf::capture))
+        }
 
-    internal suspend fun requestBytes(
-        url: String,
-        client: OkHttpClient? = null,
-        configure: Request.Builder.() -> Unit = {}
-    ): ByteArray = executeRequest(url, client, configure = configure) { response, _, _ ->
-        requireNotNull(response.body).bytes()
-    }
+    // Pictures may live on a CDN that knows nothing about the session.
+    internal suspend fun requestBytes(url: String, client: OkHttpClient? = null,
+                                      configure: Request.Builder.() -> Unit = {}): ByteArray =
+        side(url, client, configure) { _, response ->
+            if (!response.isSuccessful) throw HttpFailure(response.code)
+            requireNotNull(response.body).bytes()
+        }
 
     // Activity streams and other XHR data under the activity page.
     internal suspend fun activityData(url: String, id: ActivityId, metadata: StreamHeaders?) = request(url) {
@@ -180,17 +177,36 @@ internal object StravaClient {
         client: OkHttpClient? = null,
         allowRedirect: Boolean = false,
         configure: Request.Builder.() -> Unit = {},
-        read: (Response, HttpUrl?, HttpUrl) -> T
+        read: (Response, HttpUrl?) -> T
     ): T {
-        val httpClient = testClient ?: client ?: HttpTransport.http
         val store = cookies
-        val session = store.get(url) ?: throw LoginRequired()
-        val request = Request.Builder().url(url).header("Cookie", session).apply(configure).build()
+        val epoch = store.epoch
+        val account = store.account
+        val request = Request.Builder().url(url).apply(configure).build()
+        return try {
+            attempt(store, account, request, client, allowRedirect, read)
+        } catch (expired: LoginRequired) {
+            val renewed = SignIn.renew(store, epoch)
+            if (store.account != account) throw StaleSession()
+            if (!renewed) throw expired
+            // The page tokens of a write died with the old session. 422 is what a stale token gets,
+            // so Csrf.withActions repeats the write, and a form asks the user to try again.
+            if (request.method != "GET") throw HttpFailure(422, "Вход обновлён, повторите действие")
+            attempt(store, account, request, client, allowRedirect, read)
+        }
+    }
+
+    private suspend fun <T> attempt(store: SessionCookies, account: Int, plain: Request, client: OkHttpClient?,
+                                    allowRedirect: Boolean, read: (Response, HttpUrl?) -> T): T {
+        val url = plain.url.toString()
+        val epoch = store.epoch
+        val request = plain.newBuilder().header("Cookie", store.get(url) ?: throw LoginRequired()).build()
         val (result, updates) = withContext(Dispatchers.IO) {
-            HttpTransport.execute(request, httpClient) { response ->
+            HttpTransport.execute(request, testClient ?: client ?: HttpTransport.http) { response ->
+                if (store.account != account) throw StaleSession()
                 val target = response.header("Location")?.let { request.url.resolve(it) }
                 if (response.code == 401 || target?.let { Navigation.loginPage(it.toString()) || it.toString() == "$ORIGIN/" } == true) {
-                    Csrf.forget()
+                    if (store.epoch == epoch) Csrf.forget()
                     throw LoginRequired()
                 }
                 if (!response.isSuccessful && !(allowRedirect && response.isRedirect)) {
@@ -199,10 +215,11 @@ internal object StravaClient {
                     runCatching { Debug.log("HTTP ${response.code} ${request.method} ${request.url.encodedPath}: $safe") }
                     throw HttpFailure(response.code, safe.takeIf { it.isNotBlank() })
                 }
-                read(response, target, request.url) to response.headers("Set-Cookie")
+                read(response, target) to response.headers("Set-Cookie")
             }
         }
-        updates.forEach { store.set(url, it) }
+        if (store.account != account) throw StaleSession()
+        if (store.epoch == epoch) updates.forEach { store.set(url, it) }
         return result
     }
 
@@ -224,23 +241,32 @@ internal object StravaClient {
     private val overlays = Semaphore(5)
     internal suspend fun <T> overlay(url: String, referer: String = "$ORIGIN/maps",
                                      decode: (ResponseBody) -> T): T = overlays.withPermit {
-        val builder = Request.Builder().url(url).header("Referer", referer).header("Origin", ORIGIN)
-        cookies.get(url)?.let { builder.header("Cookie", it) }
-        withContext(Dispatchers.IO) {
-            HttpTransport.execute(builder.build()) { response ->
-                if (!response.isSuccessful) throw HttpFailure(response.code)
-                decode(requireNotNull(response.body))
-            }
+        side(url, configure = { from(referer, origin = true) }) { _, response ->
+            if (!response.isSuccessful) throw HttpFailure(response.code)
+            decode(requireNotNull(response.body))
         }
     }
 
     // One redirect hop with the session cookie, without following it.
-    internal suspend fun redirectTarget(url: String): HttpUrl? {
-        val request = Request.Builder().url(url).apply {
-            cookies.get(url)?.let { header("Cookie", it) }
-        }.build()
+    internal suspend fun redirectTarget(url: String): HttpUrl? = side(url) { request, response ->
+        response.header("Location")?.let { request.url.resolve(it) }
+    }
+
+    // Requests that work without a session too. They send and keep its cookies when there is one,
+    // and a refusal here does not mean that the session has expired.
+    private suspend fun <T> side(url: String, client: OkHttpClient? = null, configure: Request.Builder.() -> Unit = {},
+                                 read: (Request, Response) -> T): T {
+        val store = cookies
+        val epoch = store.epoch
+        val request = Request.Builder().url(url).apply(configure)
+            .apply { store.get(url)?.let { header("Cookie", it) } }.build()
         return withContext(Dispatchers.IO) {
-            HttpTransport.execute(request) { response -> response.header("Location")?.let { request.url.resolve(it) } }
+            HttpTransport.execute(request, testClient ?: client ?: HttpTransport.http) { response ->
+                if (response.isSuccessful && request.header("Cookie") != null && store.epoch == epoch) {
+                    response.headers("Set-Cookie").forEach { store.set(url, it) }
+                }
+                read(request, response)
+            }
         }
     }
 }

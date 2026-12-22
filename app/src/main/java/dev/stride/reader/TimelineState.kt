@@ -19,7 +19,26 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/**
+ * A screen above the feed. One that keeps its own copies of workouts finds, changes and drops them here,
+ * so a change by ID reaches every open screen. See TimelineState.replace.
+ */
 internal sealed interface Layer {
+    fun find(item: Workout): Workout? = null
+    fun change(item: Workout, change: (Workout) -> Workout) = Unit
+    // True when nothing is left to show without the workout.
+    fun drop(item: Workout) = false
+
+    // The screen is about one workout.
+    sealed interface OfWorkout : Layer {
+        var workout: Workout
+        override fun find(item: Workout) = workout.takeIf { it.same(item) }
+        override fun change(item: Workout, change: (Workout) -> Workout) {
+            if (workout.same(item)) workout = change(workout)
+        }
+        override fun drop(item: Workout) = workout.same(item)
+    }
+
     data object Maps : Layer
     data object Tracks : Layer
     data object ManualWorkout : Layer
@@ -33,7 +52,14 @@ internal sealed interface Layer {
     data object Challenges : Layer
     class Challenge(val challenge: GalleryChallenge) : Layer
     data object Clubs : Layer
-    class Club(val club: ClubSummary) : Layer
+    class Club(val club: ClubState) : Layer {
+        override fun find(item: Workout) = club.recent.page?.workouts?.find { it.same(item) }
+        override fun change(item: Workout, change: (Workout) -> Workout) = club.recent.update { it.change(item, change) }
+        override fun drop(item: Workout): Boolean {
+            club.recent.update { it.without(item) }
+            return false
+        }
+    }
     sealed interface LinkedSegment : Layer {
         val segmentId: String
         val sport: String
@@ -47,20 +73,54 @@ internal sealed interface Layer {
         override val effort get() = attempts.first()
         override val mine get() = effort.id == personalId
     }
-    class Discussion(item: Workout) : Layer {
-        var workout by mutableStateOf(item)
+    class Discussion(item: Workout) : OfWorkout {
+        override var workout by mutableStateOf(item)
         var error by mutableStateOf<String?>(null)
     }
     // mapFirst: opened from the map of a card, straight to the full-screen track.
-    class Detail(item: Workout, val fromLink: Boolean = false, val mapFirst: Boolean = false) : Layer {
-        var workout by mutableStateOf(item)
+    class Detail(item: Workout, val fromLink: Boolean = false, val mapFirst: Boolean = false) : OfWorkout {
+        override var workout by mutableStateOf(item)
     }
     data class Likers(val source: LikeSource?, val reply: Boolean) : Layer
     class Athlete(val person: Person) : Layer {
         var graph by mutableStateOf<Graph?>(null)
+        // The workouts of the profile's photos, by photo address.
+        var photoWorkouts by mutableStateOf(emptyMap<String, Workout>())
+
+        override fun find(item: Workout) = graph?.workouts?.find { it.same(item) }
+        override fun change(item: Workout, change: (Workout) -> Workout) {
+            graph = graph?.let { it.copy(workouts = it.workouts.change(item, change)) }
+            photoWorkouts = photoWorkouts.mapValues { (_, workout) -> if (workout.same(item)) change(workout) else workout }
+        }
+        override fun drop(item: Workout): Boolean {
+            graph = graph?.let { it.copy(workouts = it.workouts.without(item)) }
+            photoWorkouts = photoWorkouts.filterValues { !it.same(item) }
+            return false
+        }
     }
-    data class Photos(val photos: List<Photo>, val start: Int, val workouts: Map<String, Workout>) : Layer
+    class Photos(val photos: List<Photo>, val start: Int, workouts: Map<String, Workout>) : Layer {
+        var workouts by mutableStateOf(workouts)
+            private set
+
+        override fun change(item: Workout, change: (Workout) -> Workout) {
+            workouts = workouts.mapValues { (_, workout) -> if (workout.same(item)) change(workout) else workout }
+        }
+        override fun drop(item: Workout): Boolean {
+            val before = workouts
+            workouts = before.filterValues { !it.same(item) }
+            return before.isNotEmpty() && workouts.isEmpty()
+        }
+    }
 }
+
+internal fun List<Workout>.change(item: Workout, change: (Workout) -> Workout) =
+    if (none { it.same(item) }) this else map { if (it.same(item)) change(it) else it }
+
+internal fun List<Workout>.without(item: Workout) = if (none { it.same(item) }) this else filterNot { it.same(item) }
+
+internal fun Feed.change(item: Workout, change: (Workout) -> Workout) = copy(workouts = workouts.change(item, change))
+
+internal fun Feed.without(item: Workout) = copy(workouts = workouts.without(item))
 
 /**
  * The card in the list after its activity page loaded. [opened] is the card as it was when the page was
@@ -72,7 +132,7 @@ internal fun Workout.withPage(opened: Workout, page: Workout): Workout {
     return copy(
         mine = page.mine,
         author = page.author.ifBlank { author },
-        title = page.title,
+        title = page.title.ifBlank { title },
         description = page.description.ifBlank { description },
         gear = page.gear.ifBlank { gear },
         device = page.device.ifBlank { device },
@@ -112,6 +172,15 @@ internal class TimelineState(
 
     fun applyPageDetails(opened: Workout, page: Workout) {
         replace(opened) { existing -> existing.withPage(opened, page) }
+    }
+
+    // [saved] is the workout as the editor left it.
+    fun edited(item: Workout, saved: Workout, changes: Changes) {
+        saved.id?.let { store.edited(it, changes) }
+        replace(item) {
+            it.copy(title = saved.title, description = saved.description, sport = saved.sport, gear = saved.gear,
+                photos = saved.photos, race = saved.race)
+        }
     }
 
     fun captionSaved(photo: Photo, value: String) {
@@ -157,6 +226,22 @@ internal class TimelineState(
     // Discussion, likers and profiles stack above the feed or the open workout.
     val layers = mutableStateListOf<Layer>()
     val pinned get() = selected != null || layers.isNotEmpty()
+    val screens = Screens(scope)
+
+    // Everything open, the screen on top is the last one. See Screens.
+    val places: List<Any> get() = listOfNotNull(FEED, selected?.let { "workout:${it.id}" }) + layers
+
+    fun restore(saved: SavedScreens) {
+        if (pinned || saved.owner == null || saved.owner != store.ownerId) return
+        selected = saved.selected?.let { store.find(it) ?: it }
+        outside = selected?.id?.takeIf { saved.outside }
+        mapFirst = selected?.takeIf { saved.mapFirst }
+        for (item in saved.layers) {
+            val layer = item.layer(store.ownerId) ?: break
+            screens.restore(layer, item.id)
+            layers += layer
+        }
+    }
 
     fun openComments(item: Workout) {
         layers += Layer.Discussion(item)
@@ -193,8 +278,7 @@ internal class TimelineState(
     }
 
     fun openCreatedActivity(id: String, title: String, sport: String) {
-        val loaded = store.tabs.flatMap { it.feed?.workouts.orEmpty() }
-        val known = loaded.firstOrNull { it.id == id }
+        val known = store.find(Workout.ref(id))
         outside = if (known == null) id else null
         mapFirst = null
         selected = known ?: Workout(id, "Вы", title, sport, "", emptyList(), 0, 0, mine = true)
@@ -263,9 +347,7 @@ internal class TimelineState(
     fun openLinkedWorkout(item: Workout) = openLinkedWorkout(item, openComments = false)
 
     fun openLinkedWorkout(item: Workout, openComments: Boolean) {
-        val known = layers.filterIsInstance<Layer.Athlete>().asReversed()
-            .firstNotNullOfOrNull { it.graph?.workouts?.find { workout -> workout.same(item) } }
-            ?: store.tabs.firstNotNullOfOrNull { it.feed?.workouts?.find { workout -> workout.same(item) } }
+        val known = layers.asReversed().firstNotNullOfOrNull { it.find(item) } ?: store.find(item)
         val target = known ?: item
         layers += Layer.Detail(target, fromLink = known == null)
         if (openComments) layers += Layer.Discussion(target)
@@ -278,27 +360,28 @@ internal class TimelineState(
         if (layers.isNotEmpty()) layers.removeAt(layers.lastIndex)
     }
 
+    // Closes this screen only, even when it is already gone or no longer on top.
+    fun close(layer: Layer) {
+        layers.remove(layer)
+    }
+
     // The newest copy of a workout replaces the loaded ones everywhere it is shown.
     fun replace(item: Workout, change: (Workout) -> Workout) {
         store.update(item, change)
         training.results.replace(item, change)
         selected?.takeIf { it.same(item) }?.let { selected = change(it) }
-        for (layer in layers) when (layer) {
-            is Layer.Discussion -> if (layer.workout.same(item)) layer.workout = change(layer.workout)
-            is Layer.Detail -> if (layer.workout.same(item)) layer.workout = change(layer.workout)
-            is Layer.Athlete -> layer.graph?.let { graph ->
-                if (graph.workouts.any { it.same(item) }) layer.graph = graph.copy(
-                    workouts = graph.workouts.map { if (it.same(item)) change(it) else it })
-            }
-            else -> Unit
-        }
+        layers.forEach { it.change(item, change) }
     }
 
+    // The workout is deleted: no list keeps it and the screens about it close.
     fun remove(item: Workout) {
         store.remove(item)
         training.results.remove(item)
-        if (selected?.same(item) == true) selected = null
-        layers.removeAll { it is Layer.Detail && it.workout.same(item) }
+        if (selected?.same(item) == true) {
+            selected = null
+            mapFirst = null
+        }
+        layers.removeAll { it.drop(item) }
     }
 
     private fun submitKudos(item: Workout) {
@@ -373,5 +456,9 @@ internal class TimelineState(
                 pending = null
             }
         }
+    }
+
+    companion object {
+        const val FEED = "feed"
     }
 }

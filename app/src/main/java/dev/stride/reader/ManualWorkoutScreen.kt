@@ -28,13 +28,13 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberTimePickerState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,43 +59,37 @@ import java.time.format.DateTimeFormatter
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ManualWorkoutScreen(state: TimelineState, expired: () -> Unit) {
-    val scope = rememberCoroutineScope()
-    var reloadKey by remember { mutableIntStateOf(0) }
-    var form by remember { mutableStateOf<ManualWorkoutForm?>(null) }
-    var loadError by remember { mutableStateOf<String?>(null) }
-    var submitError by remember { mutableStateOf<String?>(null) }
-    var saving by remember { mutableStateOf(false) }
+    // Outlives this screen: the message with «Открыть» shows after it closed.
+    val scope = remember(state) { state.screens.entry(TimelineState.FEED).retained.scope }
+    var reloadKey by retain("reloadKey") { mutableIntStateOf(0) }
+    var form by retain("form") { mutableStateOf<ManualWorkoutForm?>(null) }
+    var loadError by retain("loadError") { mutableStateOf<String?>(null) }
+    var submitError by retain("submitError") { mutableStateOf<String?>(null) }
+    var saving by retain("saving") { mutableStateOf(false) }
 
-    var sport by remember { mutableStateOf("Run") }
-    var title by remember { mutableStateOf("") }
-    var hoursText by remember { mutableStateOf("0") }
-    var minutesText by remember { mutableStateOf("") }
-    var secondsText by remember { mutableStateOf("0") }
-    var distanceText by remember { mutableStateOf("") }
-    var date by remember { mutableStateOf(LocalDate.now()) }
-    var time by remember { mutableStateOf(LocalTime.now().withSecond(0).withNano(0)) }
-    var description by remember { mutableStateOf("") }
-    var visibility by remember { mutableStateOf("everyone") }
+    var sport by rememberSaveable { mutableStateOf("Run") }
+    var title by rememberSaveable { mutableStateOf("") }
+    var hoursText by rememberSaveable { mutableStateOf("0") }
+    var minutesText by rememberSaveable { mutableStateOf("") }
+    var secondsText by rememberSaveable { mutableStateOf("0") }
+    var distanceText by rememberSaveable { mutableStateOf("") }
+    var date by rememberSaveable { mutableStateOf(LocalDate.now()) }
+    var time by rememberSaveable { mutableStateOf(LocalTime.now().withSecond(0).withNano(0)) }
+    var description by rememberSaveable { mutableStateOf("") }
+    var visibility by rememberSaveable { mutableStateOf("everyone") }
 
     var showDatePicker by remember { mutableStateOf(false) }
     var showTimePicker by remember { mutableStateOf(false) }
 
-    LaunchedEffect(reloadKey) {
+    LoadOnce("form.load", reloadKey) {
         if (state.demo) {
             form = null
             loadError = null
-            return@LaunchedEffect
+            return@LoadOnce
         }
         loadError = null
         try {
-            val loaded = ActivityApi.manualWorkoutForm()
-            form = loaded
-            if (sport !in loaded.sports && loaded.sports.isNotEmpty()) {
-                sport = loaded.sports.first()
-            }
-            if (loaded.audiences.isNotEmpty() && visibility !in loaded.audiences) {
-                visibility = loaded.defaultVisibility
-            }
+            form = ActivityApi.manualWorkoutForm()
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: LoginRequired) {
@@ -107,6 +101,12 @@ internal fun ManualWorkoutScreen(state: TimelineState, expired: () -> Unit) {
                 else -> "Не удалось загрузить форму ручной тренировки."
             }
         }
+    }
+
+    LaunchedEffect(form) {
+        val loaded = form ?: return@LaunchedEffect
+        if (sport !in loaded.sports && loaded.sports.isNotEmpty()) sport = loaded.sports.first()
+        if (loaded.audiences.isNotEmpty() && visibility !in loaded.audiences) visibility = loaded.defaultVisibility
     }
 
     val hours = hoursText.toIntOrNull() ?: 0

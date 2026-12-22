@@ -46,11 +46,11 @@ private enum class AthleteTab(val title: String) {
 }
 
 @Composable
-private fun <T : Any> LoadTab(filter: Any, expired: () -> Unit, load: suspend () -> T, content: @Composable (T) -> Unit) {
-    var value by remember(filter) { mutableStateOf<T?>(null) }
-    var failure by remember(filter) { mutableStateOf<String?>(null) }
-    var attempt by remember { mutableIntStateOf(0) }
-    LaunchedEffect(filter, attempt) {
+private fun <T : Any> LoadTab(name: String, filter: Any, expired: () -> Unit, load: suspend () -> T, content: @Composable (T) -> Unit) {
+    var value by retain("$name.value", filter) { mutableStateOf<T?>(null) }
+    var failure by retain("$name.failure", filter) { mutableStateOf<String?>(null) }
+    var attempt by retain("$name.attempt") { mutableIntStateOf(0) }
+    LoadOnce(name, filter, attempt) {
         failure = null
         try {
             value = load()
@@ -116,33 +116,33 @@ internal fun ProfileNotice(message: String) {
 internal fun AthleteScreen(layer: Layer.Athlete, state: TimelineState, expired: () -> Unit) {
     val person = layer.person
     val context = LocalContext.current
-    var tab by remember { mutableStateOf(AthleteTab.OVERVIEW) }
-    var overview by remember(person.id) { mutableStateOf<AthleteOverview?>(null) }
-    var followState by remember(person.id) {
+    var tab by retain("tab") { mutableStateOf(AthleteTab.OVERVIEW) }
+    var overview by retain("overview", person.id) { mutableStateOf<AthleteOverview?>(null) }
+    var followState by retain("followState", person.id) {
         mutableStateOf<FollowStatus?>(
             if (state.demo && person.id != state.store.ownerId) {
                 if (person.following == true) FollowStatus.Following("demo") else FollowStatus.NotFollowing
             } else null
         )
     }
-    var followBusy by remember(person.id) { mutableStateOf(false) }
-    val snackbar = remember { SnackbarHostState() }
-    val scope = rememberCoroutineScope()
-    val people = remember(layer) {
+    var followBusy by retain("followBusy", person.id) { mutableStateOf(false) }
+    val snackbar = retain("snackbar") { SnackbarHostState() }
+    val scope = screenScope()
+    val people = retain("people", layer) {
         Connections.entries.associateWith { type ->
             ConnectionList(ProfilePages(scope, expired, Person::id) { AthleteApi.connections(person, type, it) })
         }
     }
-    val trophies = remember(layer) {
+    val trophies = retain("trophies", layer) {
         ProfilePages<Trophy>(scope, expired, { it }) { AthleteList(AthleteApi.trophies(person), false) }
     }
     val trophyScroll = rememberLazyGridState()
-    var connections by remember { mutableStateOf(Connections.FOLLOWING) }
-    var top by remember { mutableStateOf(false) }
-    var sport by remember { mutableStateOf(SegmentSport.ALL) }
-    var year by remember { mutableStateOf<Int?>(null) }
-    var statsSport by remember { mutableStateOf<String?>(null) }
-    val statsList = remember(statsSport) { LazyListState() }
+    var connections by retain("connections") { mutableStateOf(Connections.FOLLOWING) }
+    var top by retain("top") { mutableStateOf(false) }
+    var sport by retain("sport") { mutableStateOf(SegmentSport.ALL) }
+    var year by retain("year") { mutableStateOf<Int?>(null) }
+    var statsSport by retain("statsSport") { mutableStateOf<String?>(null) }
+    val statsList = retain("statsList", statsSport) { LazyListState() }
     fun launch(intent: Intent) {
         try {
             context.startActivity(intent)
@@ -281,10 +281,11 @@ internal fun AthleteScreen(layer: Layer.Athlete, state: TimelineState, expired: 
                 } else ProfileNotice("Войдите в Strava, чтобы увидеть этот раздел.")
                 return@Column
             }
-            LoadTab(person.id, expired, {
+            LoadTab("profile", person.id, expired, {
                 AthleteApi.athlete(person).also {
                     overview = it
                     layer.graph = it.graph
+                    layer.photoWorkouts = it.photoWorkouts
                     if (followState == null) followState = it.info.follow
                 }
             }) { profile ->
@@ -319,8 +320,8 @@ internal fun AthleteScreen(layer: Layer.Athlete, state: TimelineState, expired: 
                         key(top, sport) {
                             val selectedTop = top
                             val selectedSport = sport
-                            val tabScope = rememberCoroutineScope()
-                            val segments = remember {
+                            val tabScope = screenScope()
+                            val segments = retain("segments", top, sport) {
                                 ProfilePages<SegmentResult>(tabScope, expired, { it.effortId ?: it }) {
                                     AthleteApi.segments(person, selectedTop, selectedSport, it)
                                 }
@@ -343,10 +344,10 @@ internal fun AthleteScreen(layer: Layer.Athlete, state: TimelineState, expired: 
                             }
                         }
                     }
-                    AthleteTab.PHOTOS -> PhotoGrid(profile, state::openLinkedWorkout) {
-                        state.layers += Layer.Photos(profile.photos, it, profile.photoWorkouts)
+                    AthleteTab.PHOTOS -> PhotoGrid(profile, layer.photoWorkouts, state::openLinkedWorkout) {
+                        state.layers += Layer.Photos(profile.photos, it, layer.photoWorkouts)
                     }
-                    AthleteTab.STATS -> LoadTab(year ?: 0, expired, { AthleteApi.stats(person, year) }) { stats ->
+                    AthleteTab.STATS -> LoadTab("stats", year ?: 0, expired, { AthleteApi.stats(person, year) }) { stats ->
                         StatsTab(stats, statsList, statsSport, { statsSport = it }, { year = it }) { id, sportName ->
                             state.openLinkedWorkout(Workout(id, profile.info.name ?: person.name, "Тренировка",
                                 sportName, "", emptyList(), 0, 0, mine = profile.mine,
@@ -410,7 +411,7 @@ private fun Trophies(list: List<Trophy>, scroll: LazyGridState) {
 }
 
 @Composable
-private fun PhotoGrid(profile: AthleteOverview, detail: (Workout) -> Unit, open: (Int) -> Unit) {
+private fun PhotoGrid(profile: AthleteOverview, workouts: Map<String, Workout>, detail: (Workout) -> Unit, open: (Int) -> Unit) {
     val photos = profile.photos
     if (photos.isEmpty()) ProfileNotice("Нет доступных фотографий.")
     if (profile.morePhotos) Text("Последние фото · ${photos.size}", Modifier.padding(10.dp), fontSize = 13.sp)
@@ -418,7 +419,7 @@ private fun PhotoGrid(profile: AthleteOverview, detail: (Workout) -> Unit, open:
         verticalArrangement = Arrangement.spacedBy(2.dp)) {
         itemsIndexed(photos, key = { _, photo -> photo.url }) { i, photo ->
             MediaTile(photo, remotePhoto(photo.url, 512), i, Modifier.aspectRatio(1f), open) {
-                profile.photoWorkouts[photo.url]?.let { workout ->
+                workouts[photo.url]?.let { workout ->
                     PhotoWorkoutButton(workout, Modifier.align(Alignment.TopEnd), detail)
                 }
             }

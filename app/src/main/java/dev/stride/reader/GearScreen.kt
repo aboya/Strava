@@ -47,12 +47,9 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,7 +61,6 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 private sealed interface GearDialogState {
@@ -74,61 +70,23 @@ private sealed interface GearDialogState {
 }
 
 @Composable
-internal fun GearScreen(state: TimelineState, expired: () -> Unit) {
-    val scope = rememberCoroutineScope()
-    val snackbar = remember { SnackbarHostState() }
+internal fun GearScreen(timeline: TimelineState, expired: () -> Unit) {
+    val scope = screenScope()
+    val snackbar = retain("snackbar") { SnackbarHostState() }
     val colors = MaterialTheme.colorScheme
 
-    var reloadKey by remember { mutableIntStateOf(0) }
-    var loading by remember { mutableStateOf(true) }
-    var busy by remember { mutableStateOf(false) }
-    var loadError by remember { mutableStateOf<String?>(null) }
-    var gear by remember { mutableStateOf<GearData?>(null) }
-    var showRetiredBikes by remember { mutableStateOf(false) }
-    var showRetiredShoes by remember { mutableStateOf(false) }
-    var dialog by remember { mutableStateOf<GearDialogState?>(null) }
+    val state = retain("state") { GearState(expired, { snackbar.showSnackbar(it) }) }
+    val gear = state.gear
+    val loading = state.lists.loading
+    val busy = state.busy
+    var showRetiredBikes by retain("showRetiredBikes") { mutableStateOf(false) }
+    var showRetiredShoes by retain("showRetiredShoes") { mutableStateOf(false) }
+    var dialog by retain("dialog") { mutableStateOf<GearDialogState?>(null) }
 
-    LaunchedEffect(reloadKey) {
-        if (state.demo) {
-            loading = false
-            loadError = null
-            return@LaunchedEffect
-        }
-        loading = true
-        loadError = null
-        try {
-            gear = GearApi.load()
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: LoginRequired) {
-            expired()
-        } catch (err: Exception) {
-            loadError = settingsError(err, "Не удалось загрузить снаряжение")
-        } finally {
-            loading = false
-        }
-    }
+    LoadOnce("load", state.lists.version) { if (!timeline.demo) state.load() }
 
-    fun mutate(message: String, block: suspend (GearData) -> Unit) {
-        val current = gear ?: return
-        if (busy) return
-        busy = true
-        scope.launch {
-            try {
-                block(current)
-                gear = GearApi.load()
-                dialog = null
-                snackbar.showSnackbar(message)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: LoginRequired) {
-                expired()
-            } catch (err: Exception) {
-                snackbar.showSnackbar(settingsError(err, "Не удалось обновить снаряжение"))
-            } finally {
-                busy = false
-            }
-        }
+    fun change(message: String, block: suspend GearRequests.(GearData) -> Unit) {
+        scope.launch { state.change(message, { dialog = null }, block) }
     }
 
     BackHandler(enabled = busy || dialog != null) {
@@ -137,9 +95,9 @@ internal fun GearScreen(state: TimelineState, expired: () -> Unit) {
 
     Surface(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-            TopBar("Gear", { if (!busy) state.pop() }) {
-                if (!state.demo) {
-                    IconButton(onClick = { reloadKey++ }, enabled = !loading && !busy) {
+            TopBar("Gear", { if (!busy) timeline.pop() }) {
+                if (!timeline.demo) {
+                    IconButton(onClick = { state.lists.reload() }, enabled = !loading && !busy) {
                         Icon(Icons.Default.Refresh, "Обновить", tint = Orange)
                     }
                 }
@@ -149,16 +107,16 @@ internal fun GearScreen(state: TimelineState, expired: () -> Unit) {
 
             Box(Modifier.widthIn(max = 680.dp).fillMaxSize()) {
                 when {
-                    state.demo -> ProfileNotice("Войдите в Strava, чтобы управлять велосипедами и кроссовками.")
-                    loading && gear == null -> Unit
-                    loadError != null && gear == null -> Column(
+                    timeline.demo -> ProfileNotice("Войдите в Strava, чтобы управлять велосипедами и кроссовками.")
+                    gear == null && !state.lists.failed -> Unit
+                    state.lists.failed && gear == null -> Column(
                         Modifier.fillMaxWidth().padding(20.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text(requireNotNull(loadError), color = colors.error)
+                        Text("Не удалось загрузить снаряжение (${state.lists.failure?.message})", color = colors.error)
                         Button(
-                            onClick = { reloadKey++ },
+                            onClick = { state.lists.reload() },
                             colors = ButtonDefaults.buttonColors(containerColor = Orange, contentColor = Color.White),
                             shape = ButtonShape
                         ) { Text("Повторить") }
@@ -195,7 +153,7 @@ internal fun GearScreen(state: TimelineState, expired: () -> Unit) {
                                         distUnit = distUnit,
                                         enabled = !busy,
                                         onToggleRetire = {
-                                            mutate("Велосипед убран в архив") { GearApi.setBikeRetired(it.csrfToken, bike.id, true) }
+                                            change("Велосипед убран в архив") { setBikeRetired(it.csrfToken, bike.id, true) }
                                         },
                                         onDelete = {
                                             dialog = GearDialogState.ConfirmDelete(bike.name, isBike = true, id = bike.id)
@@ -215,7 +173,7 @@ internal fun GearScreen(state: TimelineState, expired: () -> Unit) {
                                             distUnit = distUnit,
                                             enabled = !busy,
                                             onToggleRetire = {
-                                                mutate("Велосипед возвращён из архива") { GearApi.setBikeRetired(it.csrfToken, bike.id, false) }
+                                                change("Велосипед возвращён из архива") { setBikeRetired(it.csrfToken, bike.id, false) }
                                             },
                                             onDelete = {
                                                 dialog = GearDialogState.ConfirmDelete(bike.name, isBike = true, id = bike.id)
@@ -247,7 +205,7 @@ internal fun GearScreen(state: TimelineState, expired: () -> Unit) {
                                         enabled = !busy,
                                         onEdit = { dialog = GearDialogState.EditShoe(shoe) },
                                         onToggleRetire = {
-                                            mutate("Кроссовки убраны в архив") { GearApi.setShoeRetired(it.athleteId, it.csrfToken, shoe.id, true) }
+                                            change("Кроссовки убраны в архив") { setShoeRetired(it.athleteId, it.csrfToken, shoe.id, true) }
                                         },
                                         onDelete = {
                                             dialog = GearDialogState.ConfirmDelete(shoe.displayName, isBike = false, id = shoe.id)
@@ -269,7 +227,7 @@ internal fun GearScreen(state: TimelineState, expired: () -> Unit) {
                                             enabled = !busy,
                                             onEdit = { dialog = GearDialogState.EditShoe(shoe) },
                                             onToggleRetire = {
-                                                mutate("Кроссовки возвращены из архива") { GearApi.setShoeRetired(it.athleteId, it.csrfToken, shoe.id, false) }
+                                                change("Кроссовки возвращены из архива") { setShoeRetired(it.athleteId, it.csrfToken, shoe.id, false) }
                                             },
                                             onDelete = {
                                                 dialog = GearDialogState.ConfirmDelete(shoe.displayName, isBike = false, id = shoe.id)
@@ -295,7 +253,7 @@ internal fun GearScreen(state: TimelineState, expired: () -> Unit) {
                 busy = busy,
                 onDismiss = { if (!busy) dialog = null },
                 onSubmit = { draft ->
-                    mutate("Велосипед добавлен") { GearApi.createBike(it.csrfToken, draft) }
+                    change("Велосипед добавлен") { createBike(it.csrfToken, draft) }
                 }
             )
         }
@@ -310,9 +268,9 @@ internal fun GearScreen(state: TimelineState, expired: () -> Unit) {
                 onSubmit = { draft ->
                     val shoe = currentDialog.shoe
                     if (shoe == null) {
-                        mutate("Кроссовки добавлены") { GearApi.createShoe(it.athleteId, it.csrfToken, draft) }
+                        change("Кроссовки добавлены") { createShoe(it.athleteId, it.csrfToken, draft) }
                     } else {
-                        mutate("Кроссовки обновлены") { GearApi.updateShoe(it.athleteId, it.csrfToken, shoe.id, draft) }
+                        change("Кроссовки обновлены") { updateShoe(it.athleteId, it.csrfToken, shoe.id, draft) }
                     }
                 }
             )
@@ -329,9 +287,9 @@ internal fun GearScreen(state: TimelineState, expired: () -> Unit) {
                     enabled = !busy,
                     onClick = {
                         if (currentDialog.isBike) {
-                            mutate("Велосипед удалён") { GearApi.deleteBike(it.csrfToken, currentDialog.id) }
+                            change("Велосипед удалён") { deleteBike(it.csrfToken, currentDialog.id) }
                         } else {
-                            mutate("Кроссовки удалены") { GearApi.deleteShoe(it.athleteId, it.csrfToken, currentDialog.id) }
+                            change("Кроссовки удалены") { deleteShoe(it.athleteId, it.csrfToken, currentDialog.id) }
                         }
                     }
                 ) { Text("Удалить", color = MaterialTheme.colorScheme.error) }
@@ -617,7 +575,7 @@ private fun ShoeDialog(
         val list = if (cur != null && cur !in base) (base + cur).sorted() else base
         list.map { it.toString() to GearLabels.formatNotificationDistance(it, metric) }
     }
-    val defaultNotify = (if (metric) 650_000 else (400 * 1609.344).toInt()).toString()
+    val defaultNotify = (if (metric) 650_000 else (400 * METERS_PER_MILE).toInt()).toString()
 
     var brand by remember { mutableStateOf(existing?.brandName.orEmpty()) }
     var model by remember { mutableStateOf(existing?.modelName.orEmpty()) }

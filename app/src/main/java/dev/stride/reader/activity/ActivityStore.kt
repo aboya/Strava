@@ -4,6 +4,9 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import dev.stride.reader.Debug
+import dev.stride.reader.Workout
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -119,6 +122,20 @@ internal object ActivityStore {
             if (rows.isNotEmpty()) table.write(rows)
             if (visible) revision.value++
             rows.size
+        }
+    }
+
+    // What a response said about its workouts. A failed write must not fail the response that has arrived.
+    suspend fun remember(workouts: Collection<Workout>) =
+        rememberFacts(workouts.mapNotNull { item -> item.id?.let { ActivityFacts(it, item.race) } })
+
+    suspend fun rememberFacts(facts: List<ActivityFacts>) {
+        try {
+            record(facts)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Debug.log("Хранилище тренировок: ${Debug.failure(e)}")
         }
     }
 

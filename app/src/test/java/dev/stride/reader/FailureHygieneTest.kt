@@ -9,35 +9,33 @@ import java.io.File
 // optional(). The counts are exact: a new place fails the test, and so does a removed one until it is lowered here.
 class FailureHygieneTest {
     private val allowed = mapOf(
-        "dev/stride/reader/AthleteOverview.kt" to 3,
+        "dev/stride/reader/AthleteOverview.kt" to 2,
         "dev/stride/reader/Calendar.kt" to 2,
         "dev/stride/reader/Challenges.kt" to 2,
-        "dev/stride/reader/Clubs.kt" to 6,
+        "dev/stride/reader/Clubs.kt" to 3,
         "dev/stride/reader/Debug.kt" to 3,
         "dev/stride/reader/DetailLoad.kt" to 3,
         "dev/stride/reader/Feed.kt" to 1,
         "dev/stride/reader/FeedCache.kt" to 1,
         "dev/stride/reader/GearApi.kt" to 4,
+        "dev/stride/reader/Json.kt" to 2,
         "dev/stride/reader/MapLocation.kt" to 1,
         "dev/stride/reader/MapSegment.kt" to 3,
-        "dev/stride/reader/MatchedRuns.kt" to 1,
         "dev/stride/reader/Navigation.kt" to 1,
         "dev/stride/reader/People.kt" to 1,
         "dev/stride/reader/PickedMedia.kt" to 2,
         "dev/stride/reader/Segments.kt" to 1,
-        "dev/stride/reader/Session.kt" to 5,
+        "dev/stride/reader/Session.kt" to 4,
         "dev/stride/reader/StravaClient.kt" to 1,
         "dev/stride/reader/StravaLogin.kt" to 2,
-        "dev/stride/reader/StravaSettings.kt" to 12,
+        "dev/stride/reader/StravaSettings.kt" to 6,
         "dev/stride/reader/TimelineState.kt" to 1,
         "dev/stride/reader/Training.kt" to 1,
         "dev/stride/reader/VpnTransport.kt" to 3,
-        "dev/stride/reader/WorkoutHtml.kt" to 2,
-        "dev/stride/reader/WorkoutResults.kt" to 1,
-        "dev/stride/reader/activity/ManualWorkout.kt" to 4,
+        "dev/stride/reader/activity/ManualWorkout.kt" to 1,
         "dev/stride/reader/record/BleSensors.kt" to 3,
         "dev/stride/reader/record/LocationSources.kt" to 5,
-        "dev/stride/reader/record/TrackRecorderService.kt" to 6
+        "dev/stride/reader/record/TrackRecorderService.kt" to 5
     )
 
     @Test fun noNewSilentFailures() {

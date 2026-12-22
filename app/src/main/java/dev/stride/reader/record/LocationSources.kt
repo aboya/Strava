@@ -26,12 +26,14 @@ import dev.stride.reader.BuildConfig
 /**
  * The location providers of a recording: the platform GPS as primary, Play Services fused (or the
  * platform fused provider without them) as secondary, and GNSS status for the debug log. Every fix goes
- * to [onFix] with its source; choosing the track source is RecordingPipeline's job.
+ * to [onFix] with its source; choosing the track source is RecordingPipeline's job. With [preview] only
+ * the primary provider runs: that is the cursor on the map before a recording.
  */
 internal class LocationSources(
     private val context: Context,
     private val pollMs: () -> Long,
     private val log: () -> TrackLogWriter?,
+    private val preview: Boolean = false,
     private val onFix: (Location, String, Boolean) -> Unit
 ) {
     private val locationManager: LocationManager = context.getSystemService(LocationManager::class.java)
@@ -157,6 +159,7 @@ internal class LocationSources(
             locationListener
         )
         active = true
+        if (preview) return
         if (BuildConfig.DEBUG) {
             TrackRecorder.activePrimaryGpsSource = primarySourceLabel
             logEvent("gps_source_status") {
@@ -293,6 +296,7 @@ internal class LocationSources(
         if (!active) return
         active = false
         runCatching { LocationManagerCompat.removeUpdates(locationManager, locationListener) }
+        if (preview) return
         if (secondaryLmActive) {
             secondaryLmActive = false
             runCatching { LocationManagerCompat.removeUpdates(locationManager, secondaryLmListener) }

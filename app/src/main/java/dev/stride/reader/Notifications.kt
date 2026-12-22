@@ -52,8 +52,8 @@ private fun notificationDate(value: String): String {
 internal fun parseNotifications(body: String): List<FeedNotification> {
     val rows = JsonParser.parseString(body).asJsonArray
     val items = rows.mapNotNull { element ->
-        val row = element.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapNotNull null
-        fun field(key: String) = row[key]?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
+        val row = element.asObj ?: return@mapNotNull null
+        fun field(key: String) = row.text(key)
         val title = Jsoup.parseBodyFragment(field("title")).text()
         val message = Jsoup.parseBodyFragment(field("text"))
         val text = message.text()

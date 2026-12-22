@@ -2,9 +2,6 @@ package dev.stride.reader
 
 import com.google.gson.Gson
 import com.google.gson.JsonObject
-import com.google.gson.JsonParser
-import com.google.gson.stream.JsonReader
-import org.jsoup.Jsoup
 import kotlin.math.roundToInt
 
 internal data class ResultRow(
@@ -51,20 +48,11 @@ internal data class WorkoutResults(
 }
 
 internal object ResultParser {
-    private fun JsonObject.text(name: String) = get(name)?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
-    private fun JsonObject.child(name: String) = get(name)?.takeIf { it.isJsonObject }?.asJsonObject
-    private fun JsonObject.rows(name: String) = get(name)?.takeIf { it.isJsonArray }?.asJsonArray
-        ?.mapNotNull { it.takeIf { it.isJsonObject }?.asJsonObject }.orEmpty()
-    private fun String.plain() = if ('<' in this || '&' in this) Jsoup.parseBodyFragment(this).text() else trim()
 
     // Read one JSON value only. A second argument and more JavaScript follow it on the page.
     fun segments(scripts: List<String>, activityDate: String = ""): List<ResultRow> {
-        val marker = "pageView.segmentEfforts().reset("
-        val script = scripts.firstOrNull { marker in it } ?: return emptyList()
-        val data = runCatching {
-            JsonReader(script.substringAfter(marker).reader()).use { JsonParser.parseReader(it).asJsonObject }
-        }.getOrNull() ?: return emptyList()
-        val awards = data.rows("achievements").mapNotNull { it.child("segment_effort") }.associateBy { it.text("id") }
+        val data = callArgument(scripts, "pageView.segmentEfforts().reset(").asObj ?: return emptyList()
+        val awards = data.rows("achievements").mapNotNull { it.obj("segment_effort") }.associateBy { it.text("id") }
         return data.rows("efforts").mapNotNull { e ->
             if (e.text("hidden_by_athlete") == "true") return@mapNotNull null
             val name = e.text("display_name").ifBlank { e.text("name") }.plain().ifBlank { return@mapNotNull null }
@@ -110,9 +98,9 @@ internal object ResultParser {
         }.toMap()
         val streams = activity.streams
         return activity.bestEfforts.orEmpty().mapNotNull { e ->
-            val type = e.child("bestEffortTypeData") ?: return@mapNotNull null
+            val type = e.obj("bestEffortTypeData") ?: return@mapNotNull null
             val name = type.text("displayText").ifBlank { return@mapNotNull null }
-            if (type.child("category")?.text("typeValue") != "Distance") return@mapNotNull null
+            if (type.obj("category")?.text("typeValue") != "Distance") return@mapNotNull null
             val seconds = e.text("value").toDoubleOrNull()?.takeIf { it > 0 && it.isFinite() } ?: return@mapNotNull null
             val first = e.text("streamStartIndex").toIntOrNull()
             val last = e.text("streamEndIndex").toIntOrNull()

@@ -167,11 +167,36 @@ internal data class BleConnectionInfo(
     val runSpeedMps: Double? = null
 )
 
+/**
+ * The sensor links shared by the map preview and the recording. The recording takes them over while the
+ * preview still holds them, so Start does not drop and reopen a connection.
+ */
+internal object SensorLinks {
+    private val holders = HashSet<Any>()
+    private var manager: BleSensorManager? = null
+
+    @Synchronized
+    fun manager(context: Context): BleSensorManager =
+        manager ?: BleSensorManager(context.applicationContext).also { manager = it }
+
+    @Synchronized
+    fun hold(context: Context, holder: Any) {
+        holders.add(holder)
+        manager(context).connectConfigured()
+    }
+
+    @Synchronized
+    fun release(holder: Any) {
+        if (holders.remove(holder) && holders.isEmpty()) manager?.disconnectAll()
+    }
+}
+
 internal class BleSensorManager(private val context: Context) {
     private val store = SensorStore(context)
     private val manager = context.getSystemService(BluetoothManager::class.java)
     private val adapter: BluetoothAdapter? get() = manager?.adapter
 
+    // Under lock: callbacks come on Binder threads.
     private val gatts = HashMap<SensorRole, BluetoothGatt>()
     private val reconnectRunnables = HashMap<SensorRole, Runnable>()
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -256,13 +281,23 @@ internal class BleSensorManager(private val context: Context) {
         return snap
     }
 
+    /** Connects the saved sensors. Links that are already open or opening stay as they are. */
     @SuppressLint("MissingPermission")
     fun connectConfigured() {
         val bt = adapter ?: return
         if (!bt.isEnabled) return
-        disconnectAll()
         keepConnected = true
-        for (saved in store.all()) {
+        val wanted = store.all()
+        val dropped = synchronized(lock) {
+            gatts.filter { (role, gatt) -> wanted.none { it.role == role && it.address == gatt.device.address } }
+                .onEach { (role, _) ->
+                    gatts.remove(role)
+                    forgetLocked(role)
+                }
+        }
+        dropped.values.forEach(::closeGatt)
+        for (saved in wanted) {
+            if (synchronized(lock) { saved.role in gatts }) continue
             val device = runCatching { bt.getRemoteDevice(saved.address) }.getOrNull() ?: continue
             connectDevice(saved.role, device)
         }
@@ -295,10 +330,7 @@ internal class BleSensorManager(private val context: Context) {
         synchronized(reconnectRunnables) {
             reconnectRunnables.remove(role)?.let { mainHandler.removeCallbacks(it) }
         }
-        gatts.remove(role)?.let { old ->
-            runCatching { old.disconnect() }
-            runCatching { old.close() }
-        }
+        synchronized(lock) { gatts.remove(role) }?.let(::closeGatt)
         val pendingDescriptors = ArrayDeque<BluetoothGattCharacteristic>()
         val gatt = device.connectGatt(context, false, object : BluetoothGattCallback() {
             override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
@@ -310,29 +342,16 @@ internal class BleSensorManager(private val context: Context) {
                     diagnosticListener?.invoke(BleDiagnosticEvent.Connection(now, role, "CONNECTED", status))
                     gatt.discoverServices()
                 } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                    synchronized(lock) {
-                        if (gatts[role] === gatt) gatts.remove(role)
-                        if (role == SensorRole.HEART_RATE) hrValue = null
-                        if (role == SensorRole.TEMPERATURE) tempValue = null
-                        if (role == SensorRole.BIKE_SPEED) bikeSpeedValue = null
-                        if (role == SensorRole.STRYD) {
-                            runSpeedValue = null
-                            pwrValue = null
-                            cadValue = null
-                        }
-                        if (role == SensorRole.BIKE_POWER_CADENCE) {
-                            pwrValue = null
-                            cadValue = null
-                        }
-                        _info.value = _info.value.copy(
-                            connectedRoles = _info.value.connectedRoles - role,
-                            heartRate = hrValue?.first,
-                            cadence = cadValue?.first,
-                            power = pwrValue?.first,
-                            temperatureC = tempValue?.first,
-                            bikeSpeedMps = bikeSpeedValue?.first,
-                            runSpeedMps = runSpeedValue?.first
-                        )
+                    val replaced = synchronized(lock) {
+                        val current = gatts[role]
+                        if (current != null && current !== gatt) return@synchronized true
+                        gatts.remove(role)
+                        forgetLocked(role)
+                        false
+                    }
+                    if (replaced) {
+                        runCatching { gatt.close() }
+                        return
                     }
                     diagnosticListener?.invoke(BleDiagnosticEvent.Connection(now, role, "DISCONNECTED", status))
                     runCatching { gatt.close() }
@@ -404,7 +423,39 @@ internal class BleSensorManager(private val context: Context) {
                 handleCharacteristic(role, characteristic.uuid, value)
             }
         }, BluetoothDevice.TRANSPORT_LE)
-        if (gatt != null) gatts[role] = gatt
+        if (gatt != null) synchronized(lock) { gatts[role] = gatt }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun closeGatt(gatt: BluetoothGatt) {
+        runCatching { gatt.disconnect() }
+        runCatching { gatt.close() }
+    }
+
+    private fun forgetLocked(role: SensorRole) {
+        when (role) {
+            SensorRole.HEART_RATE -> hrValue = null
+            SensorRole.TEMPERATURE -> tempValue = null
+            SensorRole.BIKE_SPEED -> bikeSpeedValue = null
+            SensorRole.STRYD -> {
+                runSpeedValue = null
+                pwrValue = null
+                cadValue = null
+            }
+            SensorRole.BIKE_POWER_CADENCE -> {
+                pwrValue = null
+                cadValue = null
+            }
+        }
+        _info.value = _info.value.copy(
+            connectedRoles = _info.value.connectedRoles - role,
+            heartRate = hrValue?.first,
+            cadence = cadValue?.first,
+            power = pwrValue?.first,
+            temperatureC = tempValue?.first,
+            bikeSpeedMps = bikeSpeedValue?.first,
+            runSpeedMps = runSpeedValue?.first
+        )
     }
 
     private fun handleCharacteristic(role: SensorRole, uuid: UUID, data: ByteArray) {
@@ -539,11 +590,8 @@ internal class BleSensorManager(private val context: Context) {
         synchronized(reconnectRunnables) {
             reconnectRunnables.clear()
         }
-        gatts.values.forEach { gatt ->
-            runCatching { gatt.disconnect() }
-            runCatching { gatt.close() }
-        }
-        gatts.clear()
+        val open = synchronized(lock) { gatts.values.toList().also { gatts.clear() } }
+        open.forEach(::closeGatt)
         synchronized(lock) {
             hrValue = null
             cadValue = null

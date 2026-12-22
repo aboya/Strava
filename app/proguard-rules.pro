@@ -34,6 +34,12 @@
 -keep class dev.stride.reader.WeekHistory { <fields>; <init>(...); }
 -keep class dev.stride.reader.TrainingStat { <fields>; <init>(...); }
 
+-keep class dev.stride.reader.SavedScreens { <fields>; <init>(...); }
+-keep class dev.stride.reader.SavedLayer { <fields>; <init>(...); }
+-keep class dev.stride.reader.SegmentEffort { <fields>; <init>(...); }
+-keep class dev.stride.reader.ClubSummary { <fields>; <init>(...); }
+-keep class dev.stride.reader.GalleryChallenge { <fields>; <init>(...); }
+
 -keep class dev.stride.reader.MapViewState { <fields>; <init>(...); }
 -keep class dev.stride.reader.Camera { <fields>; <init>(...); }
 -keep class dev.stride.reader.ExploreMode { *; }

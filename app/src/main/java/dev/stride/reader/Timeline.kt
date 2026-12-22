@@ -20,7 +20,10 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshContainer
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -39,7 +42,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
@@ -58,45 +60,75 @@ internal fun Timeline(session: Session, settings: () -> Unit) {
 
 @Composable
 private fun TimelineContent(session: Session, settings: () -> Unit) {
-    val store = session.feeds
-    val scope = rememberCoroutineScope()
-    val state = remember(store) { TimelineState(store, store.offline, scope) }
-    DisposableEffect(session, state.pinned) {
-        session.workoutOpen = state.pinned
-        onDispose { session.workoutOpen = false }
-    }
+    val state = session.timeline
+    val store = state.store
+    KeepScreens(state)
     if (BuildConfig.DEBUG) {
         LaunchedEffect(state) { Debug.commands.collect { state.handle(it, session.screen) } }
     }
-    val current = state.selected
+    val feed = state.screens.entry(TimelineState.FEED).retained
     val stars = remember(state, store.ownerId) {
-        SegmentStars(scope,
-            read = { if (state.demo) emptySet() else SegmentApi.starred() },
-            write = { id, star -> if (!state.demo) SegmentApi.setStarred(SegmentId(id), star) },
-            failure = { error ->
-                if (error is LoginRequired) session.expired()
-                else scope.launch { state.snackbar.showSnackbar("Не удалось обновить любимые сегменты") }
-            })
+        feed.get("stars", listOf(store.ownerId)) {
+            SegmentStars(feed.scope,
+                read = { if (state.demo) emptySet() else SegmentApi.starred() },
+                write = { id, star -> if (!state.demo) SegmentApi.setStarred(SegmentId(id), star) },
+                failure = { error ->
+                    if (error is LoginRequired) session.expired()
+                    else feed.scope.launch { state.snackbar.showSnackbar("Не удалось обновить любимые сегменты") }
+                })
+        }
     }
     CompositionLocalProvider(LocalSegmentStars provides stars) {
-        TimelineLayers(session, state, current, settings)
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+            TopScreen(session, state, settings)
+            if (state.pinned) SnackbarHost(state.snackbar, Modifier.align(Alignment.BottomCenter))
+        }
     }
 }
 
+// The open screens survive the end of the process in the background. See SavedScreens.
 @Composable
-private fun TimelineLayers(session: Session, state: TimelineState, current: Workout?, settings: () -> Unit) {
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-        if (current != null) {
-            WorkoutDetail(session, state, current, state.outside == current.id && current.id != null, null) {
-                state.selected = null
-                state.mapFirst = null
-            }
-        } else {
-            FeedPage(session, state, settings)
+private fun KeepScreens(state: TimelineState) {
+    val registry = LocalSaveableStateRegistry.current ?: return
+    // Waits until the feed tells whose session it is: the screens belong to one account.
+    val waiting = remember(registry) { arrayOf(registry.consumeRestored("screens") as? String) }
+    val owner = state.store.ownerId
+    remember(state, owner) {
+        if (owner != null && !state.demo) {
+            waiting[0]?.let(SavedScreens::read)?.let(state::restore)
+            waiting[0] = null
         }
-        Layers(session, state)
-        if (state.pinned) SnackbarHost(state.snackbar, Modifier.align(Alignment.BottomCenter))
+        owner
     }
+    DisposableEffect(registry, state) {
+        val entry = registry.registerProvider("screens") { SavedScreens.write(state) ?: waiting[0] }
+        onDispose { entry.unregister() }
+    }
+}
+
+// Only the screen on top is composed. The covered ones keep their saved state in the holder and
+// their data in Retained until they close.
+@Composable
+private fun TopScreen(session: Session, state: TimelineState, settings: () -> Unit) {
+    val holder = rememberSaveableStateHolder()
+    val places = state.places
+    val place = places.last()
+    val entry = state.screens.entry(place)
+    holder.SaveableStateProvider(entry.id) {
+        CompositionLocalProvider(LocalRetained provides entry.retained) {
+            val current = state.selected
+            when {
+                place is Layer -> LayerScreen(session, state, place)
+                current != null -> WorkoutDetail(session, state, current,
+                    state.outside == current.id && current.id != null, null) {
+                    state.selected = null
+                    state.mapFirst = null
+                }
+                else -> FeedPage(session, state, settings)
+            }
+        }
+    }
+    SideEffect { state.screens.keep(places).forEach(holder::removeState) }
 }
 
 @Composable
@@ -110,9 +142,7 @@ private fun WorkoutDetail(session: Session, state: TimelineState, current: Worko
         }
     ) { saved, changes ->
         if (state.demo) state.demoChanges = changes
-        saved.id?.let { state.store.edited(it, changes) }
-        state.replace(current) { it.copy(title = saved.title, description = saved.description, sport = saved.sport,
-            gear = saved.gear, photos = saved.photos) }
+        state.edited(current, saved, changes)
     }
 }
 
@@ -126,70 +156,55 @@ internal fun TimelineCard(workout: Workout, state: TimelineState, open: (map: Bo
 }
 
 @Composable
-private fun Layers(session: Session, state: TimelineState) {
-    state.layers.forEachIndexed { level, layer ->
-        key(level, layer) {
-            BackHandler { state.pop() }
-            when (layer) {
-                Layer.Maps -> MapsScreen(state, session::expired)
-                Layer.Tracks -> dev.stride.reader.record.TracksScreen(state::pop)
-                Layer.ManualWorkout -> ManualWorkoutScreen(state, session::expired)
-                Layer.StravaSettings -> StravaSettingsScreen(state, session::expired)
-                Layer.Gear -> GearScreen(state, session::expired)
-                Layer.Segments -> SavedSegmentsScreen(state, session::expired)
-                Layer.Routes -> SavedRoutesScreen(state, session::expired)
-                is Layer.SegmentMap -> MapsScreen(state, session::expired, layer)
-                Layer.Challenges -> ChallengesScreen(state.store, state::pop, session::expired) { card ->
-                    state.layers += Layer.Challenge(card)
-                }
-                is Layer.Challenge -> ChallengeLeaderboardScreen(layer.challenge, state, state::pop, session::expired)
-                Layer.Clubs -> ClubsScreen(state.store, state::pop, session::expired) { club ->
-                    state.layers += Layer.Club(club)
-                }
-                is Layer.Club -> ClubDetailScreen(layer.club, state, state::pop, session::expired)
-                is Layer.Detail -> WorkoutDetail(session, state, layer.workout, false, layer, state::pop)
-                is Layer.LinkedSegment -> LinkedSegmentScreen(layer, state, session::expired)
-                is Layer.Discussion -> layer.workout.let { item ->
-                    val id = item.id
-                    val detailBusy = id != null && state.detailLoading[id] == true
-                    val detailFail = id != null && state.detailFailed[id] == true
-                    var refreshAttempt by remember(layer) { mutableIntStateOf(0) }
-                    var ownLoading by remember(layer) { mutableStateOf(false) }
-                    var ownError by remember(layer) { mutableStateOf<String?>(null) }
-                    LaunchedEffect(layer, refreshAttempt) {
-                        if (state.demo || id == null) return@LaunchedEffect
-                        if (refreshAttempt == 0 && state.detailLoading[id] == true) return@LaunchedEffect
-                        ownLoading = true
-                        ownError = null
-                        try {
-                            val page = dev.stride.reader.activity.ActivityApi.details(item)
-                            state.applyPageDetails(item, page.workout)
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (_: LoginRequired) {
-                            session.expired()
-                        } catch (e: Exception) {
-                            ownError = detailError(e)
-                        } finally {
-                            ownLoading = false
-                        }
-                    }
-                    val loadingComments = detailBusy || ownLoading
-                    val loadError = if (item.thread.isEmpty()) {
-                        ownError ?: if (detailFail && !detailBusy) "Не удалось загрузить комментарии" else null
-                    } else null
-                    Discussion(item, state.demo, state.pending != null, layer.error,
-                        loadingComments, loadError, { refreshAttempt++ },
-                        { state.people(if (state.demo) null else LikeSource.Activity(requireNotNull(item.id))) },
-                        state::pop, { state.submit(item, SocialAction.Kudos) }, { state.openLikers(item, it) },
-                        state::openAthlete) { state.submit(item, it) }
-                }
-                is Layer.Likers -> LikersScreen(if (layer.reply) "Лайки комментария" else "Лайки",
-                    { state.people(layer.source) }, session::expired, state::pop, state::openAthlete)
-                is Layer.Athlete -> AthleteScreen(layer, state, session::expired)
-                is Layer.Photos -> PhotoViewer(layer, level == state.layers.lastIndex, state)
-            }
+private fun LayerScreen(session: Session, state: TimelineState, layer: Layer) {
+    BackHandler { state.pop() }
+    when (layer) {
+        Layer.Maps -> MapsScreen(state, session::expired)
+        Layer.Tracks -> dev.stride.reader.record.TracksScreen(state::pop)
+        Layer.ManualWorkout -> ManualWorkoutScreen(state, session::expired)
+        Layer.StravaSettings -> StravaSettingsScreen(state, session::expired)
+        Layer.Gear -> GearScreen(state, session::expired)
+        Layer.Segments -> SavedSegmentsScreen(state, session::expired)
+        Layer.Routes -> SavedRoutesScreen(state, session::expired)
+        is Layer.SegmentMap -> MapsScreen(state, session::expired, layer)
+        Layer.Challenges -> ChallengesScreen(state.store, state::pop, session::expired) { card ->
+            state.layers += Layer.Challenge(card)
         }
+        is Layer.Challenge -> ChallengeLeaderboardScreen(layer.challenge, state, state::pop, session::expired)
+        Layer.Clubs -> ClubsScreen(state.store, state::pop, session::expired) { club ->
+            state.layers += Layer.Club(ClubState(club, state.store.ownerId))
+        }
+        is Layer.Club -> ClubDetailScreen(layer.club, state, state::pop, session::expired)
+        is Layer.Detail -> WorkoutDetail(session, state, layer.workout, false, layer) { state.close(layer) }
+        is Layer.LinkedSegment -> LinkedSegmentScreen(layer, state, session::expired)
+        is Layer.Discussion -> layer.workout.let { item ->
+            val id = item.id
+            val detailBusy = id != null && state.detailLoading[id] == true
+            val detailFail = id != null && state.detailFailed[id] == true
+            val page = retain("page") { Section<Unit>() }
+            LoadOnce("page", page.version) {
+                if (state.demo || id == null) return@LoadOnce
+                // The workout below may be loading the same page right now.
+                if (page.version == 0 && state.detailLoading[id] == true) return@LoadOnce
+                val opened = layer.workout
+                page.load(session::expired) {
+                    state.applyPageDetails(opened, dev.stride.reader.activity.ActivityApi.details(opened).workout)
+                }
+            }
+            val loadingComments = detailBusy || page.loading
+            val loadError = if (item.thread.isEmpty()) {
+                page.failure?.message ?: if (detailFail && !detailBusy) "Не удалось загрузить комментарии" else null
+            } else null
+            Discussion(item, state.demo, state.pending != null, layer.error,
+                loadingComments, loadError, { page.reload() },
+                { state.people(if (state.demo) null else LikeSource.Activity(requireNotNull(item.id))) },
+                state::pop, { state.submit(item, SocialAction.Kudos) }, { state.openLikers(item, it) },
+                state::openAthlete) { state.submit(item, it) }
+        }
+        is Layer.Likers -> LikersScreen(if (layer.reply) "Лайки комментария" else "Лайки",
+            { state.people(layer.source) }, session::expired, state::pop, state::openAthlete)
+        is Layer.Athlete -> AthleteScreen(layer, state, session::expired)
+        is Layer.Photos -> PhotoViewer(layer, state)
     }
 }
 
@@ -209,7 +224,7 @@ private fun FeedPage(session: Session, state: TimelineState, settings: () -> Uni
         when {
             calendar -> store.calendar.reload()
             training.open -> training.refresh()
-            record -> dev.stride.reader.record.TrackRecorder.refreshLastFile(context)
+            record -> scope.launch { dev.stride.reader.record.TrackRecorder.refreshLastFile(context) }
             state.pending == null -> store.refreshInBackground(tab, session::expired, forceWeek = true)
         }
         scope.launch { state.refreshNotifications(session::expired) }
@@ -670,7 +685,12 @@ private fun FeedHeader(title: String, state: TimelineState, session: Session, se
 @Composable
 private fun SearchBar(query: String, edit: (String) -> Unit, close: () -> Unit, minHeight: Dp = 56.dp) {
     val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { focus.requestFocus() }
+    // Not again when a workout found by the search closes.
+    var focused by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        if (!focused) focus.requestFocus()
+        focused = true
+    }
     Row(Modifier.fillMaxWidth().heightIn(min = minHeight), verticalAlignment = Alignment.CenterVertically) {
         BackButton(close)
         RoundedSearch(query, "Поиск по ленте", "Имя, тренировка или спорт",

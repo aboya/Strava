@@ -25,7 +25,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
-import org.jsoup.Jsoup
 
 // The order is also the order of icons in the feed summary.
 enum class AwardKind { CROWN, LEGEND, TROPHY, MEDAL, BADGE }
@@ -38,7 +37,7 @@ data class Award(val kind: AwardKind, val rank: Int? = null) {
 
         // An entry of segAndBestEffortAchievements: icon-at-pr-1..3 and icon-at-kom-1..10.
         fun parse(element: JsonElement): Award? {
-            val data = element.takeIf { it.isJsonObject }?.asJsonObject ?: return null
+            val data = element.asObj ?: return null
             if (data.text("hidden") == "true") return null
             val sprite = data.text("sprite")
             segment.find(sprite)?.let { return place(it.groupValues[1].toInt()) }
@@ -73,8 +72,6 @@ data class Highlight(val award: Award, val text: String, val subtitle: String) {
     }
 }
 
-private fun JsonObject?.text(key: String) = this?.get(key)?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
-private fun String.plain() = if ('<' in this || '&' in this) Jsoup.parseBodyFragment(this).text() else trim()
 
 // Up to three kinds of icons, best first, as the Strava app shows them.
 internal fun List<Award>.summary(highlight: Highlight?): List<Award> {

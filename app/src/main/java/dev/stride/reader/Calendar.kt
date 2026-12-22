@@ -66,20 +66,19 @@ internal object CalendarParser {
         if (value < 0) return null
         // One JSON value from the script. Whatever follows it is not read.
         val root = JsonParser.parseReader(JsonReader(StringReader(html.substring(value + 1)))).asJsonObject
-        val months = root.getAsJsonObject("months") ?: return null
+        val months = root.obj("months") ?: return null
         val days = sortedMapOf<LocalDate, List<CalendarEntry>>()
         months.entrySet().forEachIndexed { index, (key, element) ->
-            val month = element.takeIf { it.isJsonObject }?.asJsonObject ?: return@forEachIndexed
+            val month = element.asObj ?: return@forEachIndexed
             val number = english.indexOf(key).takeIf { it >= 0 }?.plus(1) ?: (index + 1)
-            val inYear = month["year"]?.takeIf { it.isJsonPrimitive }?.asString?.toIntOrNull() ?: year
-            val byDay = month.getAsJsonObject("days")?.getAsJsonObject("values_by_day") ?: return@forEachIndexed
+            val inYear = month.field("year")?.toIntOrNull() ?: year
+            val byDay = month.obj("days").obj("values_by_day") ?: return@forEachIndexed
             for ((day, cell) in byDay.entrySet()) {
-                val list = cell.takeIf { it.isJsonObject }?.asJsonObject?.get("activities")
-                    ?.takeIf { it.isJsonArray }?.asJsonArray ?: continue
+                val list = cell.asObj.array("activities") ?: continue
                 val date = runCatching { LocalDate.of(inYear, number, day.toInt()) }.getOrNull() ?: continue
                 val entries = list.mapNotNull { item ->
-                    val activity = item.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapNotNull null
-                    fun text(name: String) = activity[name]?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
+                    val activity = item.asObj ?: return@mapNotNull null
+                    fun text(name: String) = activity.text(name)
                     val id = text("id").takeIf { it.matches(numericId) } ?: return@mapNotNull null
                     val type = text("type")
                     val sport = Sport.labels[type] ?: type.ifEmpty { "Тренировка" }
@@ -118,12 +117,16 @@ internal class CalendarState(private val offline: Boolean) {
     }
 
     // The race mark follows ActivityStore. The name is shown at once, the year is asked again.
-    fun edited(id: String, changes: Changes) {
+    fun edited(id: String, changes: Changes) = change { entries ->
+        entries.map { if (it.id == id) it.copy(name = changes.name.trim()) else it }
+    }
+
+    fun removed(id: String) = change { entries -> entries.filterNot { it.id == id } }
+
+    private fun change(entries: (List<CalendarEntry>) -> List<CalendarEntry>) {
         checked.clear()
         for ((key, data) in years.toMap()) {
-            years[key] = data.copy(days = data.days.mapValues { (_, entries) ->
-                entries.map { if (it.id == id) it.copy(name = changes.name.trim()) else it }
-            })
+            years[key] = data.copy(days = data.days.mapValues { entries(it.value) }.filterValues { it.isNotEmpty() })
         }
         version++
     }

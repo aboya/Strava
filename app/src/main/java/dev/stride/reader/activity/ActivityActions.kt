@@ -1,13 +1,19 @@
 package dev.stride.reader.activity
 
+import dev.stride.reader.array
+import dev.stride.reader.asText
+import dev.stride.reader.field
+import dev.stride.reader.int
+import dev.stride.reader.nextProps
+import dev.stride.reader.obj
 import com.google.gson.Gson
 import com.google.gson.JsonArray
-import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import dev.stride.reader.MapPoint
 import dev.stride.reader.Route
 import dev.stride.reader.geoPoint
 import org.jsoup.Jsoup
+import org.jsoup.nodes.Document
 import kotlin.math.round
 
 internal data class MapVisibilityData(
@@ -51,17 +57,17 @@ internal data class CreateSegmentData(
 internal object ActivityActionParser {
     private val gson = Gson()
 
-    fun parseCsrfToken(html: String): String? {
-        val doc = Jsoup.parse(html)
-        return doc.selectFirst("meta[name=csrf-token]")?.attr("content")?.trim()?.takeIf { it.isNotEmpty() }
+    fun parseCsrfToken(html: String): String? = csrfToken(Jsoup.parse(html))
+
+    private fun csrfToken(doc: Document) =
+        doc.selectFirst("meta[name=csrf-token]")?.attr("content")?.trim()?.takeIf { it.isNotEmpty() }
             ?: doc.selectFirst("input[name=authenticity_token]")?.attr("value")?.trim()?.takeIf { it.isNotEmpty() }
-    }
 
     fun parseTruncateToken(html: String): String? {
         val doc = Jsoup.parse(html)
         return doc.selectFirst("form[action$=/truncate] input[name=authenticity_token]")
             ?.attr("value")?.trim()?.takeIf { it.isNotEmpty() }
-            ?: parseCsrfToken(html)
+            ?: csrfToken(doc)
     }
 
     fun parseTruncateStatus(json: String): Boolean {
@@ -78,9 +84,9 @@ internal object ActivityActionParser {
 
     fun parseMapVisibility(csrf: String, streamsJson: String): MapVisibilityData {
         val root = JsonParser.parseString(streamsJson).asJsonObject
-        val latlng = root["latlng"]?.takeIf { it.isJsonArray }?.asJsonArray ?: JsonArray()
-        val distanceArr = root["distance"]?.takeIf { it.isJsonArray }?.asJsonArray
-        val privacyArr = root["privacy"]?.takeIf { it.isJsonArray }?.asJsonArray
+        val latlng = root.array("latlng") ?: JsonArray()
+        val distanceArr = root.array("distance")
+        val privacyArr = root.array("privacy")
         val points = parseMapPoints(latlng)
         val distance = (0 until points.size).map { i ->
             distanceArr?.getOrNull(i)?.takeIf { it.isJsonPrimitive }?.asDouble ?: 0.0
@@ -101,18 +107,18 @@ internal object ActivityActionParser {
 
     fun parseEditorStreams(streamsJson: String): ActivityEditorStreams {
         val root = JsonParser.parseString(streamsJson).asJsonObject
-        val latlng = root["latlng"]?.takeIf { it.isJsonArray }?.asJsonArray ?: JsonArray()
+        val latlng = root.array("latlng") ?: JsonArray()
         val points = parseMapPoints(latlng)
         val count = maxOf(
             points.size,
-            root["time"]?.takeIf { it.isJsonArray }?.asJsonArray?.size() ?: 0,
-            root["distance"]?.takeIf { it.isJsonArray }?.asJsonArray?.size() ?: 0
+            root.array("time")?.size() ?: 0,
+            root.array("distance")?.size() ?: 0
         )
-        val timeArr = root["time"]?.takeIf { it.isJsonArray }?.asJsonArray
-        val distArr = root["distance"]?.takeIf { it.isJsonArray }?.asJsonArray
-        val velArr = root["velocity_smooth"]?.takeIf { it.isJsonArray }?.asJsonArray
-        val altArr = root["altitude"]?.takeIf { it.isJsonArray }?.asJsonArray
-        val hrArr = root["heartrate"]?.takeIf { it.isJsonArray }?.asJsonArray
+        val timeArr = root.array("time")
+        val distArr = root.array("distance")
+        val velArr = root.array("velocity_smooth")
+        val altArr = root.array("altitude")
+        val hrArr = root.array("heartrate")
 
         val time = (0 until count).map { i -> timeArr?.getOrNull(i)?.takeIf { it.isJsonPrimitive }?.asInt ?: i }
         val distance = (0 until count).map { i -> distArr?.getOrNull(i)?.takeIf { it.isJsonPrimitive }?.asDouble ?: 0.0 }
@@ -139,20 +145,15 @@ internal object ActivityActionParser {
     }
 
     fun parseNewSegmentRange(html: String): Pair<Int, Int>? {
-        val doc = Jsoup.parse(html)
-        val nextData = doc.selectFirst("script#__NEXT_DATA__")?.data()?.takeIf { it.isNotBlank() } ?: return null
-        val root = JsonParser.parseString(nextData).asJsonObject
-        val pageProps = root.getAsJsonObject("props")?.getAsJsonObject("pageProps") ?: return null
-        val start = pageProps.get("startIndex")?.asInt ?: return null
-        val end = pageProps.get("endIndex")?.asInt ?: return null
-        return start to end
+        val props = nextProps(html)
+        return (props.int("startIndex") ?: return null) to (props.int("endIndex") ?: return null)
     }
 
     fun parseCurrentAthleteId(json: String): String? {
         val obj = JsonParser.parseString(json).asJsonObject
-        val athlete = obj.getAsJsonObject("currentAthlete") ?: obj
-        return athlete.get("id_str")?.takeIf { it.isJsonPrimitive }?.asString
-            ?: athlete.get("id")?.takeIf { it.isJsonPrimitive }?.asString
+        val athlete = obj.obj("currentAthlete") ?: obj
+        return athlete.field("id_str")
+            ?: athlete.field("id")
     }
 
     fun buildCheckSegmentsBody(activityId: String, startIndex: Int, endIndex: Int): String =
@@ -169,7 +170,7 @@ internal object ActivityActionParser {
 
     fun parseCheckSegmentsResponse(json: String): SegmentCheckResult {
         val obj = JsonParser.parseString(json).asJsonObject
-        val first = obj.getAsJsonArray("checkSegments")?.firstOrNull()?.asJsonObject ?: return SegmentCheckResult(null, false)
+        val first = obj.array("checkSegments")?.firstOrNull()?.asJsonObject ?: return SegmentCheckResult(null, false)
         val reason = first.get("reason")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asString
         val similar = first.get("similarSegments")?.let { !it.isJsonNull && (!it.isJsonArray || it.asJsonArray.size() > 0) } ?: false
         return SegmentCheckResult(reason, similar)
@@ -196,16 +197,16 @@ internal object ActivityActionParser {
 
     fun parseCreateSegmentResponse(json: String): String? {
         val obj = JsonParser.parseString(json).asJsonObject
-        val ids = obj.getAsJsonObject("createSegments")?.getAsJsonArray("segmentIds")
-        return ids?.firstOrNull()?.takeIf { it.isJsonPrimitive }?.asString
+        val ids = obj.obj("createSegments")?.getAsJsonArray("segmentIds")
+        return ids?.firstOrNull().asText
     }
 
     private fun parseMapPoints(points: JsonArray): List<MapPoint?> {
         var lastX: Double? = null
         return (0 until points.size()).map { index ->
             val pair = points.get(index)?.takeIf { it.isJsonArray && it.asJsonArray.size() == 2 }?.asJsonArray
-            val lat = pair?.get(0)?.takeIf { it.isJsonPrimitive }?.asString?.toDoubleOrNull()
-            val lon = pair?.get(1)?.takeIf { it.isJsonPrimitive }?.asString?.toDoubleOrNull()
+            val lat = pair?.get(0).asText?.toDoubleOrNull()
+            val lon = pair?.get(1).asText?.toDoubleOrNull()
             if (lat == null || lon == null || lat !in -90.0..90.0 || lon !in -180.0..180.0) {
                 null
             } else {

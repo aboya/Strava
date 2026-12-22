@@ -39,7 +39,7 @@ internal suspend fun TimelineState.handle(command: DebugCommand, screen: Screen)
                         Layer.Challenges -> "challenges"
                         is Layer.Challenge -> "challenge(${it.challenge.id})"
                         Layer.Clubs -> "clubs"
-                        is Layer.Club -> "club(${it.club.id})"
+                        is Layer.Club -> "club(${it.club.clubId})"
                         is Layer.Discussion -> "discussion"
                         is Layer.Likers -> "likers(${it.source?.path})"
                         is Layer.Athlete -> "athlete(${it.person.id})"

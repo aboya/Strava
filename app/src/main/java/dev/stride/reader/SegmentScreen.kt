@@ -90,11 +90,11 @@ internal fun BoardStatus(board: SegmentBoard, empty: Boolean, shown: Int = board
 internal fun SegmentScreens(segment: Segment, page: ActivityPage, profile: Profile?, route: Route?, timeline: TimelineState,
                             expired: () -> Unit, comparison: Layer.Comparison? = null, close: () -> Unit) {
     val demo = timeline.demo
-    var screen by remember { mutableStateOf(if (comparison == null) SegmentView.DETAIL else SegmentView.ANALYSIS) }
-    var analysisReturn by remember { mutableStateOf(SegmentView.DETAIL) }
-    var filter by remember { mutableStateOf(BoardFilter.ALL) }
+    var screen by retain("segment.screen") { mutableStateOf(if (comparison == null) SegmentView.DETAIL else SegmentView.ANALYSIS) }
+    var analysisReturn by retain("segment.analysisReturn") { mutableStateOf(SegmentView.DETAIL) }
+    var filter by retain("segment.filter") { mutableStateOf(BoardFilter.ALL) }
     val scroll = rememberScrollState()
-    var overview by remember { mutableStateOf<SegmentOverview?>(null) }
+    var overview by retain("segment.overview") { mutableStateOf<SegmentOverview?>(null) }
     val activity = page.workout
     val current = segment.effort
     val path = overview?.route ?: remember(route, current.range) { current.range?.let { route?.section(it) } }
@@ -104,9 +104,9 @@ internal fun SegmentScreens(segment: Segment, page: ActivityPage, profile: Profi
         current.copy(activityId = activity.id ?: current.activityId, date = current.date.ifBlank { activity.date },
             pulse = current.pulse ?: trace?.pulse, watts = current.watts ?: trace?.watts?.takeUnless { trace.estimated })
     }
-    val history = remember { SegmentBoard() }
-    var needHistory by remember { mutableStateOf(comparison == null) }
-    LaunchedEffect(history.request, needHistory) {
+    val history = retain("segment.history") { SegmentBoard() }
+    var needHistory by retain("segment.needHistory") { mutableStateOf(comparison == null) }
+    LoadOnce("segment.history", history.request, needHistory) {
         if (!demo && overview == null) {
             try {
                 overview = SegmentApi.overview(segment)
@@ -114,12 +114,12 @@ internal fun SegmentScreens(segment: Segment, page: ActivityPage, profile: Profi
                 throw e
             } catch (_: LoginRequired) {
                 expired()
-                return@LaunchedEffect
+                return@LoadOnce
             } catch (_: Exception) {
                 // The workout still has a segment map, metrics and a personal results table.
             }
         }
-        if (!needHistory) return@LaunchedEffect
+        if (!needHistory) return@LoadOnce
         history.load(true, expired) { index ->
             if (demo) sampleBoard(BoardFilter.MINE, attempt)
             else SegmentApi.personalPage(page, segment, overview, index)
@@ -137,9 +137,9 @@ internal fun SegmentScreens(segment: Segment, page: ActivityPage, profile: Profi
     val count = overview?.count ?: history.total
     val prior = remember(rows, selected) { previousBest(rows, selected) }
     val confirmed = prior?.id == overview?.record?.id || !history.incomplete || rows.size >= (count ?: Int.MAX_VALUE)
-    val analysis = remember { AnalysisState().apply { order = comparison?.attempts } }
-    var pickTab by remember { mutableIntStateOf(0) }
-    var pickFilter by remember { mutableStateOf(BoardFilter.ALL) }
+    val analysis = retain("segment.analysis") { AnalysisState().apply { order = comparison?.attempts } }
+    var pickTab by retain("segment.pickTab") { mutableIntStateOf(0) }
+    var pickFilter by retain("segment.pickFilter") { mutableStateOf(BoardFilter.ALL) }
     val slots = analysis.attempts(selected, prior?.takeIf { !history.more })
     val viewer = overview?.viewer ?: timeline.store.ownerId ?: activity.athleteId?.takeIf { activity.mine }
     fun attempt(row: SegmentEffort): Attempt {
@@ -181,9 +181,9 @@ internal fun SegmentScreens(segment: Segment, page: ActivityPage, profile: Profi
         analysis.order = list
         screen = SegmentView.ANALYSIS
     }
-    val snackbar = remember { SnackbarHostState() }
-    val scope = rememberCoroutineScope()
-    var opening by remember { mutableStateOf(false) }
+    val snackbar = retain("segment.snackbar") { SnackbarHostState() }
+    val scope = screenScope()
+    var opening by retain("segment.opening") { mutableStateOf(false) }
     fun open(row: SegmentEffort, personal: Boolean = screen == SegmentView.HISTORY) {
         if (opening) return
         scope.launch {

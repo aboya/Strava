@@ -68,11 +68,12 @@ internal object SegmentApi {
     suspend fun effortActivity(row: SegmentEffort): String {
         row.activityId?.let { return it }
         StravaIds.check(row.id)
-        val path = StravaClient.request("$ORIGIN/segment_efforts/${row.id}", activityRedirect = true) {
+        fun activity(path: String) = Regex("^/activities/([1-9][0-9]{0,19})(?:/|$)").find(path)?.groupValues?.get(1)
+        val target = StravaClient.submit("$ORIGIN/segment_efforts/${row.id}") {
             desktop()
             header("Accept", "text/html")
-        }
-        return requireNotNull(Regex("^/activities/([1-9][0-9]{0,19})(?:/|$)").find(path)?.groupValues?.get(1))
+        }.moved("segment.effort") { activity(it.encodedPath) != null }
+        return requireNotNull(activity(target.encodedPath))
     }
 
     private suspend fun stars(json: String? = null): String = Csrf.withActions { form ->

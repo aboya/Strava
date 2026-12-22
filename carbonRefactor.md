@@ -151,3 +151,7 @@
 ### Проверка
 * Набор контрактных JVM unit-тестов на обезличенных HTML/JSON-фикстурах всех форматов (`__NEXT_DATA__`, `data-react-props`, шаблоны `<script>`, мутированные фикстуры с удалёнными/переставленными полями для проверки graceful degradation).
 * На устройстве: поле `schemaWarnings` во всех сетевых пробах `python deploy/probe.py` (`activity`, `athlete`, `club`, `profilesettings`, `gear`, `manual`, `segments`, `routes`).
+
+## Статус (2026-12-22)
+
+Пункты объединены с `codexRefactor.md`. Что сделано по каждому и что осталось, описано в разделе «Статус» того документа.

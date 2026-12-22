@@ -9,7 +9,7 @@ import java.io.IOException
 internal class MarkupError(val parser: String, val reason: String? = null, cause: Throwable? = null) :
     IllegalStateException("Unexpected markup in $parser" + (reason?.let { ": $it" } ?: ""), cause)
 
-internal enum class FailureKind { LOGIN, HTTP, NETWORK, MARKUP, UNKNOWN }
+internal enum class FailureKind { LOGIN, HTTP, NETWORK, MARKUP, REJECTED, UNKNOWN }
 
 /** Why a request or a parser failed, for the screens and the probes. */
 internal data class Failure(
@@ -23,6 +23,7 @@ internal data class Failure(
         FailureKind.HTTP -> "HTTP $status"
         FailureKind.NETWORK -> "Ошибка сети"
         FailureKind.MARKUP -> "Strava изменила страницу" + (parser?.let { " ($it)" } ?: "")
+        FailureKind.REJECTED -> "Strava не приняла изменения"
         FailureKind.UNKNOWN -> "Неизвестный формат данных"
     }
 
@@ -35,6 +36,7 @@ internal data class Failure(
             is LoginRequired -> Failure(FailureKind.LOGIN)
             is HttpFailure -> Failure(FailureKind.HTTP, status = failure.status)
             is MarkupError -> Failure(FailureKind.MARKUP, parser = failure.parser, reason = failure.reason)
+            is FormRejected -> Failure(FailureKind.REJECTED, parser = failure.form, reason = failure.reason)
             is IOException -> Failure(FailureKind.NETWORK, reason = failure.javaClass.simpleName)
             else -> Failure(FailureKind.UNKNOWN, reason = failure.javaClass.simpleName)
         }

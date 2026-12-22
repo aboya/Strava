@@ -24,11 +24,10 @@ data class Photo(val url: String, val width: Int?, val height: Int?, val video: 
         fun allowed(url: String) = url.startsWith("https://") && url.substringAfter("https://").substringBefore('/') in hosts
 
         fun parse(element: JsonElement): Photo? {
-            val data = element.takeIf { it.isJsonObject }?.asJsonObject ?: return null
-            fun JsonObject?.text(key: String) = this?.get(key)?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+            val data = element.asObj ?: return null
             val url = data.text("large").takeIf(::allowed) ?: return null
-            val size = data["dimensions"]?.takeIf { it.isJsonObject }?.asJsonObject
-                ?.get("large")?.takeIf { it.isJsonObject }?.asJsonObject
+            val size = data.obj("dimensions")
+                .obj("large")
             val width = size.text("width").toIntOrNull()?.takeIf { it > 0 }
             val height = size.text("height").toIntOrNull()?.takeIf { it > 0 }
             val videoUrl = data.text("video").takeIf(::allowed)
@@ -42,7 +41,7 @@ data class Photo(val url: String, val width: Int?, val height: Int?, val video: 
                 data.text("activity_id_str").ifBlank { data.text("activity_id") }.takeIf { it.toLongOrNull() != null })
         }
 
-        fun parseList(items: JsonElement?) = items?.takeIf { it.isJsonArray }?.asJsonArray
+        fun parseList(items: JsonElement?) = items.asList
             ?.mapNotNull(::parse)?.distinctBy { it.url }.orEmpty()
     }
 }
@@ -168,33 +167,19 @@ data class Feed(val workouts: List<Workout>, val next: Cursor? = null,
 
 object FeedParser {
     // Raise when a page yields different workouts, so cached pages are read again.
-    const val VERSION = 4
+    const val VERSION = 5
 
-    private val nextScript = Regex(
-        """<script\b[^>]*\sid\s*=\s*["']__NEXT_DATA__["'][^>]*>""",
-        RegexOption.IGNORE_CASE
-    )
     private val tags = Regex("<[^>]+>")
     internal val labels = MetricLabel.site
 
-    private fun JsonObject?.string(key: String) =
-        this?.get(key)?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
-
-    private fun metricText(raw: String) = raw.replace(tags, "")
+    // Times come as "1h 5m" or "30s", with the letter next to the digit. Meters have a space: "123 m".
+    private fun metricText(raw: String) = siteUnits(raw.replace(tags, "")
         .replace("&nbsp;", " ").replace("&amp;", "&").trim()
-        .replace("km", "км").replace(Regex("""(\d)m\b"""), "$1 мин")
-        .replace(Regex("""(\d)s\b"""), "$1 с")
+        .replace(Regex("""(\d)m\b"""), "$1 мин").replace(Regex("""(\d)s\b"""), "$1 с"))
 
     // The initial dashboard comes as HTML. Subsequent pages are JSON.
     // Never execute the scripts from a captured page.
-    private fun dashboard(body: String): JsonObject? {
-        val start = nextScript.find(body)?.range?.last?.plus(1) ?: return null
-        val end = body.indexOf("</script>", start, ignoreCase = true)
-        if (end < 0) return null
-        return JsonParser.parseString(body.substring(start, end)).asJsonObject
-            .getAsJsonObject("props")?.getAsJsonObject("pageProps")
-            ?.getAsJsonObject("dashboardData")
-    }
+    private fun dashboard(body: String): JsonObject? = nextProps(body).obj("dashboardData")
 
     // A missing feed indicates a different page layout. An empty entries array is valid.
     fun parse(body: String, type: FeedType = FeedType.FOLLOWING, athleteId: String? = null): Feed? =
@@ -204,17 +189,17 @@ object FeedParser {
     fun read(body: String, type: FeedType = FeedType.FOLLOWING, athleteId: String? = null): Feed = markup("feed") {
         val html = body.trimStart().startsWith('<')
         val data = if (html) dashboard(body) ?: throw MarkupError("feed", "no dashboardData") else null
-        if (html && data.string("feedType") != type.wire) throw MarkupError("feed", "feedType")
-        val root = if (html) data?.getAsJsonObject("feed") ?: throw MarkupError("feed", "no feed") else JsonParser.parseString(body).asJsonObject
-        val current = data?.get("currentAthlete")?.takeIf { it.isJsonObject }?.asJsonObject
-        val athlete = athleteId ?: if (html) current.string("id") else root.string("athleteId")
-        val streak = current?.get("activeStreak")?.takeIf { it.isJsonObject }?.asJsonObject
-        val stats = if (athlete.isNotBlank() && current.string("id") == athlete) AthleteStats(
-            streak.string("length").toIntOrNull()?.takeIf { it >= 0 },
-            streak.string("streakStatus") == "Expired",
-            data.string("activityCount").toIntOrNull()?.takeIf { it >= 0 }
+        if (html && data.text("feedType") != type.wire) throw MarkupError("feed", "feedType")
+        val root = if (html) data.obj("feed") ?: throw MarkupError("feed", "no feed") else JsonParser.parseString(body).asJsonObject
+        val current = data.obj("currentAthlete")
+        val athlete = athleteId ?: if (html) current.text("id") else root.text("athleteId")
+        val streak = current.obj("activeStreak")
+        val stats = if (athlete.isNotBlank() && current.text("id") == athlete) AthleteStats(
+            streak.text("length").toIntOrNull()?.takeIf { it >= 0 },
+            streak.text("streakStatus") == "Expired",
+            data.text("activityCount").toIntOrNull()?.takeIf { it >= 0 }
         ).takeIf { it.streakWeeks != null || it.activityCount != null } else null
-        val entries = root.getAsJsonArray("entries") ?: throw MarkupError("feed", "no entries")
+        val entries = root.array("entries") ?: throw MarkupError("feed", "no entries")
         val issues = MarkupIssues()
         val (workouts, next) = parseEntries(entries, athlete, type, issues)
         Feed(workouts, next, athlete.ifBlank { null }, stats, issues.items)
@@ -226,7 +211,7 @@ object FeedParser {
         val workouts = entries.mapNotNull { item ->
             if (!item.isJsonObject) return@mapNotNull null
             val row = item.asJsonObject
-            if (type != null && row.string("feedType").let { it.isNotEmpty() && it != type.wire }) return@mapNotNull null
+            if (type != null && row.text("feedType").let { it.isNotEmpty() && it != type.wire }) return@mapNotNull null
             // Clubs, promos and other entries do not show, but still move the cursor.
             val position = position(row["cursorData"])?.also(positions::add)
             activities(row).mapNotNull { activity ->
@@ -240,17 +225,17 @@ object FeedParser {
 
     // A joint workout comes as one GroupActivity entry with an activity per athlete.
     // Strava merges an activity into it when a companion uploads, so it leaves the plain entries.
-    internal fun activities(row: JsonObject): List<JsonObject> = when (row.string("entity")) {
-        "Activity" -> listOfNotNull(row["activity"]?.takeIf { it.isJsonObject }?.asJsonObject)
-        "GroupActivity" -> row["rowData"]?.takeIf { it.isJsonObject }?.asJsonObject
-            ?.get("activities")?.takeIf { it.isJsonArray }?.asJsonArray
+    internal fun activities(row: JsonObject): List<JsonObject> = when (row.text("entity")) {
+        "Activity" -> listOfNotNull(row.obj("activity"))
+        "GroupActivity" -> row.obj("rowData")
+            .array("activities")
             ?.filter { it.isJsonObject }?.mapNotNull { member(row, it.asJsonObject) }.orEmpty()
         else -> emptyList()
     }
 
     private fun member(row: JsonObject, activity: JsonObject): JsonObject? {
-        val key = activity.string("activity_id").ifEmpty { return null }
-        fun shared(name: String) = row[name]?.takeIf { it.isJsonObject }?.asJsonObject?.get(key)
+        val key = activity.text("activity_id").ifEmpty { return null }
+        fun shared(name: String) = row.obj(name)?.get(key)
         return JsonObject().apply {
             addProperty("id", key)
             add("ownedByCurrentAthlete", activity["owned_by_current_athlete"])
@@ -272,9 +257,9 @@ object FeedParser {
 
     // JSON pages send the rank as a double, "1797141186325.0". A long parse drops it.
     internal fun position(element: JsonElement?): Position? {
-        val data = element?.takeIf { it.isJsonObject }?.asJsonObject ?: return null
-        val updated = data.string("updated_at").toBigDecimalOrNull()?.toLong() ?: return null
-        return Position(updated, data.string("rank").toBigDecimalOrNull()?.toLong())
+        val data = element.asObj ?: return null
+        val updated = data.text("updated_at").toBigDecimalOrNull()?.toLong() ?: return null
+        return Position(updated, data.text("rank").toBigDecimalOrNull()?.toLong())
     }
 
     // tagKeys comes with every observed entry, [] without tags. A race also has workoutType "race".
@@ -282,63 +267,63 @@ object FeedParser {
     private val raceKeys = setOf("race", "competition")
 
     internal fun race(activity: JsonObject): Boolean? {
-        val keys = activity["tagKeys"]?.takeIf { it.isJsonArray }?.asJsonArray
-            ?.mapNotNull { it.takeIf { key -> key.isJsonPrimitive }?.asString }
-        val type = activity.string("workoutType")
+        val keys = activity.array("tagKeys")
+            ?.mapNotNull { it.asText }
+        val type = activity.text("workoutType")
         if (keys == null && type.isEmpty()) return null
         return type in raceKeys || keys.orEmpty().any { it in raceKeys }
     }
 
     internal fun workout(activity: JsonObject): Workout {
-        val stats = activity.get("stats")?.takeIf { it.isJsonArray }?.asJsonArray
+        val stats = activity.array("stats")
             ?.filter { it.isJsonObject }
-            ?.associate { it.asJsonObject.string("key") to metricText(it.asJsonObject.string("value")) }
+            ?.associate { it.asJsonObject.text("key") to metricText(it.asJsonObject.text("value")) }
             .orEmpty()
         val metrics = stats.filterKeys { !it.endsWith("_subtitle") }.mapNotNull { (key, value) ->
             val label = stats[key + "_subtitle"] ?: return@mapNotNull null
             if (value.isBlank()) return@mapNotNull null
             Metric(labels[label] ?: label, value)
         }
-        val sport = Sport.label(activity.string("type").ifEmpty { null })
-        fun child(key: String) = activity[key]?.takeIf { it.isJsonObject }?.asJsonObject
+        val sport = Sport.label(activity.text("type").ifEmpty { null })
+        fun child(key: String) = activity.obj(key)
         val social = child("kudosAndComments")
         val media = child("mapAndPhotos")
-        val map = media?.get("activityMap")?.takeIf { it.isJsonObject }?.asJsonObject
+        val map = media.obj("activityMap")
         return Workout(
-            mine = activity.string("ownedByCurrentAthlete") == "true",
-            description = plainDescription(activity.string("description")),
-            location = child("timeAndLocation").string("location"),
-            device = activity.string("deviceName"),
-            athleteId = child("athlete").string("athleteId").takeIf { it.matches(Regex("[0-9]{1,20}")) },
-            avatar = child("athlete").string("avatarUrl").ifBlank { null },
-            elapsedSeconds = activity.string("elapsedTime").toIntOrNull(),
-            challenge = child("maharajAchievement")?.takeIf { it.string("type") == "challenge_completion" }
-                ?.let { Challenge(it.string("text"), it.string("image"), it.string("subtitle"), it.string("url")) },
+            mine = activity.text("ownedByCurrentAthlete") == "true",
+            description = plainDescription(activity.text("description")),
+            location = child("timeAndLocation").text("location"),
+            device = activity.text("deviceName"),
+            athleteId = child("athlete").text("athleteId").takeIf { it.matches(Regex("[0-9]{1,20}")) },
+            avatar = child("athlete").text("avatarUrl").ifBlank { null },
+            elapsedSeconds = activity.text("elapsedTime").toIntOrNull(),
+            challenge = child("maharajAchievement")?.takeIf { it.text("type") == "challenge_completion" }
+                ?.let { Challenge(it.text("text"), it.text("image"), it.text("subtitle"), it.text("url")) },
             highlight = Highlight.parse(child("maharajAchievement")),
-            awards = activity["segAndBestEffortAchievements"]?.takeIf { it.isJsonArray }?.asJsonArray
+            awards = activity.array("segAndBestEffortAchievements")
                 ?.mapNotNull(Award::parse).orEmpty(),
-            liked = social.string("hasKudoed") == "true",
-            canLike = social.string("canKudo") == "true" && activity.string("ownedByCurrentAthlete") != "true",
-            commentsEnabled = social.string("commentsEnabled") == "true",
-            thread = social?.get("comments")?.takeIf { it.isJsonArray }?.asJsonArray
+            liked = social.text("hasKudoed") == "true",
+            canLike = social.text("canKudo") == "true" && activity.text("ownedByCurrentAthlete") != "true",
+            commentsEnabled = social.text("commentsEnabled") == "true",
+            thread = social.array("comments")
                 ?.mapNotNull { Comment.parse(it) }.orEmpty(),
-            mapUrl = map.string("url").ifBlank { null },
-            darkMapUrl = map.string("dark_url").ifBlank { null },
+            mapUrl = map.text("url").ifBlank { null },
+            darkMapUrl = map.text("dark_url").ifBlank { null },
             photos = Photo.parseList(media?.get("photoList")),
-            id = activity.string("id").takeIf { it.matches(Regex("[0-9]{1,20}")) },
-            author = child("athlete").string("athleteName").ifEmpty {
-                if (activity.string("ownedByCurrentAthlete") == "true") "Вы" else "Спортсмен"
+            id = activity.text("id").takeIf { it.matches(Regex("[0-9]{1,20}")) },
+            author = child("athlete").text("athleteName").ifEmpty {
+                if (activity.text("ownedByCurrentAthlete") == "true") "Вы" else "Спортсмен"
             },
-            title = activity.string("activityName").ifEmpty { if (Sport.of(sport) == Sport.RUN) "Пробежка" else sport },
+            title = activity.text("activityName").ifEmpty { if (Sport.of(sport) == Sport.RUN) "Пробежка" else sport },
             sport = sport,
-            date = child("timeAndLocation").string("displayDateAtTime").ifEmpty {
-                child("timeAndLocation").string("displayDate")
+            date = child("timeAndLocation").text("displayDateAtTime").ifEmpty {
+                child("timeAndLocation").text("displayDate")
             },
             metrics = metrics,
             race = race(activity),
-            kudos = social.string("kudosCount").toIntOrNull() ?: 0,
-            comments = social.string("commentCount").toIntOrNull()
-                ?: social?.get("comments")?.takeIf { it.isJsonArray }?.asJsonArray?.size() ?: 0
+            kudos = social.text("kudosCount").toIntOrNull() ?: 0,
+            comments = social.text("commentCount").toIntOrNull()
+                ?: social.array("comments")?.size() ?: 0
         )
     }
 }

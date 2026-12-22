@@ -11,10 +11,6 @@ import java.time.temporal.TemporalAdjusters
 import java.util.Locale
 import kotlin.math.*
 
-internal fun Element.reactProps(): JsonObject? = runCatching {
-    JsonParser.parseString(attr("data-react-props")).asJsonObject
-}.getOrNull()
-
 internal enum class GraphMetric(val wire: String, val label: String) {
     TIME("hours", "Время"), DISTANCE("miles", "Дистанция"), GAIN("elev_gain", "Набор")
 }
@@ -152,13 +148,13 @@ internal object AthleteParser {
         val media = page.selectFirst("[data-react-class=MediaThumbnailList]")?.reactProps()
             ?: page.selectFirst("[data-react-class=AthleteProfileHeaderMediaGrid]")?.reactProps()
         val photoWorkouts = mutableMapOf<String, Workout>()
-        val photos = media?.getAsJsonArray("items")?.mapNotNull { item ->
+        val photos = media.array("items")?.mapNotNull { item ->
             val photo = Photo.parse(item) ?: return@mapNotNull null
             photoWorkout(item.asJsonObject, id, info)?.let { photoWorkouts[photo.url] = it }
             photo
         }?.distinctBy { it.url }.orEmpty()
         val context = feedContext(page, id)
-        val viewerId = context?.get("currentAthleteId")?.takeIf { it.isJsonPrimitive }?.asString
+        val viewerId = context.field("currentAthleteId")
             ?.takeIf { it.matches(StravaIds.pattern) }
             ?: currentAthleteRegex.find(html)?.groupValues?.get(1)
         val csrf = page.selectFirst("meta[name=csrf-token][content], meta[name=csrf][content]")
@@ -179,12 +175,10 @@ internal object AthleteParser {
     }
 
     private fun photoWorkout(item: JsonObject, id: String, info: AthletePage): Workout? {
-        val activity = item["activity"]?.takeIf { it.isJsonObject }?.asJsonObject
-        fun JsonObject?.field(key: String) = this?.get(key)?.takeIf { it.isJsonPrimitive }?.asString
-        fun JsonObject?.number(key: String) = field(key)?.takeIf { it.matches(StravaIds.pattern) }
-        val key = item.number("activity_id_str") ?: item.number("activity_id")
-            ?: activity.number("id_str") ?: activity.number("id") ?: return null
-        val owner = activity.number("athlete_id_str") ?: activity.number("athlete_id") ?: id
+        val activity = item.obj("activity")
+        val key = item.id("activity_id_str") ?: item.id("activity_id")
+            ?: activity.id("id_str") ?: activity.id("id") ?: return null
+        val owner = activity.id("athlete_id_str") ?: activity.id("athlete_id") ?: id
         val sport = activity.field("type") ?: ""
         val date = activity.field("start_date")?.let {
             runCatching { calendarDate(java.time.Instant.parse(it).atZone(java.time.ZoneId.systemDefault()).toLocalDate()) }.getOrNull()
@@ -236,13 +230,13 @@ internal object AthleteParser {
     }
 
     private fun feedContext(page: Element, id: String): JsonObject? {
-        val context = page.selectFirst(".react-feed-component")?.reactProps()?.getAsJsonObject("appContext") ?: return null
+        val context = page.selectFirst(".react-feed-component")?.reactProps().obj("appContext") ?: return null
         require(context["athleteProfileId"]?.asString == id)
         return context
     }
 
     private fun graph(page: Element, choice: IntervalChoice, bars: List<Bar>, context: JsonObject?, id: String): Graph {
-        val workouts = context?.getAsJsonArray("preFetchedEntries")?.flatMap { entry ->
+        val workouts = context.array("preFetchedEntries")?.flatMap { entry ->
             FeedParser.activities(entry.asJsonObject).map(FeedParser::workout)
         }?.filter { it.athleteId == id }?.distinctBy { it.id }.orEmpty()
         return Graph(choice, bars,

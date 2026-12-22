@@ -49,7 +49,7 @@ internal class MediaForm(val athlete: Long, val entries: List<EditMedia>, privat
             val entries = data.getAsJsonArray("media").map {
                 val row = it.asJsonObject
                 require(row["athlete_id"].asString == viewer)
-                val image = row["urls"]?.takeIf { it.isJsonObject }?.asJsonObject?.entrySet()
+                val image = row.obj("urls")?.entrySet()
                     ?.sortedBy { entry -> entry.key.toIntOrNull() ?: Int.MAX_VALUE }
                     ?.firstNotNullOfOrNull { entry -> entry.value.takeIf { it.isJsonPrimitive }?.asString?.takeIf(Photo::allowed) }
                 EditMedia(row["unique_id"].asString, row["media_type"].asInt,

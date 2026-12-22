@@ -29,9 +29,6 @@ internal data class FlybyEntry(
     }
 }
 
-private fun JsonObject.obj(key: String) = get(key)?.takeIf { it.isJsonObject }?.asJsonObject
-private fun JsonObject.field(key: String) = get(key)?.takeIf { it.isJsonPrimitive }?.asString?.trim()
-private fun JsonObject.number(key: String) = field(key)?.toDoubleOrNull()?.takeIf(Double::isFinite)
 
 internal fun parseFlybyMatches(body: String, reference: String): List<FlybyEntry> {
     val root = JsonParser.parseString(body).asJsonObject
@@ -52,8 +49,8 @@ internal fun parseFlybyMatches(body: String, reference: String): List<FlybyEntry
     }
     val main = requireNotNull(root.obj("activity")?.let { entry(it, null) })
     require(main.id == reference)
-    val others = root["matches"]?.takeIf { it.isJsonArray }?.asJsonArray?.mapNotNull { item ->
-        val row = item.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapNotNull null
+    val others = root.array("matches")?.mapNotNull { item ->
+        val row = item.asObj ?: return@mapNotNull null
         row.obj("otherActivity")?.let { entry(it, row.obj("correlation")) }
     }.orEmpty()
     // The reference can also occur in matches. Two activities by the same athlete are distinct.
@@ -94,7 +91,7 @@ internal fun parseFlybyTrack(body: String): FlybyTrack {
         line = mutableListOf()
     }
     for (sample in stream) {
-        val row = sample.takeIf { it.isJsonObject }?.asJsonObject
+        val row = sample.asObj
         val time = row?.number("time")
         val point = row?.obj("point")
         val lat = point?.number("lat")
@@ -112,9 +109,9 @@ internal fun parseFlybyTrack(body: String): FlybyTrack {
     }
     finish()
     require(lines.any { it.size > 1 })
-    val pairs = root["compare"]?.takeIf { it.isJsonArray }?.asJsonArray
+    val pairs = root.array("compare")
         ?.mapNotNull { item ->
-            val row = item.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapNotNull null
+            val row = item.asObj ?: return@mapNotNull null
             FlybyMatch(row.number("referenceTime") ?: return@mapNotNull null,
                 row.number("time") ?: return@mapNotNull null)
         }.orEmpty()

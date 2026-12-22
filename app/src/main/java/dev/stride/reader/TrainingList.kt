@@ -64,7 +64,7 @@ internal class TrainingResults(val filter: TrainingFilter, val debounce: Boolean
     }
 
     fun remove(item: Workout) {
-        rows.removeAll { it.same(item) }
+        if (rows.removeAll { it.same(item) }) total = total?.minus(1)
     }
 }
 

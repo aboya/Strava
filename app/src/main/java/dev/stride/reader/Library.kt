@@ -34,8 +34,7 @@ internal fun parseSegmentList(html: String, tab: SegmentTab): SegmentListPage {
         val id = link.attr("href").removePrefix("/segments/").substringBefore('?').trimEnd('/')
         if (!id.matches(StravaIds.pattern)) return@mapNotNull null
         fun cell(index: Int) = cells.getOrNull(index)?.text()?.trim().orEmpty().takeUnless { it in listOf("-", "—") }.orEmpty()
-        fun measure(index: Int) = cell(index).replace("km", "км").replace("mi", "ми")
-            .replace("ft", "фт").replace("m", "м").replace(Regex("(?<=\\d)\\s*(?=[а-я])"), " ")
+        fun measure(index: Int) = siteUnits(cell(index)).replace(Regex("(?<=\\d)\\s*(?=[а-я])"), " ")
         val elevation = if (starred) 5 else 3
         SavedSegment(id, link.text(), cell(if (starred) 1 else 0), if (starred) measure(4) else "",
             measure(elevation), cell(elevation + 1), if (starred) cell(9) else "")
@@ -107,19 +106,18 @@ internal data class RouteListPage(val rows: List<SavedRoute>, val next: String?)
 
 internal fun parseSavedRoutes(body: String): RouteListPage {
     val routes = JsonParser.parseString(body).asJsonObject.getAsJsonObject("me").getAsJsonObject("searchRoutes")
-    fun JsonObject.text(key: String) = get(key)?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
-    fun JsonObject.number(key: String) = text(key).toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0 }
+    fun JsonObject.measure(key: String) = number(key)?.takeIf { it >= 0 }
     val rows = routes.getAsJsonArray("nodes").map { node ->
         val row = node.asJsonObject
         val id = row.text("id")
         require(id.matches(StravaIds.pattern))
-        val preview = row["themedMapImages"]?.takeIf { it.isJsonArray }?.asJsonArray?.firstNotNullOfOrNull {
-            it.takeIf { it.isJsonObject }?.asJsonObject?.text("lightUrl")
+        val preview = row.array("themedMapImages")?.firstNotNullOfOrNull {
+            it.asObj?.text("lightUrl")
                 ?.takeIf { url -> url.startsWith("https://d3o5xota0a1fcr.cloudfront.net/") }
         }
-        val seconds = row["estimatedTime"]?.takeIf { it.isJsonObject }?.asJsonObject?.number("expectedTime")
+        val seconds = row.obj("estimatedTime")?.measure("expectedTime")
         SavedRoute(id, row.text("title").ifEmpty { "Без названия" }, row.text("routeType"),
-            row.number("length"), row.number("elevationGain"), seconds, preview, row.text("isStarred") == "true")
+            row.measure("length"), row.measure("elevationGain"), seconds, preview, row.text("isStarred") == "true")
     }
     val info = routes.getAsJsonObject("pageInfo")
     val next = if (info["hasNextPage"].asBoolean) info.text("endCursor").also { require(it.isNotBlank()) } else null

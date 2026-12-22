@@ -15,8 +15,8 @@ class ActivityGpxTest {
         assertEquals(Instant.parse("2026-12-01T05:10:11Z"), WorkoutHtml.start(listOf("x", script), "42"))
         assertNull(WorkoutHtml.start(listOf(script), "43"))
         assertNull(WorkoutHtml.start(listOf(script), null))
-        // A nested object between the id and the date belongs to another record.
-        assertNull(WorkoutHtml.start(listOf(script.replace("\"name\"", "\"x\":{},\"name\"")), "42"))
+        // A date inside a nested object belongs to another record.
+        assertNull(WorkoutHtml.start(listOf(script.replace("\"start_date\"", "\"x\":{\"start_date\"").replace("}}}", "}}}}")), "42"))
     }
 
     @Test fun everyVisiblePointKeepsItsSampleTime() {

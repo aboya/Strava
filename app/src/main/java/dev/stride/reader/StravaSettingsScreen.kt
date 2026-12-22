@@ -94,13 +94,13 @@ private val genderOptions = listOf(
 @Composable
 internal fun StravaSettingsScreen(state: TimelineState, expired: () -> Unit) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val snackbar = remember { SnackbarHostState() }
+    val scope = screenScope()
+    val snackbar = retain("snackbar") { SnackbarHostState() }
     val colors = MaterialTheme.colorScheme
 
     val expiredNow by rememberUpdatedState(expired)
-    val settings = remember { AccountSettingsState(scope, { expiredNow() }, { snackbar.showSnackbar(it) }) }
-    LaunchedEffect(settings.snapshot.version) { if (!state.demo) settings.load() }
+    val settings = retain("settings") { AccountSettingsState(scope, { expiredNow() }, { snackbar.showSnackbar(it) }) }
+    LoadOnce("load", settings.snapshot.version) { if (!state.demo) settings.load() }
 
     val saving = settings.saving
     val loading = settings.snapshot.loading
@@ -654,6 +654,7 @@ private fun LocationPickerDialog(
 
 internal fun settingsError(err: Throwable, fallback: String): String = when (err) {
     is HttpFailure -> StravaSettingsParser.parseErrorMessage(err.detail) ?: "$fallback (HTTP ${err.status})"
+    is FormRejected -> "$fallback (${Failure.of(err).message})"
     else -> err.message?.takeIf { it.isNotBlank() } ?: fallback
 }
 

@@ -83,7 +83,10 @@ internal suspend fun probe(arg: (String) -> String?): Map<String, Any?> {
     if (arg("cmd") == "manual") return manualProbe(arg("sports"), arg("source"))
     if (arg("cmd") == "profilesettings") return if (arg("source") == "send") settingsRoundTrip() else profileSettingsProbe()
     if (arg("cmd") == "gear") {
-        val data = GearApi.load()
+        // The same state holder as the gear screen.
+        val state = GearState({ throw LoginRequired() }, {})
+        state.load()
+        val data = state.gear ?: return mapOf("error" to state.lists.failure?.report())
         return mapOf(
             "metric" to data.metric,
             "bikesTotal" to data.bikes.size,
@@ -419,7 +422,8 @@ internal fun activityReport(page: ActivityPage): Map<String, Any?> = with(page.w
         "showLaps" to page.showLaps, "segments" to page.segments.size, "companions" to page.companions.size,
         "photos" to photos.size, "videos" to photos.count { it.video }, "comments" to comments,
         "commentsEnabled" to commentsEnabled, "thread" to thread.size, "kudos" to kudos,
-        "matchedCount" to page.matched?.count, "elevationSource" to page.elevationSource, "timeoutSeconds" to StravaClient.timeoutSeconds)
+        "matchedCount" to page.matched?.count, "elevationSource" to page.elevationSource,
+        "issues" to page.issues.report(), "timeoutSeconds" to StravaClient.timeoutSeconds)
 }
 
 internal fun streamPage(body: String, offset: Int): Map<String, Any?> {
@@ -469,7 +473,6 @@ internal suspend fun matchedProbe(id: String): Map<String, Any?> {
 
 private suspend fun probeMatchedMobileApi(id: String): List<Map<String, Any?>> =
     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        val cookies = android.webkit.CookieManager.getInstance()
         val client = StravaClient.profileHttp
         val targets = listOf(
             "cdn-1/api/v3/matches" to "https://cdn-1.strava.com/api/v3/activities/$id/matches?hl=en-US",
@@ -478,7 +481,7 @@ private suspend fun probeMatchedMobileApi(id: String): List<Map<String, Any?>> =
             "www/api/v3/activity" to "https://www.strava.com/api/v3/activities/$id"
         )
         targets.map { (label, url) ->
-            val session = cookies.getCookie(url)?.takeIf { it.isNotBlank() }
+            val session = StravaClient.cookies.get(url)?.takeIf { it.isNotBlank() }
             val hasCookie = session != null
             val req = okhttp3.Request.Builder()
                 .url(url)

@@ -74,8 +74,8 @@ internal fun Leaderboards(filter: BoardFilter, change: (BoardFilter) -> Unit,
                           segmentId: String, sport: String, viewer: String?, record: SegmentEffort?,
                           fetch: suspend (Int) -> SegmentPage) {
     val demo = timeline.demo
-    val board = remember(segmentId, filter) { SegmentBoard() }
-    val selection = remember(board) { BoardSelection() }
+    val board = retain("leaders.board", segmentId, filter) { SegmentBoard() }
+    val selection = retain("leaders.selection", board) { BoardSelection() }
     val selecting = selection.ids.isNotEmpty()
     BackHandler(enabled = selecting) { selection.clear() }
     val mine = board.personalResult(filter, viewer, record)
@@ -90,7 +90,7 @@ internal fun Leaderboards(filter: BoardFilter, change: (BoardFilter) -> Unit,
     fun avatar(row: SegmentEffort, person: Person) {
         if (selecting) selection.toggle(row) else timeline.openAthlete(person)
     }
-    LaunchedEffect(board, board.request) {
+    LoadOnce("leaders", board, board.request) {
         board.load(false, expired, fetch)
     }
     Column(Modifier.fillMaxSize()) {

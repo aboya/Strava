@@ -1,8 +1,6 @@
 package dev.stride.reader
 
 import com.google.gson.JsonArray
-import com.google.gson.JsonElement
-import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
@@ -129,21 +127,6 @@ internal object ClubParser {
     private val memberDeleteHref = Regex("""/clubs/(\d+)/members/(\d+)""")
     private val pageParam = Regex("""[?&]page=(\d+)""")
 
-    private fun JsonObject?.str(key: String): String {
-        val v = this?.get(key) ?: return ""
-        return if (v.isJsonPrimitive) v.asString else ""
-    }
-
-    private fun JsonObject?.dbl(key: String): Double {
-        val v = this?.get(key) ?: return 0.0
-        return if (v.isJsonPrimitive) runCatching { v.asDouble }.getOrDefault(0.0) else 0.0
-    }
-
-    private fun JsonObject?.integer(key: String): Int {
-        val v = this?.get(key) ?: return 0
-        return if (v.isJsonPrimitive) runCatching { v.asInt }.getOrDefault(0) else 0
-    }
-
     fun myClubs(html: String): List<ClubSummary> {
         val doc = Jsoup.parse(html)
         return doc.select("ul.grid.clubs > li").mapNotNull { li ->
@@ -205,17 +188,17 @@ internal object ClubParser {
 
     fun mapSearch(json: String): MapSearchLocation? = runCatching {
         val entries = JsonParser.parseString(json).asJsonObject.getAsJsonArray("entries")
-        val first = entries?.firstOrNull()?.takeIf { it.isJsonObject }?.asJsonObject ?: return null
+        val first = entries?.firstOrNull().asObj ?: return null
         val locObj = first.getAsJsonObject("location")
-        val lat = locObj.dbl("lat")
-        val lng = locObj.dbl("lng")
+        val lat = locObj.number("lat") ?: 0.0
+        val lng = locObj.number("lng") ?: 0.0
         val details = first.getAsJsonObject("locality_details")
-        val title = first.str("location_text").ifBlank { first.str("title") }
+        val title = first.text("location_text").ifBlank { first.text("title") }
         MapSearchLocation(
             location = title,
-            country = details.str("country").ifBlank { title },
-            state = details.str("state"),
-            city = details.str("city"),
+            country = details.text("country").ifBlank { title },
+            state = details.text("state"),
+            city = details.text("city"),
             latLng = if (lat != 0.0 || lng != 0.0) "$lat,$lng" else ""
         )
     }.getOrNull()
@@ -279,121 +262,108 @@ internal object ClubParser {
 
     fun leaderboard(json: String): List<ClubLeaderboardEntry> {
         val root = JsonParser.parseString(json).asJsonObject
-        val arr = root.getAsJsonArray("data") ?: return emptyList()
+        val arr = root.array("data") ?: return emptyList()
         return arr.mapNotNull { el ->
             if (!el.isJsonObject) return@mapNotNull null
             val o = el.asJsonObject
-            val id = o.str("athlete_id_str").ifBlank { o.str("athlete_id") }
+            val id = o.text("athlete_id_str").ifBlank { o.text("athlete_id") }
             if (id.isBlank()) return@mapNotNull null
-            val fullName = listOf(o.str("athlete_firstname"), o.str("athlete_lastname"))
+            val fullName = listOf(o.text("athlete_firstname"), o.text("athlete_lastname"))
                 .filter { it.isNotBlank() }.joinToString(" ").ifBlank { "Атлет" }
             ClubLeaderboardEntry(
-                rank = o.integer("rank"),
+                rank = o.int("rank") ?: 0,
                 athleteId = id,
                 name = fullName,
-                avatarUrl = o.str("athlete_picture_url").takeIf { it.isNotEmpty() },
-                distanceMeters = o.dbl("distance"),
-                bestActivityMeters = o.dbl("best_activities_distance"),
-                bestActivityId = o.str("best_activities_distance_activity_id_str")
-                    .ifBlank { o.str("best_activities_distance_activity_id") }
+                avatarUrl = o.text("athlete_picture_url").takeIf { it.isNotEmpty() },
+                distanceMeters = o.number("distance") ?: 0.0,
+                bestActivityMeters = o.number("best_activities_distance") ?: 0.0,
+                bestActivityId = o.text("best_activities_distance_activity_id_str")
+                    .ifBlank { o.text("best_activities_distance_activity_id") }
                     .takeIf { it.isNotBlank() },
-                elevGainMeters = o.dbl("elev_gain"),
-                numActivities = o.integer("num_activities"),
-                movingTimeSeconds = o.integer("moving_time"),
-                velocityMps = o.dbl("velocity")
+                elevGainMeters = o.number("elev_gain") ?: 0.0,
+                numActivities = o.int("num_activities") ?: 0,
+                movingTimeSeconds = o.int("moving_time") ?: 0,
+                velocityMps = o.number("velocity") ?: 0.0
             )
         }
     }
 
-    private fun reactAppContext(html: String): JsonObject? {
-        val doc = Jsoup.parse(html)
-        val el = doc.selectFirst(".react-feed-component[data-react-props]") ?: return null
-        val props = JsonParser.parseString(el.attr("data-react-props")).asJsonObject
-        return props.getAsJsonObject("appContext")
-    }
+    // The first page is HTML with the entries inside a component, the next ones are JSON.
+    private class Entries(val rows: JsonArray?, val canCreatePost: Boolean = false)
 
-    private fun reactFeedEntries(html: String): JsonArray? =
-        reactAppContext(html)?.getAsJsonArray("preFetchedEntries")
-
-    private fun feedEntries(body: String): Pair<JsonArray?, Boolean> {
-        val html = body.trimStart().startsWith('<')
-        return if (html) {
-            reactFeedEntries(body) to true
-        } else {
-            runCatching { JsonParser.parseString(body).asJsonObject.getAsJsonArray("entries") }.getOrNull() to false
-        }
+    private fun entries(body: String): Entries {
+        if (!body.trimStart().startsWith('<')) return Entries(JsonParser.parseString(body).asObj.array("entries"))
+        val feed = Jsoup.parse(body).selectFirst(".react-feed-component[data-react-props]") ?: return Entries(null)
+        val context = (feed.reactProps() ?: throw MarkupError("club.feed", "props")).obj("appContext")
+        return Entries(context.array("preFetchedEntries"), context.flag("canCreateClubPost") == true)
     }
 
     fun recentActivities(body: String, clubId: String): Feed {
-        val (entries, html) = feedEntries(body)
-        if (entries == null) return Feed(emptyList())
+        val entries = entries(body).rows ?: return Feed(emptyList())
         val issues = MarkupIssues()
         val (workouts, next) = FeedParser.parseEntries(entries, clubId, issues = issues)
         return Feed(workouts, next, clubId, skipped = issues.items)
     }
 
-    private fun JsonObject?.bool(key: String): Boolean =
-        this?.get(key)?.takeIf { it.isJsonPrimitive }?.asBoolean == true
-
     fun mentions(json: String): List<MentionEntity> = markup("mentions") {
         val arr = JsonParser.parseString(json).asJsonArray
         arr.mapNotNull { el ->
-            val o = el.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapNotNull null
-            val id = o.str("id")
-            val display = o.str("display")
+            val o = el.asObj ?: return@mapNotNull null
+            val id = o.text("id")
+            val display = o.text("display")
             if (id.isBlank() || display.isBlank()) return@mapNotNull null
             MentionEntity(
                 id = id,
                 display = display,
-                avatar = o.str("profile").takeIf { it.startsWith("https://") },
-                location = o.str("location")
+                avatar = o.text("profile").takeIf { it.startsWith("https://") },
+                location = o.text("location")
             )
         }
     }
 
     fun adminStatus(json: String): Boolean = runCatching {
-        JsonParser.parseString(json).asJsonObject.bool("userCanManageClub")
+        JsonParser.parseString(json).asJsonObject.flag("userCanManageClub") == true
     }.getOrDefault(false)
 
     fun posts(body: String, clubId: String): ClubPostsPage {
-        val (entries, html) = feedEntries(body)
-        val canCreate = if (html) reactAppContext(body)?.bool("canCreateClubPost") == true else false
-        if (entries == null) return ClubPostsPage(emptyList(), null, canCreate)
+        val feed = entries(body)
+        val canCreate = feed.canCreatePost
+        val entries = feed.rows ?: return ClubPostsPage(emptyList(), null, canCreate)
         val positions = mutableListOf<Position>()
         val items = entries.mapNotNull { el ->
             if (!el.isJsonObject) return@mapNotNull null
             val row = el.asJsonObject
             FeedParser.position(row["cursorData"])?.also(positions::add)
-            if (row.str("entity") != "Post") return@mapNotNull null
-            val post = row["post"]?.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapNotNull null
-            val id = post.str("entity_id_str").ifBlank { post.str("id") }
+            if (row.text("entity") != "Post") return@mapNotNull null
+            val post = row.obj("post") ?: return@mapNotNull null
+            val id = post.text("entity_id_str").ifBlank { post.text("id") }
             if (id.isBlank()) return@mapNotNull null
-            val timeLoc = row["timeAndLocation"]?.takeIf { it.isJsonObject }?.asJsonObject
-            val date = timeLoc.str("displayDateAtTime").ifBlank { timeLoc.str("displayDate") }
-            val text = row.str("body").ifBlank { post.str("post") }.trim()
-            val photos = post["photos"]?.takeIf { it.isJsonArray }?.asJsonArray?.mapNotNull { ph ->
-                ph.takeIf { it.isJsonObject }?.asJsonObject?.let { pObj ->
-                    pObj.str("large").ifBlank { pObj.str("url") }.takeIf { it.startsWith("https://") }
+            val timeLoc = row.obj("timeAndLocation")
+            val date = timeLoc.text("displayDateAtTime").ifBlank { timeLoc.text("displayDate") }
+            val text = row.text("body").ifBlank { post.text("post") }.trim()
+            val photos = post.array("photos")?.mapNotNull { ph ->
+                ph.asObj?.let { pObj ->
+                    pObj.text("large").ifBlank { pObj.text("url") }.takeIf { it.startsWith("https://") }
                 }
             }.orEmpty()
-            val thread = post["comments"]?.takeIf { it.isJsonArray }?.asJsonArray
+            val thread = post.array("comments")
                 ?.mapNotNull { Comment.parse(it) }.orEmpty()
             ClubPost(
                 id = id,
-                title = post.str("title"),
-                authorId = post.str("originator_id_str").ifBlank { post.str("originator_id") }.takeIf { it.isNotBlank() },
-                authorName = post.str("originator_name").ifBlank { "Участник" },
-                authorAvatar = post.str("originator_avatar_url").takeIf { it.startsWith("https://") },
+                title = post.text("title"),
+                authorId = post.text("originator_id_str").ifBlank { post.text("originator_id") }.takeIf { it.isNotBlank() },
+                authorName = post.text("originator_name").ifBlank { "Участник" },
+                authorAvatar = post.text("originator_avatar_url").takeIf { it.startsWith("https://") },
                 date = date,
                 body = text,
                 photos = photos,
-                kudos = post.integer("kudos_count"),
-                comments = post.integer("num_comments").coerceAtLeast(thread.size),
-                announcement = post.bool("announcement"),
-                liked = post.bool("has_kudoed"),
-                canKudo = post["can_kudo"]?.takeIf { it.isJsonPrimitive }?.asBoolean != false,
-                commentsEnabled = post["comments_enabled"]?.takeIf { it.isJsonPrimitive }?.asBoolean != false,
-                deletable = post.bool("deletable"),
+                kudos = post.int("kudos_count") ?: 0,
+                comments = (post.int("num_comments") ?: 0).coerceAtLeast(thread.size),
+                announcement = post.flag("announcement") == true,
+                liked = post.flag("has_kudoed") == true,
+                canKudo = post.flag("can_kudo") != false,
+                commentsEnabled = post.flag("comments_enabled") != false,
+                deletable = post.flag("deletable") == true,
                 thread = thread
             )
         }
@@ -401,35 +371,31 @@ internal object ClubParser {
     }
 
     fun postDetail(html: String, fallback: ClubPost): ClubPost {
-        val doc = Jsoup.parse(html)
-        val next = doc.selectFirst("#__NEXT_DATA__")?.data() ?: return fallback
         return runCatching {
-            val post = JsonParser.parseString(next).asJsonObject
-                .getAsJsonObject("props")?.getAsJsonObject("pageProps")
-                ?.getAsJsonObject("post") ?: return fallback
-            val title = post.str("title").ifBlank { fallback.title }
-            val body = post.str("body").ifBlank { post.str("text") }.ifBlank { fallback.body }
-            val kudosObj = post["kudos"]?.takeIf { it.isJsonObject }?.asJsonObject
-            val kudosCount = kudosObj?.integer("count") ?: fallback.kudos
-            val liked = kudosObj?.bool("hasKudoed") ?: fallback.liked
-            val perms = post["permissions"]?.takeIf { it.isJsonObject }?.asJsonObject
-            val commentsArr = post["comments"]?.takeIf { it.isJsonArray }?.asJsonArray
+            val post = nextProps(html).obj("post") ?: return fallback
+            val title = post.text("title").ifBlank { fallback.title }
+            val body = post.text("body").ifBlank { post.text("text") }.ifBlank { fallback.body }
+            val kudosObj = post.obj("kudos")
+            val kudosCount = kudosObj.int("count") ?: fallback.kudos
+            val liked = kudosObj.flag("hasKudoed") ?: fallback.liked
+            val perms = post.obj("permissions")
+            val commentsArr = post.array("comments")
             val thread = commentsArr?.mapNotNull { el ->
-                Comment.parse(el) ?: el.takeIf { it.isJsonObject }?.asJsonObject?.let { c ->
-                    val cid = c.str("id").takeIf { it.matches(Regex("[0-9]{1,20}")) } ?: return@let null
-                    val cAuthor = c["athlete"]?.takeIf { it.isJsonObject }?.asJsonObject
-                    val cText = c.str("text").ifBlank { c.str("comment") }
+                Comment.parse(el) ?: el.asObj?.let { c ->
+                    val cid = c.text("id").takeIf { it.matches(Regex("[0-9]{1,20}")) } ?: return@let null
+                    val cAuthor = c.obj("athlete")
+                    val cText = c.text("text").ifBlank { c.text("comment") }
                     if (cText.isBlank()) return@let null
                     Comment(
                         id = cid,
-                        author = cAuthor.str("name").ifBlank { "Участник" },
-                        avatar = cAuthor.str("avatarUrl").ifBlank { cAuthor.str("avatar_url") }.ifBlank { null },
+                        author = cAuthor.text("name").ifBlank { "Участник" },
+                        avatar = cAuthor.text("avatarUrl").ifBlank { cAuthor.text("avatar_url") }.ifBlank { null },
                         text = cText,
                         posted = null,
-                        likes = c.integer("likesCount"),
-                        liked = c.bool("hasLiked"),
+                        likes = c.int("likesCount") ?: 0,
+                        liked = c.flag("hasLiked") == true,
                         athlete = Person.parse(cAuthor),
-                        deletable = c.bool("deletable") || c["permissions"]?.takeIf { it.isJsonObject }?.asJsonObject?.bool("canDelete") == true
+                        deletable = c.flag("deletable") == true || c.obj("permissions")?.flag("canDelete") == true
                     )
                 }
             } ?: fallback.thread
@@ -438,9 +404,9 @@ internal object ClubParser {
                 body = body,
                 kudos = kudosCount,
                 liked = liked,
-                commentsEnabled = post["commentsEnabled"]?.takeIf { it.isJsonPrimitive }?.asBoolean ?: fallback.commentsEnabled,
-                deletable = perms?.bool("canDelete") ?: fallback.deletable,
-                comments = post.integer("commentCount").coerceAtLeast(thread.size),
+                commentsEnabled = post.flag("commentsEnabled") ?: fallback.commentsEnabled,
+                deletable = perms.flag("canDelete") ?: fallback.deletable,
+                comments = (post.int("commentCount") ?: 0).coerceAtLeast(thread.size),
                 thread = thread
             )
         }.getOrDefault(fallback)

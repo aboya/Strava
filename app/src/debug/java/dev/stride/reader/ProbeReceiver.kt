@@ -20,6 +20,7 @@ class ProbeReceiver : BroadcastReceiver() {
         HttpTransport.configure(NetworkSettings(context).readConfig())
         VpnTransport.attachCache(context.cacheDir)
         ActivityStore.attach(context)
+        StravaCookies.attach(context)
         probeAppContext = context.applicationContext
         CoroutineScope(Dispatchers.IO).launch {
             try {

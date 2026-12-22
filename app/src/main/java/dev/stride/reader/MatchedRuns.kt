@@ -19,8 +19,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.google.gson.JsonObject
-import com.google.gson.JsonParser
-import com.google.gson.stream.JsonReader
 import java.time.LocalDateTime
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
@@ -82,45 +80,35 @@ internal data class MatchedRuns(
 
     companion object {
         private val numericId = StravaIds.pattern
-        private fun JsonObject.text(key: String) = get(key)?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
-        private fun JsonObject.num(key: String) = text(key).toDoubleOrNull()?.takeIf(Double::isFinite)
-        private fun JsonObject.obj(key: String) = get(key)?.takeIf { it.isJsonObject }?.asJsonObject
 
         // Strava embeds matched runs inside pageView...similarActivitiesData({...}).
         // Returns null when the page has similarActivitiesData(null) or fewer than 2 efforts.
         fun parse(scripts: List<String>): MatchedRuns? {
-            val marker = ".similarActivitiesData("
-            val script = scripts.firstOrNull { marker in it } ?: return null
-            val arg = script.substringAfter(marker).trimStart()
-            if (arg.startsWith("null")) return null
-            val root = runCatching {
-                JsonReader(arg.reader()).use { JsonParser.parseReader(it) }
-            }.getOrNull()?.takeIf { it.isJsonObject }?.asJsonObject ?: return null
-            return parseObject(root)
+            return parseObject(callArgument(scripts, ".similarActivitiesData(").asObj ?: return null)
         }
 
         internal fun parseObject(root: JsonObject): MatchedRuns? {
-            val effortsArray = root.get("efforts")?.takeIf { it.isJsonArray }?.asJsonArray ?: return null
+            val effortsArray = root.array("efforts") ?: return null
             val efforts = effortsArray.mapNotNull { el ->
-                val e = el.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapNotNull null
+                val e = el.asObj ?: return@mapNotNull null
                 val id = e.text("activity_id").takeIf(numericId::matches) ?: return@mapNotNull null
-                val speed = e.num("average_speed")?.takeIf { it > 0 } ?: return@mapNotNull null
-                val moving = e.num("moving_time")?.takeIf { it > 0 } ?: return@mapNotNull null
+                val speed = e.number("average_speed")?.takeIf { it > 0 } ?: return@mapNotNull null
+                val moving = e.number("moving_time")?.takeIf { it > 0 } ?: return@mapNotNull null
                 val epoch = e.text("start_date_local").toLongOrNull() ?: return@mapNotNull null
-                val trend = e.num("trend_speed")?.takeIf { it > 0 }
-                val re = e.obj("activity_values")?.obj("values")?.num("relative_effort")?.toInt()?.takeIf { it > 0 }
+                val trend = e.number("trend_speed")?.takeIf { it > 0 }
+                val re = e.obj("activity_values")?.obj("values")?.number("relative_effort")?.toInt()?.takeIf { it > 0 }
                 MatchedEffort(id, e.text("activity_name"), epoch, moving, speed, trend, re)
             }.sortedByDescending { it.startEpoch }
             if (efforts.size < 2) return null
             val summary = root.obj("summary")
             val trend = root.obj("trend")
             val count = summary?.text("effort_count")?.toIntOrNull()?.coerceAtLeast(efforts.size) ?: efforts.size
-            val minSpeed = summary?.num("min_average_speed")?.takeIf { it > 0 } ?: efforts.minOf { it.averageSpeed }
-            val maxSpeed = summary?.num("max_average_speed")?.takeIf { it > 0 } ?: efforts.maxOf { it.averageSpeed }
-            val avgSpeed = summary?.num("average_speed")?.takeIf { it > 0 } ?: efforts.map { it.averageSpeed }.average()
+            val minSpeed = summary?.number("min_average_speed")?.takeIf { it > 0 } ?: efforts.minOf { it.averageSpeed }
+            val maxSpeed = summary?.number("max_average_speed")?.takeIf { it > 0 } ?: efforts.maxOf { it.averageSpeed }
+            val avgSpeed = summary?.number("average_speed")?.takeIf { it > 0 } ?: efforts.map { it.averageSpeed }.average()
             val direction = trend?.text("direction")?.toIntOrNull() ?: 0
-            val speeds = trend?.get("speeds")?.takeIf { it.isJsonArray }?.asJsonArray
-                ?.mapNotNull { it.takeIf { p -> p.isJsonPrimitive }?.asString?.toDoubleOrNull()?.takeIf { v -> v.isFinite() && v > 0 } }
+            val speeds = trend.array("speeds")
+                ?.mapNotNull { it.asText?.toDoubleOrNull()?.takeIf { v -> v.isFinite() && v > 0 } }
                 .orEmpty()
             val currentIdx = trend?.text("current_activity_index")?.toIntOrNull()?.coerceIn(0, max(0, speeds.lastIndex))
                 ?: max(0, speeds.lastIndex)
@@ -262,8 +250,8 @@ internal fun MatchedRunsScreen(
 ) {
     val activity = page.workout
     val demo = timeline.demo
-    var screen by remember { mutableStateOf(MatchedView.HISTORY) }
-    val analysis = remember { AnalysisState() }
+    var screen by retain("matched.screen") { mutableStateOf(MatchedView.HISTORY) }
+    val analysis = retain("matched.analysis") { AnalysisState() }
     val fastestId = remember(matched) { matched.fastest()?.activityId }
     val currentId = activity.id ?: matched.efforts.firstOrNull()?.activityId
     val currentEffort = remember(matched, currentId) {

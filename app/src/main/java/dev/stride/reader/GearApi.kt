@@ -1,6 +1,5 @@
 package dev.stride.reader
 
-import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import kotlinx.coroutines.Dispatchers
@@ -103,11 +102,11 @@ internal object GearLabels {
 
     fun shoeNotificationOptionsMeters(metric: Boolean): List<Int> =
         if (metric) listOf(400, 500, 550, 600, 650, 700, 800, 1000, 1200).map { it * 1000 }
-        else listOf(250, 300, 350, 400, 450, 500, 600, 700, 800).map { (it * 1609.344).roundToInt() }
+        else listOf(250, 300, 350, 400, 450, 500, 600, 700, 800).map { (it * METERS_PER_MILE).roundToInt() }
 
     fun formatNotificationDistance(meters: Int, metric: Boolean): String =
         if (metric) "${(meters / 1000.0).roundToInt()} км"
-        else "${(meters / 1609.344).roundToInt()} миль"
+        else "${(meters / METERS_PER_MILE).roundToInt()} миль"
 }
 
 internal object GearParser {
@@ -160,7 +159,7 @@ internal object GearParser {
             val raw = StravaSettingsParser.extractBalanced(html, match.range.last, '[', ']')
             runCatching {
                 JsonParser.parseString(raw).asJsonArray.mapNotNull {
-                    it.takeIf { p -> p.isJsonPrimitive }?.asString?.trim()?.takeIf { s -> s.isNotEmpty() }
+                    it.asText?.trim()?.takeIf { s -> s.isNotEmpty() }
                 }
             }.getOrNull()
         }.orEmpty()
@@ -168,10 +167,10 @@ internal object GearParser {
     fun parseDefaultGearMap(obj: JsonObject?): Pair<Map<String, List<String>>, Map<String, List<String>>> {
         if (obj == null) return emptyMap<String, List<String>>() to emptyMap()
         fun readBucket(key: String): Map<String, List<String>> {
-            val bucket = obj.get(key)?.takeIf { it.isJsonObject }?.asJsonObject ?: return emptyMap()
+            val bucket = obj.obj(key) ?: return emptyMap()
             return bucket.entrySet().associate { (gearId, arr) ->
-                val sports = arr.takeIf { it.isJsonArray }?.asJsonArray?.mapNotNull {
-                    it.takeIf { p -> p.isJsonPrimitive }?.asString?.trim()?.takeIf { s -> s.isNotEmpty() }
+                val sports = arr.asList?.mapNotNull {
+                    it.asText?.trim()?.takeIf { s -> s.isNotEmpty() }
                 }.orEmpty()
                 gearId to sports
             }
@@ -179,30 +178,18 @@ internal object GearParser {
         return readBucket("0") to readBucket("1")
     }
 
-    private fun JsonElement?.str(key: String): String =
-        this?.takeIf { it.isJsonObject }?.asJsonObject?.get(key)
-            ?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
-
-    private fun JsonElement?.bool(key: String): Boolean =
-        this?.takeIf { it.isJsonObject }?.asJsonObject?.get(key)
-            ?.takeIf { it.isJsonPrimitive }?.asBoolean ?: false
-
-    private fun JsonElement?.intOrNull(key: String): Int? =
-        this?.takeIf { it.isJsonObject }?.asJsonObject?.get(key)
-            ?.takeIf { it.isJsonPrimitive }?.asInt
-
     fun parseBikes(json: String, defaults: Map<String, List<String>>): List<BikeGear> {
         val arr = JsonParser.parseString(json).asJsonArray
-        return arr.mapNotNull { el ->
-            if (!el.isJsonObject) return@mapNotNull null
-            val id = el.str("id").ifBlank { return@mapNotNull null }
+        return arr.mapNotNull { row ->
+            val el = row.asObj ?: return@mapNotNull null
+            val id = el.text("id").ifBlank { return@mapNotNull null }
             BikeGear(
                 id = id,
-                name = el.str("display_name").ifBlank { "Велосипед #$id" },
-                totalDistance = el.str("total_distance").ifBlank { "0" },
-                description = el.str("description"),
-                active = el.bool("active"),
-                isDefault = el.bool("default"),
+                name = el.text("display_name").ifBlank { "Велосипед #$id" },
+                totalDistance = el.text("total_distance").ifBlank { "0" },
+                description = el.text("description"),
+                active = el.flag("active") == true,
+                isDefault = el.flag("default") == true,
                 defaultSports = defaults[id].orEmpty()
             )
         }
@@ -210,13 +197,13 @@ internal object GearParser {
 
     fun parseShoes(json: String, defaults: Map<String, List<String>>): List<ShoeGear> {
         val arr = JsonParser.parseString(json).asJsonArray
-        return arr.mapNotNull { el ->
-            if (!el.isJsonObject) return@mapNotNull null
-            val id = el.str("id").ifBlank { return@mapNotNull null }
-            val brand = el.str("brand_name")
-            val model = el.str("model_name")
-            val nickname = el.str("name")
-            val displayName = el.str("display_name").ifBlank {
+        return arr.mapNotNull { row ->
+            val el = row.asObj ?: return@mapNotNull null
+            val id = el.text("id").ifBlank { return@mapNotNull null }
+            val brand = el.text("brand_name")
+            val model = el.text("model_name")
+            val nickname = el.text("name")
+            val displayName = el.text("display_name").ifBlank {
                 listOf(brand, model, nickname).filter { it.isNotBlank() }.joinToString(" ").ifBlank { "Кроссовки #$id" }
             }
             ShoeGear(
@@ -225,11 +212,11 @@ internal object GearParser {
                 brandName = brand,
                 modelName = model,
                 nickname = nickname,
-                totalDistance = el.str("total_distance").ifBlank { "0" },
-                description = el.str("description"),
-                active = el.bool("active"),
-                isDefault = el.bool("default"),
-                notificationDistanceMeters = el.intOrNull("notification_distance")?.takeIf { it > 0 },
+                totalDistance = el.text("total_distance").ifBlank { "0" },
+                description = el.text("description"),
+                active = el.flag("active") == true,
+                isDefault = el.flag("default") == true,
+                notificationDistanceMeters = el.int("notification_distance")?.takeIf { it > 0 },
                 defaultSports = defaults[id].orEmpty()
             )
         }
@@ -237,7 +224,7 @@ internal object GearParser {
 
     fun parseBrands(json: String): List<String> = runCatching {
         JsonParser.parseString(json).asJsonObject.getAsJsonArray("brands").mapNotNull {
-            it.takeIf { p -> p.isJsonPrimitive }?.asString?.trim()?.takeIf { s -> s.isNotEmpty() }
+            it.asText?.trim()?.takeIf { s -> s.isNotEmpty() }
         }
     }.getOrDefault(emptyList())
 
@@ -270,7 +257,7 @@ internal object GearParser {
     }.build()
 }
 
-internal object GearApi {
+internal object GearApi : GearRequests {
     private val emptyPutBody: RequestBody = FormBody.Builder().build()
 
     private fun okhttp3.Request.Builder.gearAjaxHeaders(csrf: String) {
@@ -278,7 +265,7 @@ internal object GearApi {
         header("Accept-Language", "en-US,en;q=0.9")
     }
 
-    suspend fun load(): GearData = coroutineScope {
+    override suspend fun load(): GearData = coroutineScope {
         val html = StravaClient.request("$ORIGIN/settings/gear", client = StravaClient.profileHttp) {
             desktop()
             header("Accept-Language", "en-US,en;q=0.9")
@@ -321,7 +308,7 @@ internal object GearApi {
         }
     }
 
-    suspend fun createBike(csrf: String, draft: BikeDraft) {
+    override suspend fun createBike(csrf: String, draft: BikeDraft) {
         val body = GearParser.buildBikeFormBody(draft)
         val response = StravaClient.request("$ORIGIN/bikes", client = StravaClient.profileHttp) {
             gearAjaxHeaders(csrf)
@@ -330,7 +317,7 @@ internal object GearApi {
         checkSuccess(response)
     }
 
-    suspend fun setBikeRetired(csrf: String, bikeId: String, retire: Boolean) {
+    override suspend fun setBikeRetired(csrf: String, bikeId: String, retire: Boolean) {
         val action = if (retire) "retire" else "unretire"
         val response = StravaClient.request("$ORIGIN/bikes/$bikeId/$action", client = StravaClient.profileHttp) {
             gearAjaxHeaders(csrf)
@@ -339,7 +326,7 @@ internal object GearApi {
         checkSuccess(response)
     }
 
-    suspend fun deleteBike(csrf: String, bikeId: String) {
+    override suspend fun deleteBike(csrf: String, bikeId: String) {
         val response = StravaClient.request("$ORIGIN/bikes/$bikeId", client = StravaClient.profileHttp) {
             gearAjaxHeaders(csrf)
             delete()
@@ -347,7 +334,7 @@ internal object GearApi {
         checkSuccess(response)
     }
 
-    suspend fun createShoe(athleteId: String, csrf: String, draft: ShoeDraft) {
+    override suspend fun createShoe(athleteId: String, csrf: String, draft: ShoeDraft) {
         val body = GearParser.buildShoeFormBody(draft)
         val response = StravaClient.request("$ORIGIN/athletes/$athleteId/gear", client = StravaClient.profileHttp) {
             gearAjaxHeaders(csrf)
@@ -356,7 +343,7 @@ internal object GearApi {
         checkSuccess(response)
     }
 
-    suspend fun updateShoe(athleteId: String, csrf: String, shoeId: String, draft: ShoeDraft) {
+    override suspend fun updateShoe(athleteId: String, csrf: String, shoeId: String, draft: ShoeDraft) {
         val body = GearParser.buildShoeFormBody(draft, shoeId = shoeId)
         val response = StravaClient.request("$ORIGIN/athletes/$athleteId/gear/$shoeId", client = StravaClient.profileHttp) {
             gearAjaxHeaders(csrf)
@@ -365,7 +352,7 @@ internal object GearApi {
         checkSuccess(response)
     }
 
-    suspend fun setShoeRetired(athleteId: String, csrf: String, shoeId: String, retire: Boolean) {
+    override suspend fun setShoeRetired(athleteId: String, csrf: String, shoeId: String, retire: Boolean) {
         val action = if (retire) "retire" else "unretire"
         val response = StravaClient.request("$ORIGIN/athletes/$athleteId/gear/$shoeId/$action", client = StravaClient.profileHttp) {
             gearAjaxHeaders(csrf)
@@ -374,7 +361,7 @@ internal object GearApi {
         checkSuccess(response)
     }
 
-    suspend fun deleteShoe(athleteId: String, csrf: String, shoeId: String) {
+    override suspend fun deleteShoe(athleteId: String, csrf: String, shoeId: String) {
         val response = StravaClient.request("$ORIGIN/athletes/$athleteId/gear/$shoeId", client = StravaClient.profileHttp) {
             gearAjaxHeaders(csrf)
             delete()
@@ -386,6 +373,6 @@ internal object GearApi {
         val ok = runCatching {
             JsonParser.parseString(body).asJsonObject["success"]?.asBoolean == true
         }.getOrDefault(false)
-        check(ok) { "Strava rejected gear request" }
+        if (!ok) throw FormRejected("gear", "success")
     }
 }

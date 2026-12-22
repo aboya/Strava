@@ -1,7 +1,9 @@
 package dev.stride.reader.record
 
-import com.google.gson.JsonElement
-import com.google.gson.JsonObject
+import dev.stride.reader.asList
+import dev.stride.reader.asObj
+import dev.stride.reader.field
+import dev.stride.reader.obj
 import com.google.gson.JsonParser
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
@@ -68,26 +70,26 @@ internal object TrackUploadParser {
     }
 
     private fun parseFirstEntry(json: String): TrackUploadProgress {
-        val array = JsonParser.parseString(json).takeIf { it.isJsonArray }?.asJsonArray
+        val array = JsonParser.parseString(json).asList
             ?: throw TrackUploadException("Некорректный ответ сервера загрузки")
-        val item = array.firstOrNull()?.takeIf { it.isJsonObject }?.asJsonObject
+        val item = array.firstOrNull().asObj
             ?: throw TrackUploadException("Пустой ответ сервера загрузки")
 
-        val uploadId = item.str("id_str") ?: item.str("id")
+        val uploadId = item.field("id_str") ?: item.field("id")
             ?: throw TrackUploadException("Сервер не вернул ID загрузки")
-        val workflow = item.str("workflow").orEmpty()
+        val workflow = item.field("workflow").orEmpty()
         val progress = item["progress"]?.takeIf { it.isJsonPrimitive }?.asInt ?: 0
-        val error = item.str("error")
-        val duplicateName = item.str("duplicate_name")
-        val duplicateUrl = item.str("duplicate_url")
-        val activity = item["activity"]?.takeIf { it.isJsonObject }?.asJsonObject?.let { act ->
-            val actId = act.str("id_str") ?: act.str("id") ?: return@let null
+        val error = item.field("error")
+        val duplicateName = item.field("duplicate_name")
+        val duplicateUrl = item.field("duplicate_url")
+        val activity = item.obj("activity")?.let { act ->
+            val actId = act.field("id_str") ?: act.field("id") ?: return@let null
             TrackUploadResult(
                 uploadId = uploadId,
                 activityId = actId,
-                activityName = act.str("name"),
-                activityType = act.str("display_type") ?: act.str("type"),
-                activityUrl = act.str("activity_url")
+                activityName = act.field("name"),
+                activityType = act.field("display_type") ?: act.field("type"),
+                activityUrl = act.field("activity_url")
             )
         }
 
@@ -102,9 +104,4 @@ internal object TrackUploadParser {
         )
     }
 
-    private fun JsonObject.str(key: String): String? {
-        val el: JsonElement = get(key) ?: return null
-        if (el.isJsonNull || !el.isJsonPrimitive) return null
-        return el.asString.takeIf { it.isNotBlank() }
-    }
 }

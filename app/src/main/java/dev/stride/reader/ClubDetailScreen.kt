@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,26 +57,26 @@ private enum class ClubPageTab { HOME, RECENT, POSTS }
 
 @Composable
 internal fun ClubDetailScreen(
-    summary: ClubSummary,
+    club: ClubState,
     state: TimelineState,
     back: () -> Unit,
     expired: () -> Unit
 ) {
-    var tab by remember { mutableStateOf(ClubPageTab.HOME) }
-    val club = remember(summary.id) { ClubState(summary, state.store.ownerId) }
+    val scope = screenScope()
+    var tab by retain("tab") { mutableStateOf(ClubPageTab.HOME) }
     val detail = club.detail.value
     val recentListState = rememberLazyListState()
     val postsListState = rememberLazyListState()
 
-    var selectedPost by remember { mutableStateOf<ClubPost?>(null) }
-    var showCreatePost by remember { mutableStateOf(false) }
+    val posts = retain("posts") { Panes<ClubPost>(scope) }
+    val postStates = paneStates(posts)
+    var showCreatePost by rememberSaveable { mutableStateOf(false) }
 
     val clubId = club.clubId
-    val scope = rememberCoroutineScope()
-    val snackbar = remember { SnackbarHostState() }
+    val snackbar = retain("snackbar") { SnackbarHostState() }
 
-    LaunchedEffect(club, club.detail.version) { club.loadDetail(expired) }
-    LaunchedEffect(club, clubId, club.lastWeek, club.leaderboard.version) { club.loadLeaderboard(expired) }
+    LoadOnce("detail", club, club.detail.version) { club.loadDetail(expired) }
+    LoadOnce("leaderboard", club, clubId, club.lastWeek, club.leaderboard.version) { club.loadLeaderboard(expired) }
     LaunchedEffect(club, tab, club.recent.section.version) {
         if (tab == ClubPageTab.RECENT && club.recent.page == null) club.recent.refresh(expired)
     }
@@ -90,7 +91,6 @@ internal fun ClubDetailScreen(
         scope.launch {
             val updated = club.kudo(post, expired)
             if (updated == null) snackbar.showSnackbar("Не удалось поставить кудос")
-            else if (selectedPost?.id == post.id) selectedPost = updated
         }
     }
 
@@ -134,7 +134,7 @@ internal fun ClubDetailScreen(
                                     detail?.membersText?.takeIf { it.isNotBlank() }
                                 ).joinToString(" · "),
                                 coverUrl = detail?.coverUrl,
-                                avatarUrl = detail?.avatarUrl ?: summary.avatarUrl,
+                                avatarUrl = detail?.avatarUrl ?: club.summary.avatarUrl,
                                 height = headerHeight,
                                 back = back
                             )
@@ -321,7 +321,7 @@ internal fun ClubDetailScreen(
                                 items(page.posts, key = { it.id }) { post ->
                                     ClubPostCard(
                                         post = post,
-                                        onClick = { selectedPost = post },
+                                        onClick = { posts.open(post) },
                                         onAuthorClick = {
                                             post.authorId?.let { id ->
                                                 state.openAthlete(Person(id, post.authorName, post.authorAvatar))
@@ -339,29 +339,28 @@ internal fun ClubDetailScreen(
         }
     }
 
-    selectedPost?.let { opened ->
-        ClubPostDetailOverlay(
-            clubId = clubId,
-            initial = opened,
-            state = state,
-            back = { selectedPost = null },
-            expired = expired,
-            onUpdated = { updated ->
-                selectedPost = updated
-                club.replacePost(updated)
-            },
-            onDeleted = { deletedId ->
-                selectedPost = null
-                club.removePost(deletedId)
-            }
-        )
+    posts.open.lastOrNull()?.let { opened ->
+        postStates.Show(posts, opened) {
+            ClubPostDetailOverlay(
+                clubId = clubId,
+                initial = opened,
+                state = state,
+                back = { posts.close(opened) },
+                expired = expired,
+                onUpdated = club::replacePost,
+                onDeleted = { deletedId ->
+                    posts.close(opened)
+                    club.removePost(deletedId)
+                }
+            )
+        }
     }
 
     if (showCreatePost) {
         CreateClubPostDialog(
             clubId = clubId,
             clubName = club.name,
-            clubAvatar = detail?.avatarUrl ?: summary.avatarUrl,
+            clubAvatar = detail?.avatarUrl ?: club.summary.avatarUrl,
             athleteId = club.athleteId,
             onDismiss = { showCreatePost = false },
             expired = expired,
@@ -756,16 +755,16 @@ private fun ClubPostDetailOverlay(
     onDeleted: (String) -> Unit
 ) {
     BackHandler(onBack = back)
-    var post by remember(initial.id) { mutableStateOf(initial) }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var draft by remember { mutableStateOf("") }
+    var post by retain("post", initial.id) { mutableStateOf(initial) }
+    var busy by retain("busy") { mutableStateOf(false) }
+    var error by retain("error") { mutableStateOf<String?>(null) }
+    var draft by rememberSaveable { mutableStateOf("") }
     var deletingComment by remember { mutableStateOf<Comment?>(null) }
     var confirmDeletePost by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
+    val scope = screenScope()
     val colors = MaterialTheme.colorScheme
 
-    LaunchedEffect(initial.id) {
+    LoadOnce("post.load", initial.id) {
         // The card already shows the post; the page adds the thread and photos.
         guarded(expired) { ClubApi.postDetail(clubId, initial) }.onSuccess { loaded ->
             post = loaded
@@ -953,13 +952,13 @@ private fun CreateClubPostDialog(
     expired: () -> Unit,
     onCreated: () -> Unit
 ) {
-    var title by remember { mutableStateOf("") }
-    var body by remember { mutableStateOf("") }
-    var photoUri by remember { mutableStateOf<Uri?>(null) }
-    var busy by remember { mutableStateOf(false) }
+    var title by rememberSaveable { mutableStateOf("") }
+    var body by rememberSaveable { mutableStateOf("") }
+    var photoUri by rememberSaveable { mutableStateOf<Uri?>(null) }
+    var busy by retain("create.busy") { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val scope = screenScope()
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) photoUri = uri

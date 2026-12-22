@@ -2,11 +2,11 @@ package dev.stride.reader
 
 import android.os.Bundle
 import android.view.View
-import android.webkit.CookieManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
@@ -52,13 +52,14 @@ private val DarkColors = darkColorScheme(
 )
 
 class MainActivity : ComponentActivity() {
-    private lateinit var session: Session
+    private val model by viewModels<SessionModel>()
+    private val session get() = model.session
     private var debug: android.content.BroadcastReceiver? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        session = Session(this)
+        session.attach(this)
         session.startup()
         debug = if (BuildConfig.DEBUG) Debug.register(this) { session.screen } else null
         setContent {
@@ -70,6 +71,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         debug?.let(::unregisterReceiver)
+        session.detach(this)
         super.onDestroy()
     }
 
@@ -79,9 +81,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
-        if (session.screen != Screen.HOME && session.screen != Screen.SAMPLE) {
-            CookieManager.getInstance().flush()
-        }
+        StravaCookies.flush()
         super.onStop()
     }
 }

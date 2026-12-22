@@ -19,17 +19,16 @@ data class Comment(
 ) {
     companion object {
         fun parse(element: JsonElement): Comment? {
-            fun JsonObject?.field(key: String) = this?.get(key)?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
-            val data = element.takeIf { it.isJsonObject }?.asJsonObject ?: return null
-            val id = data.field("comment_id").takeIf { it.matches(Regex("[0-9]{1,20}")) } ?: return null
+            val data = element.asObj ?: return null
+            val id = data.text("comment_id").takeIf { it.matches(Regex("[0-9]{1,20}")) } ?: return null
             val message = commentText(data.get("comment") ?: return null)
             if (message.text.isBlank()) return null
-            val author = data["athlete"]?.takeIf { it.isJsonObject }?.asJsonObject
-            val reactions = data["reactions_summary"]?.takeIf { it.isJsonObject }?.asJsonObject
-            return Comment(id, author.field("name").ifBlank { author.field("athlete_name").ifBlank { "Спортсмен" } },
-                author.field("avatar_url").ifBlank { null }, message.text, commentTime(data.field("timestamp")),
-                reactions.field("reaction_count").toIntOrNull() ?: 0, reactions.field("has_reacted") == "true",
-                Person.parse(author), message.mentions, data.field("deletable") == "true")
+            val author = data.obj("athlete")
+            val reactions = data.obj("reactions_summary")
+            return Comment(id, author.text("name").ifBlank { author.text("athlete_name").ifBlank { "Спортсмен" } },
+                author.text("avatar_url").ifBlank { null }, message.text, commentTime(data.text("timestamp")),
+                reactions.text("reaction_count").toIntOrNull() ?: 0, reactions.text("has_reacted") == "true",
+                Person.parse(author), message.mentions, data.text("deletable") == "true")
         }
     }
 }

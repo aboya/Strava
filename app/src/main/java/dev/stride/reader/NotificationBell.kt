@@ -33,7 +33,7 @@ import kotlinx.coroutines.CancellationException
 @Composable
 internal fun NotificationBell(state: TimelineState, expired: () -> Unit) {
     var visible by remember(state) { mutableStateOf(false) }
-    LaunchedEffect(state) { state.checkNotifications(expired) }
+    LoadOnce("notifications", state) { state.checkNotifications(expired) }
     IconButton(onClick = { visible = true }) {
         Box {
             Icon(Icons.Default.Notifications, "Уведомления")

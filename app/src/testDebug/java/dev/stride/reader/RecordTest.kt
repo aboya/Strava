@@ -12,7 +12,9 @@ import dev.stride.reader.record.FitWriter
 import dev.stride.reader.record.GpsSample
 import dev.stride.reader.record.ImuIntervalTracker
 import dev.stride.reader.record.MslAltitude
+import dev.stride.reader.record.RecordingClock
 import dev.stride.reader.record.RecordingPhase
+import dev.stride.reader.record.TrackProjection
 import dev.stride.reader.record.SensorRole
 import dev.stride.reader.record.SensorSnapshot
 import dev.stride.reader.record.TrackFilter
@@ -34,6 +36,79 @@ import java.io.RandomAccessFile
 import java.nio.file.Files
 
 class RecordTest {
+    // The checksum is counted as the file grows; each change must leave it as if the file were read whole.
+    @Test
+    fun runningCrcFollowsAppendsCorrectionsAndResume() {
+        val file = Files.createTempFile("stride_test", ".fit").toFile()
+        val t0 = 1_700_000_000_000L
+        fun record(i: Int, shift: Double = 0.0) =
+            FitRecord(t0 + i * 1_000L, 10.0 + i * 1e-5 + shift, 20.0, 30.0, i * 3.0, 3.0, 140, 88, 240, 18)
+        fun read() = RandomAccessFile(file, "r").use { FitReader.read(it.channel) }
+        try {
+            RandomAccessFile(file, "rw").use { raf ->
+                val writer = FitWriter(raf.channel, WorkoutSport.RUN, t0)
+                for (i in 0 until 900) {
+                    writer.appendRecord(record(i))
+                    if (i > 3) writer.updateRecordInPlace(i - 2, record(i - 2, 1e-6))
+                    if (i == 500) writer.writeTimerEvent(t0 + 500_500, start = false)
+                    if (i % 97 == 0) {
+                        writer.flushHeaderAndCrc()
+                        assertTrue("after $i", FitReader.read(raf.channel).crcValid)
+                    }
+                }
+                // Far behind what is already counted, then a point that is not the one at this index.
+                writer.updateRecordInPlace(3, record(3, 1e-3))
+                writer.updateRecordInPlace(4, record(5, 1.0))
+                writer.flushHeaderAndCrc()
+                assertEquals(900, writer.recordCount)
+            }
+            val summary = read()
+            assertTrue(summary.crcValid)
+            assertEquals(10.00103, summary.records[3].lat, 1e-6)
+            assertEquals(10.00004, summary.records[4].lat, 2e-6)
+            RandomAccessFile(file, "rw").use { raf ->
+                val writer = FitWriter(raf.channel, summary.sport, summary.startTimeMs, resumeFrom = summary)
+                writer.updateRecordInPlace(899, record(899, 2e-6))
+                for (i in 900 until 1_000) writer.appendRecord(record(i))
+                writer.smoothTrack()
+                writer.finalizeFile(t0 + 1_000_000)
+            }
+            val resumed = read()
+            assertTrue(resumed.crcValid && resumed.wasFinalized)
+            assertEquals(1_000, resumed.records.size)
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test
+    fun recordingClockCountsOnlyMovingTime() {
+        var now = 50L
+        val clock = RecordingClock { now }
+        clock.start(1_000)
+        now += 500
+        assertEquals(1_500, clock.elapsedMs())
+        assertEquals(1_500, clock.pause())
+        now += 9_000
+        assertEquals(1_500, clock.pause())
+        clock.resume()
+        clock.resume()
+        now += 100
+        assertEquals(1_600, clock.elapsedMs())
+    }
+
+    @Test
+    fun projectionKeepsPointsOfUnchangedRecords() {
+        val projection = TrackProjection()
+        val records = List(5) { FitRecord(it * 1_000L, 10.0 + it, 20.0, null, 0.0, 0.0, null, null, null, null) }
+        val before = projection.of(records)
+        val moved = records.take(3) + records[3].copy(lat = 40.0) + records.drop(4) + records[0].copy(lat = 50.0)
+        val after = projection.of(moved)
+        assertEquals(moved.map { geoPoint(it.lat, it.lon) }, after)
+        assertTrue(listOf(0, 1, 2, 4).all { before[it] === after[it] })
+        assertEquals(2, projection.of(records.take(2)).size)
+    }
+
     @Test
     fun fitWriteReadAndResumeRoundTrip() {
         val tempFile = Files.createTempFile("stride_test", ".fit").toFile()

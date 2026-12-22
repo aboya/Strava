@@ -1,5 +1,13 @@
 package dev.stride.reader
 
+import dev.stride.reader.activity.ActivityApi
+import dev.stride.reader.activity.ActivityRecord
+import dev.stride.reader.activity.ActivityStore
+import dev.stride.reader.activity.ActivityTable
+import dev.stride.reader.activity.MemoryActivityTable
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -18,12 +26,15 @@ import org.junit.Test
 class StravaClientTest {
     private class MapCookies : SessionCookies {
         val stored = mutableListOf<String>()
+        override var epoch = 0
+        override var account = 0
         override fun get(url: String) = "_strava4_session=synthetic"
         override fun set(url: String, header: String) { stored += header }
     }
 
     private val seen = mutableListOf<Request>()
     private var answer: (Request) -> Pair<Int, String> = { 200 to "" }
+    private var location: (Request) -> String? = { null }
     private val cookies = MapCookies()
     private val previous = StravaClient.cookies
 
@@ -37,7 +48,7 @@ class StravaClientTest {
             synchronized(seen) { seen += request }
             val (code, body) = answer(request)
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(code).message("synthetic")
-                .header("Set-Cookie", "seen=1")
+                .header("Set-Cookie", "seen=1").apply { location(request)?.let { header("Location", it) } }
                 .body(body.toResponseBody("text/html".toMediaType())).build()
         }.build()
     }
@@ -45,6 +56,8 @@ class StravaClientTest {
     @After fun tearDown() {
         StravaClient.testClient = null
         StravaClient.cookies = previous
+        SignIn.provider = null
+        ActivityStore.use(MemoryActivityTable())
         Csrf.forget()
     }
 
@@ -113,6 +126,86 @@ class StravaClientTest {
         answer = { 401 to "" }
         assertThrows(LoginRequired::class.java) { runBlocking { StravaClient.request("$ORIGIN/clubs/7") } }
         assertNull(Csrf.known)
+    }
+
+    private class CountingTable : ActivityTable {
+        val table = MemoryActivityTable()
+        var writes = 0
+        override fun read(ids: Collection<Long>) = table.read(ids)
+        override fun write(rows: List<ActivityRecord>) { writes++; table.write(rows) }
+        override fun clear() = table.clear()
+    }
+
+    private val item = Workout.ref("42", mine = true)
+    private val initial = Changes("Бег", "", "", "only_me", null, emptySet(), "Run")
+    private val form = EditForm(initial, listOf("only_me"), listOf("Run"), listOf(Tag("Race", setOf("Run"))),
+        listOf("_method" to "patch"))
+    private val race = initial.copy(tags = setOf("Race"))
+
+    @Test fun savedActivityRecordsTheRaceOnce() = runBlocking {
+        val table = CountingTable()
+        ActivityStore.use(table)
+        answer = { 302 to "" }
+        location = { "/activities/42" }
+        ActivityApi.save(item, form, race)
+        assertEquals(1, table.writes)
+        assertEquals(setOf("42"), ActivityStore.races(listOf("42")))
+        val write = seen.single()
+        assertEquals("POST", write.method)
+        assertEquals("$ORIGIN/activities/42/edit", write.header("Referer"))
+        assertEquals(ORIGIN, write.header("Origin"))
+        assertEquals(listOf("seen=1"), cookies.stored)
+    }
+
+    @Test fun refusedEditLeavesTheFactsAlone() {
+        val table = CountingTable()
+        ActivityStore.use(table)
+        fun save() = runBlocking { ActivityApi.save(item, form, race) }
+        // The form again, with an error in it.
+        answer = { 200 to "<form></form>" }
+        assertThrows(FormRejected::class.java) { save() }
+        answer = { 302 to "" }
+        for (target in listOf("https://example.com/activities/42", "/activities/43", "/activities/42/edit")) {
+            location = { target }
+            val failure = assertThrows(FormRejected::class.java) { save() }
+            assertEquals(FailureKind.REJECTED, Failure.of(failure).kind)
+        }
+        location = { "/login" }
+        assertThrows(LoginRequired::class.java) { save() }
+        assertEquals(0, table.writes)
+    }
+
+    @Test fun plainRequestsRefuseRedirects() {
+        answer = { 302 to "" }
+        location = { "/clubs/8" }
+        assertEquals(302, assertThrows(HttpFailure::class.java) {
+            runBlocking { StravaClient.request("$ORIGIN/clubs/7") }
+        }.status)
+    }
+
+    @Test fun parallelRequestsShareOneSignIn() = runBlocking {
+        var logins = 0
+        SignIn.provider = { logins++; cookies.epoch++; true }
+        answer = { if (cookies.epoch == 0) 401 to "" else 200 to "ok" }
+        val bodies = List(4) { async(Dispatchers.IO) { StravaClient.request("$ORIGIN/clubs/7") } }.awaitAll()
+        assertEquals(List(4) { "ok" }, bodies)
+        assertEquals(1, logins)
+    }
+
+    @Test fun failedSignInIsNotRepeatedForTheSameSession() {
+        var logins = 0
+        SignIn.provider = { logins++; false }
+        answer = { 401 to "" }
+        repeat(3) {
+            assertThrows(LoginRequired::class.java) { runBlocking { StravaClient.request("$ORIGIN/clubs/7") } }
+        }
+        assertEquals(1, logins)
+    }
+
+    @Test fun answersOfThePreviousAccountAreDropped() {
+        answer = { cookies.account++; 200 to "old" }
+        assertThrows(StaleSession::class.java) { runBlocking { StravaClient.request("$ORIGIN/clubs/7") } }
+        assertTrue(cookies.stored.isEmpty())
     }
 
     @Test fun failureDetailDropsTokensAndMarkup() {

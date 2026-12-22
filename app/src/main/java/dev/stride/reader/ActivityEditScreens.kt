@@ -24,13 +24,11 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import dev.stride.reader.activity.ActivityActionParser
 import dev.stride.reader.activity.ActivityApi
 import dev.stride.reader.activity.ActivityEditorStreams
 import dev.stride.reader.activity.CreateSegmentData
 import dev.stride.reader.activity.MapVisibilityData
 import dev.stride.reader.activity.TruncateLoadData
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -51,43 +49,20 @@ internal fun CropActivityScreen(
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
-    val scope = rememberCoroutineScope()
-    var reloadKey by remember { mutableIntStateOf(0) }
-    var loaded by remember { mutableStateOf<TruncateLoadData?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var saving by remember { mutableStateOf(false) }
-
-    LaunchedEffect(item.id, reloadKey) {
-        error = null
-        try {
-            loaded = if (demo) {
-                demoTruncateData()
-            } else {
-                ActivityApi.loadTruncate(item)
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: LoginRequired) {
-            expired()
-        } catch (e: HttpFailure) {
-            error = if (e.status == 403) {
-                "Strava не разрешает обрезку этой тренировки (HTTP 403)."
-            } else {
-                "Не удалось загрузить данные для обрезки (HTTP ${e.status})."
-            }
-        } catch (_: Exception) {
-            error = "Не удалось загрузить данные для обрезки."
-        }
+    val scope = screenScope()
+    val edit = retain("edit", item.id) {
+        TrackEditState(expired, ::cropLoadError) { if (demo) demoTruncateData() else ActivityApi.loadTruncate(item) }
     }
+    LoadOnce("load", item.id, edit.form.version) { edit.load() }
 
     MaterialTheme(colorScheme = WorkoutColors) {
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize()) {
-                val data = loaded
+                val data = edit.data
                 val streams = data?.streams
                 val lastIndex = ((streams?.points?.size ?: 0) - 1).coerceAtLeast(1)
-                var startIndex by remember(data) { mutableIntStateOf(0) }
-                var endIndex by remember(data) { mutableIntStateOf(lastIndex) }
+                var startIndex by retain("startIndex", data) { mutableIntStateOf(0) }
+                var endIndex by retain("endIndex", data) { mutableIntStateOf(lastIndex) }
                 var activeHandle by remember(data) { mutableStateOf<TrimHandle?>(null) }
                 var frozenWindow by remember(data) { mutableStateOf<IntRange?>(null) }
 
@@ -98,41 +73,26 @@ internal fun CropActivityScreen(
                     BackButton(onBack)
                     Text("Обрезать тренировку", fontSize = 19.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                     TextButton(
-                        enabled = data != null && !saving && (startIndex > 0 || endIndex < lastIndex) && startIndex < endIndex,
+                        enabled = data != null && !edit.saving && (startIndex > 0 || endIndex < lastIndex) && startIndex < endIndex,
                         onClick = {
-                            if (data == null || saving) return@TextButton
-                            saving = true
-                            error = null
                             scope.launch {
-                                guarded(expired) {
-                                    if (!demo) {
-                                        ActivityApi.truncateActivity(
-                                            item.activityId,
-                                            data.token,
-                                            data.csrf,
-                                            startIndex,
-                                            endIndex
-                                        )
-                                    }
-                                    onDone()
-                                }.onFailure { failure ->
-                                    if (failure !is LoginRequired) {
-                                        error = "Не удалось обрезать тренировку (${Failure.of(failure).message})"
-                                        saving = false
-                                    }
+                                val saved = edit.save("Не удалось обрезать тренировку") {
+                                    if (!demo) ActivityApi.truncateActivity(item.activityId, it.token, it.csrf, startIndex, endIndex)
+                                    null
                                 }
+                                if (saved) onDone()
                             }
                         }
                     ) { Text("Обрезать", fontWeight = FontWeight.Bold) }
                 }
                 HorizontalDivider()
-                if ((data == null && error == null) || saving) {
+                if ((data == null && edit.error == null) || edit.saving) {
                     LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
                 }
-                error?.let { msg ->
+                edit.error?.let { msg ->
                     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(msg, color = MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f))
-                        if (data == null) TextButton(onClick = { reloadKey++ }) { Text("Повторить") }
+                        if (data == null) TextButton(onClick = { edit.form.reload() }) { Text("Повторить") }
                     }
                 }
                 if (streams == null || streams.points.size < 2) return@Column
@@ -197,7 +157,7 @@ internal fun CropActivityScreen(
                             endIndex = nextEnd
                         },
                         valueRange = 0f..lastIndex.toFloat(),
-                        enabled = !saving,
+                        enabled = !edit.saving,
                         colors = SliderDefaults.colors(
                             thumbColor = Orange,
                             activeTrackColor = Orange,
@@ -208,8 +168,8 @@ internal fun CropActivityScreen(
                     TrimControlRow(
                         label = "Начало",
                         valueText = "-$startCutSec с",
-                        canMinus = !saving && startIndex > 0,
-                        canPlus = !saving && startIndex + 1 < endIndex,
+                        canMinus = !edit.saving && startIndex > 0,
+                        canPlus = !edit.saving && startIndex + 1 < endIndex,
                         onMinus = {
                             frozenWindow = null
                             startIndex = (startIndex - 1).coerceAtLeast(0)
@@ -225,8 +185,8 @@ internal fun CropActivityScreen(
                     TrimControlRow(
                         label = "Конец",
                         valueText = "-$endCutSec с",
-                        canMinus = !saving && endIndex - 1 > startIndex,
-                        canPlus = !saving && endIndex < lastIndex,
+                        canMinus = !edit.saving && endIndex - 1 > startIndex,
+                        canPlus = !edit.saving && endIndex < lastIndex,
                         onMinus = {
                             frozenWindow = null
                             endIndex = (endIndex - 1).coerceAtLeast(startIndex + 1)
@@ -283,36 +243,24 @@ internal fun CreateSegmentScreen(
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
-    val scope = rememberCoroutineScope()
-    var reloadKey by remember { mutableIntStateOf(0) }
-    var loaded by remember { mutableStateOf<CreateSegmentData?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var warning by remember { mutableStateOf<String?>(null) }
-    var saving by remember { mutableStateOf(false) }
-
-    LaunchedEffect(item.id, reloadKey) {
-        error = null
-        guarded(expired) {
-            loaded = if (demo) demoCreateSegmentData() else ActivityApi.loadCreateSegment(item, existingCsrf)
-        }.onFailure { failure ->
-            if (failure !is LoginRequired) {
-                error = "Не удалось загрузить данные для создания сегмента (${Failure.of(failure).message})"
-            }
-        }
+    val scope = screenScope()
+    val edit = retain("edit", item.id) {
+        TrackEditState(expired, { "Не удалось загрузить данные для создания сегмента (${it.message})" }) { if (demo) demoCreateSegmentData() else ActivityApi.loadCreateSegment(item, existingCsrf) }
     }
+    LoadOnce("load", item.id, edit.form.version) { edit.load() }
 
     MaterialTheme(colorScheme = WorkoutColors) {
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize()) {
-                val data = loaded
+                val data = edit.data
                 val streams = data?.streams
                 val lastIndex = ((streams?.points?.size ?: 0) - 1).coerceAtLeast(1)
-                var startIndex by remember(data) { mutableIntStateOf(data?.initialStartIndex ?: 0) }
-                var endIndex by remember(data) { mutableIntStateOf(data?.initialEndIndex ?: lastIndex) }
+                var startIndex by retain("startIndex", data) { mutableIntStateOf(data?.initialStartIndex ?: 0) }
+                var endIndex by retain("endIndex", data) { mutableIntStateOf(data?.initialEndIndex ?: lastIndex) }
                 var activeHandle by remember(data) { mutableStateOf<TrimHandle?>(null) }
                 var frozenWindow by remember(data) { mutableStateOf<IntRange?>(null) }
-                var name by remember(data) { mutableStateOf("") }
-                var privateSegment by remember(data) { mutableStateOf(true) }
+                var name by retain("name", data) { mutableStateOf("") }
+                var privateSegment by retain("privateSegment", data) { mutableStateOf(true) }
 
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = 56.dp),
@@ -321,57 +269,33 @@ internal fun CreateSegmentScreen(
                     BackButton(onBack)
                     Text("Создать сегмент", fontSize = 19.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                     TextButton(
-                        enabled = data != null && !saving && name.isNotBlank() && startIndex < endIndex,
+                        enabled = data != null && !edit.saving && name.isNotBlank() && startIndex < endIndex,
                         onClick = {
-                            if (data == null || saving) return@TextButton
-                            saving = true
-                            error = null
-                            warning = null
                             scope.launch {
-                                try {
-                                    var createdId: String? = null
-                                    if (!demo) {
-                                        val id = item.activityId
-                                        val check = ActivityApi.checkSegments(id, data.csrf, startIndex, endIndex)
-                                        if (!check.reason.isNullOrBlank()) {
-                                            error = check.reason
-                                            saving = false
-                                            return@launch
-                                        }
-                                        createdId = ActivityApi.createSegment(
-                                            id,
-                                            data.csrf,
-                                            name,
-                                            startIndex,
-                                            endIndex,
-                                            if (privateSegment) data.athleteId else null
-                                        )
-                                    }
-                                    onCreated(createdId)
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (_: LoginRequired) {
-                                    expired()
-                                } catch (e: Exception) {
-                                    error = "Не удалось создать сегмент (${Failure.of(e).message})."
-                                    saving = false
+                                var createdId: String? = null
+                                val saved = edit.save("Не удалось создать сегмент") { form ->
+                                    if (demo) return@save null
+                                    val id = item.activityId
+                                    val refused = ActivityApi.checkSegments(id, form.csrf, startIndex, endIndex).reason
+                                    if (!refused.isNullOrBlank()) return@save refused
+                                    createdId = ActivityApi.createSegment(id, form.csrf, name, startIndex, endIndex,
+                                        if (privateSegment) form.athleteId else null)
+                                    null
                                 }
+                                if (saved) onCreated(createdId)
                             }
                         }
                     ) { Text("Создать", fontWeight = FontWeight.Bold) }
                 }
                 HorizontalDivider()
-                if ((data == null && error == null) || saving) {
+                if ((data == null && edit.error == null) || edit.saving) {
                     LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
                 }
-                error?.let { msg ->
+                edit.error?.let { msg ->
                     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(msg, color = MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f))
-                        if (data == null) TextButton(onClick = { reloadKey++ }) { Text("Повторить") }
+                        if (data == null) TextButton(onClick = { edit.form.reload() }) { Text("Повторить") }
                     }
-                }
-                warning?.let { msg ->
-                    Text(msg, color = Orange, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
                 }
                 if (streams == null || streams.points.size < 2) return@Column
 
@@ -417,13 +341,13 @@ internal fun CreateSegmentScreen(
                         value = name,
                         onValueChange = { name = it },
                         label = "Название сегмента",
-                        enabled = !saving,
+                        enabled = !edit.saving,
                         isError = name.isBlank()
                     )
 
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text("Приватный сегмент", Modifier.weight(1f), fontSize = 14.sp)
-                        Switch(checked = privateSegment, onCheckedChange = { privateSegment = it }, enabled = !saving)
+                        Switch(checked = privateSegment, onCheckedChange = { privateSegment = it }, enabled = !edit.saving)
                     }
 
                     val segDistM = ((streams.distance.getOrNull(endIndex) ?: 0.0) - (streams.distance.getOrNull(startIndex) ?: 0.0)).coerceAtLeast(0.0)
@@ -446,7 +370,7 @@ internal fun CreateSegmentScreen(
                             endIndex = nextEnd
                         },
                         valueRange = 0f..lastIndex.toFloat(),
-                        enabled = !saving,
+                        enabled = !edit.saving,
                         colors = SliderDefaults.colors(
                             thumbColor = Orange,
                             activeTrackColor = Orange,
@@ -459,8 +383,8 @@ internal fun CreateSegmentScreen(
                     TrimControlRow(
                         label = "Старт",
                         valueText = formatDistanceMeters(startDistM),
-                        canMinus = !saving && startIndex > 0,
-                        canPlus = !saving && startIndex + 1 < endIndex,
+                        canMinus = !edit.saving && startIndex > 0,
+                        canPlus = !edit.saving && startIndex + 1 < endIndex,
                         onMinus = {
                             frozenWindow = null
                             startIndex = (startIndex - 1).coerceAtLeast(0)
@@ -476,8 +400,8 @@ internal fun CreateSegmentScreen(
                     TrimControlRow(
                         label = "Финиш",
                         valueText = formatDistanceMeters(endDistM),
-                        canMinus = !saving && endIndex - 1 > startIndex,
-                        canPlus = !saving && endIndex < lastIndex,
+                        canMinus = !edit.saving && endIndex - 1 > startIndex,
+                        canPlus = !edit.saving && endIndex < lastIndex,
                         onMinus = {
                             frozenWindow = null
                             endIndex = (endIndex - 1).coerceAtLeast(startIndex + 1)
@@ -583,45 +507,21 @@ internal fun EditMapVisibilityScreen(
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
-    val scope = rememberCoroutineScope()
-    var reloadKey by remember { mutableIntStateOf(0) }
-    var loaded by remember { mutableStateOf<MapVisibilityData?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var saving by remember { mutableStateOf(false) }
-
-    LaunchedEffect(item.id, reloadKey) {
-        error = null
-        guarded(expired) {
-            loaded = if (demo) demoVisibilityData() else ActivityApi.loadMapVisibility(item.activityId)
-        }.onFailure { failure ->
-            if (failure !is LoginRequired) {
-                error = "Не удалось загрузить настройки видимости карты (${Failure.of(failure).message})"
-            }
-        }
+    val scope = screenScope()
+    val edit = retain("edit", item.id) {
+        TrackEditState(expired, { "Не удалось загрузить настройки видимости карты (${it.message})" }) { if (demo) demoVisibilityData() else ActivityApi.loadMapVisibility(item.activityId) }
     }
+    LoadOnce("load", item.id, edit.form.version) { edit.load() }
 
     MaterialTheme(colorScheme = WorkoutColors) {
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize()) {
-                val data = loaded
+                val data = edit.data
                 val lastIndex = ((data?.length ?: 0) - 1).coerceAtLeast(1)
-                val initialHiddenStart = remember(data) {
-                    val priv = data?.privacy ?: emptyList()
-                    var i = 0
-                    while (i < priv.size && priv[i] != 0) i++
-                    i.coerceIn(0, lastIndex)
-                }
-                val initialHiddenEnd = remember(data) {
-                    val priv = data?.privacy ?: emptyList()
-                    var i = priv.lastIndex
-                    while (i >= 0 && priv[i] != 0) i--
-                    (i + 1).coerceIn(initialHiddenStart, lastIndex + 1)
-                }
-                var hideAll by remember(data) {
-                    mutableStateOf(data != null && data.privacy.isNotEmpty() && data.privacy.all { it != 0 })
-                }
-                var visibleStart by remember(data) { mutableIntStateOf(if (hideAll) 0 else initialHiddenStart) }
-                var visibleEnd by remember(data) { mutableIntStateOf(if (hideAll) lastIndex else (initialHiddenEnd - 1).coerceAtLeast(visibleStart)) }
+                val initial = remember(data) { VisiblePart.of(data?.privacy.orEmpty(), lastIndex) }
+                var hideAll by retain("hideAll", data) { mutableStateOf(initial.hideAll) }
+                var visibleStart by retain("visibleStart", data) { mutableIntStateOf(initial.start) }
+                var visibleEnd by retain("visibleEnd", data) { mutableIntStateOf(initial.end) }
 
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = 56.dp),
@@ -630,43 +530,27 @@ internal fun EditMapVisibilityScreen(
                     BackButton(onBack)
                     Text("Видимость карты", fontSize = 19.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                     TextButton(
-                        enabled = data != null && !saving,
+                        enabled = data != null && !edit.saving,
                         onClick = {
-                            if (data == null || saving) return@TextButton
-                            saving = true
-                            error = null
                             scope.launch {
-                                guarded(expired) {
-                                    if (!demo) {
-                                        val subStreams = buildList {
-                                            if (hideAll) {
-                                                add(0..lastIndex)
-                                            } else {
-                                                if (visibleStart > 0) add(0 until visibleStart)
-                                                if (visibleEnd < lastIndex) add((visibleEnd + 1)..lastIndex)
-                                            }
-                                        }
-                                        ActivityApi.saveMapVisibility(item.activityId, data.csrf, subStreams, data.length)
-                                    }
-                                    onDone()
-                                }.onFailure { failure ->
-                                    if (failure !is LoginRequired) {
-                                        error = "Не удалось сохранить видимость карты (${Failure.of(failure).message})"
-                                        saving = false
-                                    }
+                                val part = VisiblePart(hideAll, visibleStart, visibleEnd)
+                                val saved = edit.save("Не удалось сохранить видимость карты") {
+                                    if (!demo) ActivityApi.saveMapVisibility(item.activityId, it.csrf, part.hidden(lastIndex), it.length)
+                                    null
                                 }
+                                if (saved) onDone()
                             }
                         }
                     ) { Text("Сохранить", fontWeight = FontWeight.Bold) }
                 }
                 HorizontalDivider()
-                if ((data == null && error == null) || saving) {
+                if ((data == null && edit.error == null) || edit.saving) {
                     LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
                 }
-                error?.let { msg ->
+                edit.error?.let { msg ->
                     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(msg, color = MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f))
-                        if (data == null) TextButton(onClick = { reloadKey++ }) { Text("Повторить") }
+                        if (data == null) TextButton(onClick = { edit.form.reload() }) { Text("Повторить") }
                     }
                 }
                 if (data == null || data.points.size < 2) return@Column
@@ -697,7 +581,7 @@ internal fun EditMapVisibilityScreen(
                 ) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text("Скрыть всю карту", Modifier.weight(1f), fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                        Switch(checked = hideAll, onCheckedChange = { hideAll = it }, enabled = !saving)
+                        Switch(checked = hideAll, onCheckedChange = { hideAll = it }, enabled = !edit.saving)
                     }
 
                     if (!hideAll) {
@@ -718,7 +602,7 @@ internal fun EditMapVisibilityScreen(
                                 visibleEnd = e
                             },
                             valueRange = 0f..lastIndex.toFloat(),
-                            enabled = !saving,
+                            enabled = !edit.saving,
                             colors = SliderDefaults.colors(
                                 thumbColor = Orange,
                                 activeTrackColor = Orange,
@@ -728,7 +612,7 @@ internal fun EditMapVisibilityScreen(
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(
                                 onClick = { visibleStart = 0; visibleEnd = lastIndex },
-                                enabled = !saving,
+                                enabled = !edit.saving,
                                 modifier = Modifier.weight(1f)
                             ) { Text("Показать всё") }
                         }

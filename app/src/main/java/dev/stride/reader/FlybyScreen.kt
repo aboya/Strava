@@ -71,7 +71,7 @@ private class FlybySource(private val demo: Boolean) : ReplaySource<FlybyEntry> 
         fun percent(value: Double?) = value?.let { (it * 100).toInt().coerceIn(0, 99).toString() } ?: "–"
         ReplayCell(percent(entry.correlation), Color(0xFF3ADD84), entry.correlation)
         ReplayCell(percent(entry.spatial), Color(0xFF638EFF), entry.spatial)
-        ReplayCell(entry.meters?.let { (it / 1609.344).toInt().toString() } ?: "–", Color(0xFFFF736A), .35)
+        ReplayCell(entry.meters?.let { (it / METERS_PER_MILE).toInt().toString() } ?: "–", Color(0xFFFF736A), .35)
     }
 }
 
@@ -79,15 +79,15 @@ private class FlybySource(private val demo: Boolean) : ReplaySource<FlybyEntry> 
 internal fun FlybyScreen(item: Workout, timeline: TimelineState, back: () -> Unit) {
     val demo = timeline.demo
     val ownerId = timeline.store.ownerId
-    val drawer = remember { mutableStateOf(false) }
-    var preview by remember { mutableStateOf<Runner?>(null) }
-    var attempt by remember { mutableIntStateOf(0) }
-    var runners by remember { mutableStateOf(emptyList<Runner>()) }
-    var error by remember { mutableStateOf<String?>(null) }
-    val source = remember(demo) { FlybySource(demo) }
+    val drawer = retain("drawer") { mutableStateOf(false) }
+    var preview by retain("preview") { mutableStateOf<Runner?>(null) }
+    var attempt by retain("attempt") { mutableIntStateOf(0) }
+    var runners by retain("runners") { mutableStateOf(emptyList<Runner>()) }
+    var error by retain("error") { mutableStateOf<String?>(null) }
+    val source = retain("source", demo) { FlybySource(demo) }
     val tiles = if (demo) null else rememberTileSource()
     BackHandler { if (drawer.value) drawer.value = false else back() }
-    LaunchedEffect(item.id, attempt) {
+    LoadOnce("runners.load", item.id, attempt) {
         error = null
         try {
             if (demo) {

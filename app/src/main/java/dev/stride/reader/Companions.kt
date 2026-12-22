@@ -15,7 +15,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -27,7 +26,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.CancellationException
 
 internal data class FaceLayout(val shown: Int, val step: Float, val count: Int?)
 
@@ -69,15 +67,15 @@ internal fun CompanionList(
     workout: (Workout) -> Unit,
     close: () -> Unit
 ) {
-    var loaded by remember(activityId) { mutableStateOf<List<CompanionAthlete>?>(null) }
-    var loading by remember(activityId) { mutableStateOf(!demo && activityId != null) }
-    var failed by remember(activityId) { mutableStateOf<Failure?>(null) }
-    var retry by remember(activityId) { mutableIntStateOf(0) }
+    var loaded by retain("loaded", activityId) { mutableStateOf<List<CompanionAthlete>?>(null) }
+    var loading by retain("loading", activityId) { mutableStateOf(!demo && activityId != null) }
+    var failed by retain("failed", activityId) { mutableStateOf<Failure?>(null) }
+    var retry by retain("retry", activityId) { mutableIntStateOf(0) }
 
-    LaunchedEffect(activityId, demo, retry) {
+    LoadOnce("people", activityId, demo, retry) {
         if (demo || activityId == null) {
             loading = false
-            return@LaunchedEffect
+            return@LoadOnce
         }
         loading = true
         failed = null
