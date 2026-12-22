@@ -5,6 +5,32 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class TrainingTest {
+    @Test fun rawValuesSurviveDisplayRoundingAndInvalidNeighbors() {
+        val data = TrainingPage.parse("""{"page":1,"perPage":5,"total":8,"models":[null,42,
+            {"id":"bad"},{"id":"4","start_date_local_raw":"9223372036854775807"},
+            {"id":"9","sport_type":"NewKind","activity_type_display_name":"Бег","distance_raw":1234,
+             "moving_time_raw":610,"elevation_gain_raw":17.4,"selected_tag_type":"1"}]}""", 1)
+        assertEquals(4, data.skipped.size)
+        assertEquals(2, data.next)
+        val card = data.rows.single().copy(metrics = listOf(Metric("Distance", "0.77 mi")))
+        assertEquals("9", data.stats.single().id)
+        assertEquals(true, card.race)
+        assertEquals("NewKind", card.sportCode)
+        assertNull(card.kind)
+        assertEquals(610, card.stats.movingSeconds)
+        assertEquals(17.4, card.stats.elevationGainMeters!!, 0.001)
+        assertEquals(1234.0, card.stats.distanceMeters!!, 0.001)
+        val page = ActivityStats.of(listOf(Metric(MetricLabel.DISTANCE, "1.23 км")))
+        assertEquals(1234.0, card.stats.mergePage(page).distanceMeters!!, 0.001)
+        // After a crop the page is right, and the old raw values do not come back.
+        val cropped = card.stats.mergePage(ActivityStats(distanceMeters = 900.0, elevationGainMeters = 9.0))
+        assertEquals(900.0, cropped.distanceMeters!!, 0.001)
+        assertEquals(9.0, cropped.elevationGainMeters!!, 0.001)
+        assertFalse(cropped.rawDistance || cropped.rawElevation)
+        // A fresh raw row wins over an older one.
+        assertEquals(905.0, card.stats.mergePage(ActivityStats(905.0, rawDistance = true)).distanceMeters!!, 0.001)
+    }
+
     @Test fun serverSearchKeepsTheSameFiltersAcrossPages() {
         val filter = TrainingFilter("  Лес + море & #1 ", "Run", linkedSetOf("1", "16"),
             privateOnly = true, indoor = true, gear = TrainingGear(GearKind.SHOE, "42"), order = TrainingOrder.ELEVATION)

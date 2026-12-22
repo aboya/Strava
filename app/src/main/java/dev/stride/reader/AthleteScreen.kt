@@ -284,8 +284,10 @@ internal fun AthleteScreen(layer: Layer.Athlete, state: TimelineState, expired: 
             LoadTab("profile", person.id, expired, {
                 AthleteApi.athlete(person).also {
                     overview = it
-                    layer.graph = it.graph
-                    layer.photoWorkouts = it.photoWorkouts
+                    layer.graph = it.graph?.let { graph -> graph.copy(workouts = state.workouts.rows(graph.workouts)) }
+                    layer.photoWorkouts = it.photoWorkouts.mapNotNull { (url, item) ->
+                        state.workouts.current(item)?.let { current -> url to current }
+                    }.toMap()
                     if (followState == null) followState = it.info.follow
                 }
             }) { profile ->

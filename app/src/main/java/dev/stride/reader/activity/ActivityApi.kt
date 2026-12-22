@@ -48,7 +48,7 @@ internal object ActivityApi : DetailRequests {
     override suspend fun details(item: Workout): ActivityPage {
         val html = activityHtml(requireNotNull(item.id))
         val page = withContext(Dispatchers.Default) { WorkoutHtml.details(html, item) }
-        ActivityStore.remember(listOf(page.workout))
+        ActivityStore.rememberFacts(listOf(ActivityFacts(item.activityId.value, page.reportedRace)))
         return page
     }
 
@@ -62,6 +62,8 @@ internal object ActivityApi : DetailRequests {
             desktop().xhr(JS_ACCEPT).from(TRAINING)
         }
         val result = withContext(Dispatchers.Default) { TrainingPage.parse(body, page, filter) }
+        if (result.skipped.isNotEmpty()) Debug.log("Тренировки: пропущено строк ${result.skipped.size}, " +
+            result.skipped.joinToString { "${it.parser}: ${it.reason}" })
         ActivityStore.rememberFacts(result.stats.map { ActivityFacts(it.id, it.race) })
         return result
     }
@@ -414,12 +416,14 @@ internal object ActivityApi : DetailRequests {
             .add("start_index", startIndex.toString())
             .add("end_index", endIndex.toString())
             .build()
-        // Strava answers 200 while it works on the crop, or redirects.
+        // The dump has only a 200 while Strava works on the crop. A redirect back to the form is a refusal.
         val answer = StravaClient.submit(url) {
             desktop().from(url, origin = true)
             post(body)
         }
-        if (answer is FormAnswer.Moved) answer.moved("activity.truncate") { it.encodedPath.startsWith("/activities/$activityId") }
+        if (answer is FormAnswer.Moved) answer.moved("activity.truncate") {
+            it.pathSegments.take(2) == listOf("activities", activityId.value) && it.pathSegments.getOrNull(2) != "truncate"
+        }
         val statusUrl = "$ORIGIN/activities/truncate_status".toHttpUrl().newBuilder()
             .addQueryParameter("activity_id", activityId.value)
             .build()

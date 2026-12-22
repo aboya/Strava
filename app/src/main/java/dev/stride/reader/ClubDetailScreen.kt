@@ -247,7 +247,7 @@ internal fun ClubDetailScreen(
                         }
                     }
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        val feed = club.recent.page
+                        val feed = club.recent.page?.let(state.workouts::project)
                         val failure = club.recent.section.failure
                         when {
                             failure != null && feed == null ->

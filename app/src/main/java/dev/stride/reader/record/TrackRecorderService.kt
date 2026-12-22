@@ -132,6 +132,29 @@ internal class RecordingClock(private val now: () -> Long = SystemClock::elapsed
     fun elapsedMs(): Long = counted + (since?.let { now() - it } ?: 0L)
 }
 
+// A later successful write cannot restore a point lost earlier in this recording.
+internal class FitWriteStatus {
+    var firstFailure: String? = null
+        private set
+
+    fun attempt(block: () -> Unit): IOException? = try {
+        block()
+        null
+    } catch (e: IOException) {
+        failed("Ошибка записи FIT. Часть данных могла не сохраниться.")
+        e
+    }
+
+    fun failed(reason: String) {
+        if (firstFailure == null) firstFailure = reason
+    }
+
+    fun result(finishError: String?): String? = listOfNotNull(
+        firstFailure,
+        finishError?.let { "FIT-файл не завершён: $it" }
+    ).joinToString("\n").ifBlank { null }
+}
+
 internal enum class RecordingPhase { IDLE, RECORDING, PAUSED }
 
 internal data class RecordingState(
@@ -275,7 +298,7 @@ internal class TrackRecorderService : Service() {
     private val files = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     private var fileHandle: FitFileHandle? = null
     private var fitWriter: FitWriter? = null
-    private var writeFailure: String? = null
+    private var writes = FitWriteStatus()
     @Volatile
     private var trackLog: TrackLogWriter? = null
 
@@ -403,7 +426,7 @@ internal class TrackRecorderService : Service() {
         val latest = FitStorage.findLatest(this) ?: error("Нет сохранённого FIT-файла")
         val handle = FitStorage.openForAppend(this, latest)
         closingOnError(handle) {
-            val summary = FitReader.read(handle.channel)
+            val summary = FitReader.read(handle.channel, latest.displayName)
             val writer = FitWriter(handle.channel, summary.sport, summary.startTimeMs, resumeFrom = summary)
             Opened(handle, writer, summary.sport, summary)
         }
@@ -435,12 +458,11 @@ internal class TrackRecorderService : Service() {
             val records = summary?.records.orEmpty()
             fileHandle = opened.handle
             fitWriter = opened.writer
+            writes = FitWriteStatus()
             pipeline = RecordingPipeline(mslSupported, seaLevel = seaLevel,
                 filter = if (summary != null) TrackFilter(records, summary.totalDistanceMeters) else TrackFilter())
             if (BuildConfig.DEBUG) openLogs(opened)
-            // The time between the first and the last record would count pauses (it showed 1:36:57
-            // instead of 1:16:19 on 2026-12-19).
-            val elapsed = recordsTimerMs(records)
+            val elapsed = summary?.timerMs ?: 0L
             val last = records.lastOrNull()
             withContext(Dispatchers.Main) {
                 clock.start(elapsed)
@@ -533,22 +555,14 @@ internal class TrackRecorderService : Service() {
 
     // A full disk must not take the recording down: the track goes on in memory and the screen says why
     // the file does not grow.
-    private inline fun writing(block: () -> Unit) {
-        val failure = try {
-            block()
-            null
-        } catch (e: IOException) {
-            logEvent("fit_write_failed") { mapOf("error" to e.javaClass.simpleName, "message" to e.message) }
-            "Не удалось записать точку в файл: ${e.message ?: e.javaClass.simpleName}"
-        }
-        if (failure != writeFailure) {
-            writeFailure = failure
-            TrackRecorder.update { it.copy(error = failure) }
-        }
+    private fun writing(block: () -> Unit) {
+        val error = writes.attempt(block) ?: return
+        logEvent("fit_write_failed") { mapOf("error" to error.javaClass.simpleName) }
+        TrackRecorder.update { it.copy(error = writes.firstFailure) }
     }
 
     private fun stopRecording() {
-        clock.pause()
+        val activeMs = clock.pause()
         timerJob?.cancel()
         bleCollectJob?.cancel()
         stopSensorsAndPolling()
@@ -564,7 +578,7 @@ internal class TrackRecorderService : Service() {
             logEvent("lifecycle", endMs) {
                 mapOf(
                     "event" to "stop",
-                    "elapsedMs" to stateSnap.elapsedMs,
+                    "elapsedMs" to activeMs,
                     "distanceM" to stateSnap.distanceMeters,
                     "pointsCount" to stateSnap.points.size
                 )
@@ -575,12 +589,15 @@ internal class TrackRecorderService : Service() {
                         logEvent("track_smooth", endMs) { mapOf("distanceBeforeM" to before, "distanceAfterM" to after) }
                     }
                 }
-                .onFailure { e -> logEvent("track_smooth", endMs) { mapOf("error" to e.javaClass.simpleName) } }
-            val failure = finishFile { it.finalizeFile(endMs) }
+                .onFailure { e ->
+                    writes.failed("Не удалось завершить сглаживание трека.")
+                    logEvent("track_smooth", endMs) { mapOf("error" to e.javaClass.simpleName) }
+                }
+            val failure = writes.result(finishFile { it.finalizeFile(endMs, activeMs) })
             closeLogQuietly()
             val latest = runCatching { FitStorage.findLatest(this@TrackRecorderService) }.getOrNull()
             withContext(Dispatchers.Main) {
-                showIdle(failure?.let { "FIT-файл не завершён: $it. Записанные точки сохранены, запись можно продолжить." }, latest)
+                showIdle(failure, latest, activeMs)
                 releaseWakeLock()
                 TrackRecorder.setServiceStatus(false, null)
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -589,9 +606,10 @@ internal class TrackRecorderService : Service() {
         }
     }
 
-    private fun showIdle(error: String?, latest: FitFileRef?) = TrackRecorder.update {
+    private fun showIdle(error: String?, latest: FitFileRef?, activeMs: Long? = null) = TrackRecorder.update {
         it.copy(
             phase = RecordingPhase.IDLE,
+            elapsedMs = activeMs ?: it.elapsedMs,
             currentFile = null,
             lastFile = latest ?: it.lastFile,
             connectedSensors = emptySet(),
@@ -609,7 +627,6 @@ internal class TrackRecorderService : Service() {
         val handle = fileHandle
         fitWriter = null
         fileHandle = null
-        writeFailure = null
         val steps = listOf({ writer?.let(last) }, { handle?.close() })
         return steps.mapNotNull { step -> runCatching { step() }.exceptionOrNull() }.firstOrNull()?.let { e ->
             logEvent("fit_finish_failed") { mapOf("error" to e.javaClass.simpleName, "message" to e.message) }
@@ -851,9 +868,9 @@ internal class TrackRecorderService : Service() {
         // Without a stop: the system took the service away in the middle of a recording.
         files.launch {
             if (fitWriter == null) return@launch
-            finishFile { it.flushHeaderAndCrc() }
+            val failure = writes.result(finishFile { it.flushHeaderAndCrc() })
             closeLogQuietly()
-            showIdle("Запись прервана системой. Записанные точки сохранены, запись можно продолжить.", null)
+            showIdle(failure ?: "Запись прервана системой. Запись можно продолжить.", null)
         }
         scope.cancel()
         super.onDestroy()

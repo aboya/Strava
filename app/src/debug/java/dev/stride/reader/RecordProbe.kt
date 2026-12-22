@@ -43,7 +43,7 @@ internal fun recordProbe(context: Context): Map<String, Any?> {
     val latestSummary = files.firstOrNull()?.let { ref ->
         runCatching {
             FitStorage.openForAppend(context, ref).use { handle ->
-                FitReader.read(handle.channel)
+                FitReader.read(handle.channel, ref.displayName)
             }
         }.getOrNull()
     }
@@ -60,6 +60,10 @@ internal fun recordProbe(context: Context): Map<String, Any?> {
     val activeLog = TrackRecorder.activeLogStats()
     return mapOf(
         "phase" to state.phase.name,
+        "hasRecordingError" to (state.error != null),
+        "fitTimerMs" to latestSummary?.timerMs,
+        "fitSport" to latestSummary?.sport?.name,
+        "fitTimerEvents" to latestSummary?.timerEvents?.size,
         "sport" to state.sport.name,
         "gpsPollSeconds" to sensorStore.gpsPollSeconds(),
         "serviceRunning" to TrackRecorder.serviceRunning,
@@ -479,8 +483,12 @@ internal fun replayLog(lines: Sequence<String>, mode: String): LogReplay {
     var sport = WorkoutSport.RUN
     var pollMs = 1_000L
     var sdkInt = 0
-    var accelMoving: Boolean? = null
-    var runSpeed: Double? = null
+    // Filter rows arrive after their location, sometimes after several more fixes.
+    data class Sample(val gps: dev.stride.reader.record.GpsSample, val sport: WorkoutSport, val poll: Long)
+    data class Inputs(val sensors: SensorSnapshot, val moving: Boolean?, val altitude: Double?)
+    val samples = mutableListOf<Sample>()
+    val inputs = mutableMapOf<Pair<String, Long>, Inputs>()
+    var stoppedTimerMs: Long? = null
     var originalDistance: Double? = null
     val original = mutableListOf<FixPoint>()
     val originalAltitudes = mutableListOf<Double?>()
@@ -506,10 +514,25 @@ internal fun replayLog(lines: Sequence<String>, mode: String): LogReplay {
                 obj.get("sport")?.asString?.let { s -> WorkoutSport.entries.find { it.name == s } }?.let { sport = it }
                 obj.num("gpsPollMs")?.let { pollMs = it.toLong() }
                 obj.num("sdkInt")?.let { sdkInt = it.toInt() }
+                stoppedTimerMs = null
+            }
+            "lifecycle" -> when (obj.field("event")) {
+                "stop" -> stoppedTimerMs = obj.num("elapsedMs")?.toLong()
+                "resume" -> stoppedTimerMs = null
+                "reload_settings" -> obj.num("gpsPollMs")?.let { pollMs = it.toLong() }
             }
             "filter" -> {
-                accelMoving = obj.get("accelMoving")?.takeIf { !it.isJsonNull }?.asBoolean
-                runSpeed = obj.getAsJsonObject("sensors").num("runSpeedMps")
+                val sample = obj.obj("sample")
+                val sensors = obj.obj("sensors")
+                val source = sample.field("source")
+                val time = sample.num("tsMs")?.toLong()
+                if (time != null && source != null) {
+                    inputs[source to time] = Inputs(SensorSnapshot(
+                        bikeSpeedMps = sensors.num("bikeSpeedMps"),
+                        bikeDistanceDeltaM = sensors.num("bikeDistDeltaM"),
+                        runSpeedMps = sensors.num("runSpeedMps")
+                    ), obj.flag("accelMoving"), sample.num("altM"))
+                }
                 obj.getAsJsonObject("calc").num("totalDistM")?.let { originalDistance = it }
                 val record = obj.getAsJsonObject("record")
                 val lat = record.num("lat")
@@ -553,15 +576,32 @@ internal fun replayLog(lines: Sequence<String>, mode: String): LogReplay {
                 if (force == null && decision.previous != null && decision.switched(source)) switches++
                 if (!decision.taken) continue
                 takenCounts[source] = (takenCounts[source] ?: 0) + 1
-                // The log has no geoid model output, so a fix without sea-level altitude keeps it empty, as on Android 13.
-                val trace = replay.offer(replay.sample(fix), sport, SensorSnapshot(runSpeedMps = runSpeed), accelMoving, pollMs)
-                reasons[trace.reason] = (reasons[trace.reason] ?: 0) + 1
-                splinePoints += trace.splineAdjustments.size
+                samples += Sample(replay.sample(fix), sport, pollMs)
             }
         }
     }
 
-    val filter = (pipeline ?: RecordingPipeline(RecordingPipeline.mslSupported(sdkInt))).filter
+    val replay = pipeline ?: RecordingPipeline(RecordingPipeline.mslSupported(sdkInt))
+    val fromLocations = ClimbCounter()
+    var matchedInputs = 0
+    var loggedAltitudeInputs = 0
+    for ((gps, kind, poll) in samples) {
+        // loc subtracts two truncated millisecond clocks. The service truncates their difference,
+        // so the filter timestamp can be one millisecond later for the same fix.
+        val exact = inputs.remove(gps.source to gps.timestampMs)
+        val input = exact ?: inputs.remove(gps.source to gps.timestampMs + 1L)
+        if (input != null) matchedInputs++
+        // Android can resolve MSL asynchronously with its offline model. Replay its input to the
+        // filter, retaining an independent ascent computed only from location fixes for comparison.
+        val altitude = input?.altitude?.also { loggedAltitudeInputs++ } ?: gps.altitudeMeters
+        val sample = gps.copy(timestampMs = if (exact == null && input != null) gps.timestampMs + 1L else gps.timestampMs,
+            altitudeMeters = altitude)
+        val trace = replay.offer(sample, kind, input?.sensors ?: SensorSnapshot(), input?.moving, poll)
+        if (trace.accepted != null) fromLocations.add(gps.altitudeMeters)
+        reasons[trace.reason] = (reasons[trace.reason] ?: 0) + 1
+        splinePoints += trace.splineAdjustments.size
+    }
+    val filter = replay.filter
     val seaLevel = pipeline?.seaLevel
     val replayed = filter.currentPoints()
     val fusedSorted = fused.sortedBy { it.timestampMs }
@@ -576,8 +616,12 @@ internal fun replayLog(lines: Sequence<String>, mode: String): LogReplay {
         "splinePointsUpdated" to splinePoints,
         "records" to replayed.size,
         "distanceM" to filter.totalDistanceMeters().roundToInt(),
-        "timerSeconds" to recordsTimerMs(replayed) / 1000L,
+        "timerSeconds" to (stoppedTimerMs ?: recordsTimerMs(replayed)) / 1000L,
+        "timerSource" to if (stoppedTimerMs == null) "estimated" else "stop",
         "ascentM" to ascentMeters(replayed.map { it.altitudeMeters }),
+        "ascentFromLocationsM" to fromLocations.ascentMeters.roundToInt(),
+        "matchedInputs" to matchedInputs,
+        "loggedAltitudeInputs" to loggedAltitudeInputs,
         "altitudeRecords" to replayed.count { it.altitudeMeters != null },
         "geoidSeparationM" to seaLevel?.geoidSeparationM?.roundToInt(),
         "deviationFromFusedM" to deviationFromFused(replayed.map { FixPoint(it.timestampMs, it.lat, it.lon) }, fusedSorted),

@@ -30,6 +30,7 @@ class StravaLogin(private val minter: RecaptchaMinter) {
     suspend fun signIn(account: Account, sameAccount: Boolean): Result = withContext(Dispatchers.IO) {
         if (account.email.isBlank() || account.password.isEmpty()) return@withContext Result.NEEDS_MANUAL
 
+        val expectedAccount = StravaCookies.store.account
         val csrf = fetchCsrf() ?: return@withContext Result.FAILED
 
         val otpToken = minter.mint("login_form_email") ?: return@withContext Result.FAILED
@@ -63,7 +64,7 @@ class StravaLogin(private val minter: RecaptchaMinter) {
         val cookies = jar.all()
         if (cookies.none { it.name == SESSION_COOKIE }) return@withContext Result.FAILED
         Csrf.forget()
-        StravaCookies.store.replace(cookies, sameAccount)
+        StravaCookies.store.replace(cookies, sameAccount, expectedAccount)
         Result.SUCCESS
     }
 

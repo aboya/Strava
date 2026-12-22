@@ -50,6 +50,34 @@ class CookieStoreTest {
         assertEquals("$SESSION_COOKIE=a; sp=2", copy.get(ORIGIN))
     }
 
+    @Test fun onlyASnapshotBoundToTheCurrentLoginCanBeRestored() = kotlinx.coroutines.runBlocking {
+        val dir = java.nio.file.Files.createTempDirectory("feed-owner").toFile()
+        val cache = FeedCache(dir)
+        try {
+            val store = CookieStore()
+            store.bindOwner("42")
+            val restored = CookieStore(load = store::encode)
+            val feeds = FeedStore(this, cache, session = restored)
+            cache.write(FeedType.FOLLOWING, Feed(emptyList(), athlete = "42"), System.currentTimeMillis())
+            cache.write(FeedType.MINE, Feed(emptyList(), athlete = "43"), System.currentTimeMillis())
+            assertTrue(feeds.restore(FeedType.FOLLOWING))
+            assertFalse(feeds.restore(FeedType.MINE))
+            assertEquals("42", feeds.ownerId)
+            restored.replace(emptyList(), sameAccount = true)
+            assertEquals("42", restored.owner)
+            restored.clear()
+            assertNull(restored.owner)
+            assertFalse(FeedStore(this, cache, session = restored).restore(FeedType.FOLLOWING))
+            org.junit.Assert.assertThrows(StaleSession::class.java) {
+                restored.replace(emptyList(), sameAccount = true, expectedAccount = 0)
+            }
+        } finally {
+            cache.clear()
+            dir.delete()
+        }
+        Unit
+    }
+
     @Test fun signOutAndANewLoginStartANewAccount() {
         val store = CookieStore()
         val fresh = listOf(Cookie.parse(ORIGIN.toHttpUrl(), "$SESSION_COOKIE=n; Path=/")!!)

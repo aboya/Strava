@@ -68,8 +68,30 @@ internal data class FitSummary(
     val totalDescentMeters: Double,
     val appendOffset: Long,
     val wasFinalized: Boolean,
-    val crcValid: Boolean
+    val crcValid: Boolean,
+    val timerMs: Long,
+    val timerEvents: List<TimerEvent>
 )
+
+internal data class TimerEvent(val timeMs: Long, val start: Boolean)
+
+// Count explicit intervals even without GPS reception. An interrupted writer has no final stop.
+internal class FitTimer(initial: Long = 0L) {
+    private var counted = initial
+    private var since: Long? = null
+
+    fun event(at: Long, start: Boolean, lastRecord: Long? = null) {
+        if (start) {
+            if (since != null && lastRecord != null) counted = value(lastRecord)
+            since = at
+        } else {
+            counted = value(at)
+            since = null
+        }
+    }
+
+    fun value(at: Long) = counted + (since?.let { (at - it).coerceAtLeast(0L) } ?: 0L)
+}
 
 internal object FitProtocol {
     const val HEADER_SIZE = 14
@@ -201,12 +223,13 @@ internal class FitWriter(
     private val channel: FileChannel,
     private var sport: WorkoutSport,
     private var startTimeMs: Long,
-    resumeFrom: FitSummary? = null
+    resumeFrom: FitSummary? = null,
+    resumedAtMs: Long = System.currentTimeMillis()
 ) {
     private var dataEndOffset: Long = FitProtocol.HEADER_SIZE.toLong()
     private val records = mutableListOf<FitRecord>()
     private var climb = ClimbCounter()
-    private var timerTimeMs = 0L
+    private val timer = FitTimer(resumeFrom?.timerMs ?: 0L)
     private val crc = RunningCrc(channel)
     // Records of a finalized file were smoothed when it was finalized, so a resumed run smooths only its own.
     private val smoothFrom = if (resumeFrom?.wasFinalized == true) resumeFrom.records.size else 0
@@ -221,13 +244,13 @@ internal class FitWriter(
                 ascent = resumeFrom.totalAscentMeters,
                 descent = resumeFrom.totalDescentMeters
             )
-            timerTimeMs = recordsTimerMs(records)
             dataEndOffset = resumeFrom.appendOffset
             channel.truncate(dataEndOffset)
             channel.position(dataEndOffset)
             // Re-declare event & record definitions so appended messages are self-contained.
             writeDefinition(1, 21, EVENT_FIELDS)
-            writeEventData(System.currentTimeMillis(), eventType = 0)
+            writeSport()
+            writeEventData(resumedAtMs, eventType = 0)
             writeDefinition(2, 20, RECORD_FIELDS)
             syncHeaderAndTrailerCrc(flush = true)
         } else {
@@ -236,6 +259,7 @@ internal class FitWriter(
             writeHeader(0L)
             writeDefinition(0, 0, FILE_ID_FIELDS)
             writeFileIdData(startTimeMs)
+            writeSport()
             writeDefinition(1, 21, EVENT_FIELDS)
             writeEventData(startTimeMs, eventType = 0)
             writeDefinition(2, 20, RECORD_FIELDS)
@@ -253,8 +277,6 @@ internal class FitWriter(
         writeFully(bytes)
         // Counted only once it is in the file: a full disk fails above and leaves the writer as it was.
         dataEndOffset = offset + bytes.size
-        val prev = records.lastOrNull()
-        if (prev != null) timerTimeMs += (record.timestampMs - prev.timestampMs).coerceIn(0L, 10_000L)
         climb.add(record.altitudeMeters)
         records.add(saved)
         syncHeaderAndTrailerCrc(flush = false)
@@ -295,10 +317,11 @@ internal class FitWriter(
         syncHeaderAndTrailerCrc(flush = true)
     }
 
-    fun finalizeFile(endTimeMs: Long) {
+    fun finalizeFile(endTimeMs: Long, activeMs: Long? = null) {
         channel.position(dataEndOffset)
         writeEventData(endTimeMs, eventType = 4) // stop_all
 
+        val timerTimeMs = activeMs ?: timer.value(endTimeMs)
         val elapsedMs = (endTimeMs - startTimeMs).coerceAtLeast(timerTimeMs)
         val totalDist = records.lastOrNull()?.distanceMeters ?: 0.0
         val avgSpeed = if (timerTimeMs > 0) totalDist / (timerTimeMs / 1000.0) else 0.0
@@ -397,6 +420,13 @@ internal class FitWriter(
         dataEndOffset += arr.size
     }
 
+    // Standard FIT sport message, present even if the session/lap trailer was never written.
+    private fun writeSport() {
+        writeDefinition(6, 12, listOf(FitFieldDef(0, 1, 0x00)))
+        writeFully(byteArrayOf(6, sport.fitSport.toByte()))
+        dataEndOffset += 2
+    }
+
     private fun writeEventData(timeMs: Long, eventType: Int) {
         val buf = ByteBuffer.allocate(7).order(ByteOrder.LITTLE_ENDIAN)
         buf.put(0x01.toByte()) // local 1
@@ -405,6 +435,7 @@ internal class FitWriter(
         buf.put(eventType.toByte())
         val arr = buf.array()
         writeFully(arr)
+        timer.event(timeMs, eventType == 0)
         dataEndOffset += arr.size
     }
 
@@ -560,7 +591,7 @@ internal object FitReader {
         val dataSize get() = fields.sumOf { it.size }
     }
 
-    fun read(channel: FileChannel): FitSummary {
+    fun read(channel: FileChannel, fileName: String? = null): FitSummary {
         val size = channel.size()
         require(size >= FitProtocol.HEADER_SIZE) { "FIT file too small: $size" }
         val all = ByteArray(size.toInt())
@@ -585,7 +616,16 @@ internal object FitReader {
 
         val defs = HashMap<Int, Def>()
         val records = mutableListOf<FitRecord>()
-        var sport = WorkoutSport.RUN
+        // Pre-sport-message files only have the type in their name until finalized.
+        var sport = when (fileName?.substringBeforeLast('.')?.substringAfter("Stride_")?.substringBefore('_')) {
+            "ride" -> WorkoutSport.BIKE
+            "walk" -> WorkoutSport.WALK
+            else -> WorkoutSport.RUN
+        }
+        val timer = FitTimer()
+        val events = mutableListOf<TimerEvent>()
+        var hasSportMessage = false
+        var sessionTimer: Long? = null
         var startTimeMs = 0L
         var appendOffset = headerSize.toLong()
         var wasFinalized = false
@@ -643,6 +683,25 @@ internal object FitReader {
                                 if (startTimeMs == 0L) startTimeMs = FitProtocol.fromFitTimestamp(ts)
                             }
                             off += f.size
+                        }
+                    }
+                    12, 21 -> {
+                        var off = 0
+                        var at: Long? = null
+                        var kind: Int? = null
+                        var eventType: Int? = null
+                        for (f in def.fields) {
+                            if (f.num == 253 && f.size == 4) at = FitProtocol.fromFitTimestamp(dataBuf.getInt(off).toLong() and 0xFFFFFFFFL)
+                            if (f.num == 0 && f.size == 1) kind = dataBuf.get(off).toInt() and 0xff
+                            if (f.num == 1 && f.size == 1) eventType = dataBuf.get(off).toInt() and 0xff
+                            off += f.size
+                        }
+                        if (def.globalMesg == 12 && kind != null) {
+                            sport = WorkoutSport.fromFitSport(kind)
+                            hasSportMessage = true
+                        } else if (def.globalMesg == 21 && kind == 0 && at != null && eventType in listOf(0, 1, 4)) {
+                            events += TimerEvent(at, eventType == 0)
+                            timer.event(at, eventType == 0, records.lastOrNull()?.timestampMs)
                         }
                     }
                     20 -> { // record
@@ -707,6 +766,9 @@ internal object FitReader {
                         wasFinalized = true
                         var off = 0
                         for (f in def.fields) {
+                            if (def.globalMesg == 18 && f.num == 8 && f.size == 4) {
+                                sessionTimer = dataBuf.getInt(off).toLong() and 0xFFFFFFFFL
+                            }
                             if ((def.globalMesg == 18 && f.num == 5 || def.globalMesg == 19 && f.num == 25) && f.size == 1) {
                                 sport = WorkoutSport.fromFitSport(dataBuf.get(off).toInt() and 0xFF)
                             }
@@ -734,7 +796,10 @@ internal object FitReader {
             totalDescentMeters = climb.descentMeters,
             appendOffset = appendOffset,
             wasFinalized = wasFinalized,
-            crcValid = crcValid
+            crcValid = crcValid,
+            timerMs = sessionTimer?.takeIf { hasSportMessage } ?: if (events.isEmpty()) recordsTimerMs(records)
+                else timer.value(records.lastOrNull()?.timestampMs ?: startTimeMs),
+            timerEvents = events
         )
     }
 }

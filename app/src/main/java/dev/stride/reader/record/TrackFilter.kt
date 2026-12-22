@@ -70,9 +70,9 @@ internal class MslAltitude {
     }
 }
 
-/** Timer time stored in a FIT file: gaps longer than 10 s (pauses) count as 10 s, as [FitWriter] does. */
+/** Estimate for old data without timer events. A long gap cannot establish any active time. */
 internal fun recordsTimerMs(records: List<FitRecord>): Long =
-    records.zipWithNext { a, b -> (b.timestampMs - a.timestampMs).coerceIn(0L, 10_000L) }.sum()
+    records.zipWithNext { a, b -> (b.timestampMs - a.timestampMs).takeIf { it in 1L..10_000L } ?: 0L }.sum()
 
 internal data class SensorSnapshot(
     val heartRate: Int? = null,

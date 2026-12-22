@@ -72,16 +72,34 @@ internal class FeedStore(
     private val scope: CoroutineScope,
     private val cache: FeedCache?,
     private val clock: () -> ZonedDateTime = ZonedDateTime::now,
+    private val session: CookieStore? = null,
     private val load: suspend (FeedType, Cursor?) -> Feed = ActivityApi::feed
 ) {
+    val workouts = WorkoutRepository()
     val tabs = FeedType.entries.map(::FeedTab)
     var selected by mutableIntStateOf(0)
     val tab get() = tabs[selected]
     val offline get() = cache == null
     // The calendar is the tab after the feeds. The feed tab chosen before stays selected under it.
-    val calendar = CalendarState(cache == null)
+    val calendar = CalendarState(cache == null, workouts)
     var calendarOpen by mutableStateOf(false)
-    val ownerId get() = tabs.firstNotNullOfOrNull { it.feed?.athlete }
+    val ownerId get() = get(FeedType.FOLLOWING).feed?.athlete ?: get(FeedType.MINE).feed?.athlete
+    private var generation = 0
+
+    private suspend fun fetch(type: FeedType, cursor: Cursor?): Feed {
+        val expected = generation
+        val account = session?.account
+        val requestedAt = workouts.revision
+        val result = load(type, cursor)
+        if (generation != expected || account != session?.account) throw StaleSession()
+        if (type == FeedType.FOLLOWING && cursor == null) {
+            if (ownerId != null && result.athlete != ownerId) workouts.clear()
+            session?.bindOwner(result.athlete)
+        } else if (ownerId != null && result.athlete != ownerId) {
+            throw MarkupError("feed", "owner")
+        }
+        return workouts.received(result, requestedAt)
+    }
 
     fun statsFor(id: String): AthleteStats? = tabs
         .filter { it.feed?.athlete == id && it.feed?.athleteStats != null }
@@ -93,11 +111,16 @@ internal class FeedStore(
     suspend fun restore(type: FeedType): Boolean {
         val tab = get(type)
         if (tab.feed == null && cache != null) {
+            val expected = generation
+            val account = session?.account
             val snapshot = withContext(Dispatchers.IO) { cache.read(type) }
-            if (snapshot != null && tab.feed == null) {
-                tab.feed = Feed(snapshot.workouts, snapshot.next, athlete = snapshot.athlete, athleteStats = snapshot.athleteStats)
+            if (expected != generation || account != session?.account) return false
+            val owner = ownerId ?: session?.owner
+            if (snapshot != null && tab.feed == null && owner != null && snapshot.athlete == owner &&
+                (session == null || session.owner == owner)) {
+                tab.feed = Feed(workouts.rows(snapshot.workouts), snapshot.next, athlete = snapshot.athlete, athleteStats = snapshot.athleteStats)
                 tab.savedAt = snapshot.savedAt
-                tab.week = snapshot.week
+                tab.week = snapshot.week?.let(workouts::project)
             }
         }
         return tab.feed != null
@@ -113,7 +136,7 @@ internal class FeedStore(
         tab.refreshing = true
         tab.failed = null
         try {
-            val fresh = load(tab.type, null)
+            val fresh = fetch(tab.type, null)
             if (tab.feed != null && tab.feed?.athlete != fresh.athlete) {
                 tab.clearWeek()
                 calendar.clear()
@@ -170,9 +193,9 @@ internal class FeedStore(
         val current = tab.feed ?: return
         try {
             loadFeedSince(tab.type, current, cutoff, onPage = { updated ->
-                tab.feed = updated
+                tab.feed = workouts.project(updated)
                 save(tab)
-            }, load = load)
+            }, load = ::fetch)
         } catch (e: CancellationException) {
             throw e
         } catch (e: LoginRequired) {
@@ -194,7 +217,7 @@ internal class FeedStore(
         mine.weekFailed = false
         mine.weekJob = scope.launch {
             try {
-                mine.week = weekHistory(window)
+                mine.week = workouts.project(weekHistory(window))
                 save(mine)
             } catch (e: CancellationException) {
                 throw e
@@ -224,7 +247,7 @@ internal class FeedStore(
         tab.job = scope.launch {
             quietly(expired) {
                 try {
-                    val page = load(tab.type, cursor)
+                    val page = fetch(tab.type, cursor)
                     // A refresh in between replaces the feed and cancels this request.
                     tab.feed = (tab.feed ?: before).append(page)
                     save(tab)
@@ -286,6 +309,8 @@ internal class FeedStore(
     }
 
     fun clear() {
+        generation++
+        workouts.clear()
         for (tab in tabs) {
             tab.job?.cancel()
             tab.clearWeek()

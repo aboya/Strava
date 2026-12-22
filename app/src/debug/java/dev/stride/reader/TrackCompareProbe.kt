@@ -180,14 +180,24 @@ internal suspend fun trackCompareProbe(context: Context, offset: Int, peer: Stri
 internal fun trackSmoothProbe(context: Context, offset: Int, send: Boolean): Map<String, Any?> {
     val ref = FitStorage.listFiles(context, limit = (offset + 1).coerceAtLeast(10)).getOrNull(offset) ?: throw BadProbe("offset")
     return FitStorage.openForAppend(context, ref).use { handle ->
-        val summary = FitReader.read(handle.channel)
+        val summary = FitReader.read(handle.channel, ref.displayName)
         if (!summary.wasFinalized) throw BadProbe("not_finalized")
         val smoothed = smoothRecords(summary.records, summary.sport)
         val moved = summary.records.zip(smoothed) { a, b -> GeoMath.distanceMeters(a.lat, a.lon, b.lat, b.lon) }.sorted()
         if (send) {
             val writer = FitWriter(handle.channel, summary.sport, summary.startTimeMs)
-            smoothed.forEach { writer.appendRecord(it.copy(fileOffset = -1L)) }
-            writer.finalizeFile(smoothed.last().timestampMs)
+            val events = summary.timerEvents.drop(1).dropLast(1).iterator()
+            var event = if (events.hasNext()) events.next() else null
+            for (record in smoothed) {
+                while (event != null && event.timeMs <= record.timestampMs) {
+                    writer.writeTimerEvent(event.timeMs, event.start)
+                    event = if (events.hasNext()) events.next() else null
+                }
+                writer.appendRecord(record.copy(fileOffset = -1L))
+            }
+            event?.let { writer.writeTimerEvent(it.timeMs, it.start) }
+            events.forEach { writer.writeTimerEvent(it.timeMs, it.start) }
+            writer.finalizeFile(summary.timerEvents.lastOrNull()?.timeMs ?: smoothed.last().timestampMs, summary.timerMs)
         }
         val check = if (send) FitReader.read(handle.channel) else null
         mapOf(

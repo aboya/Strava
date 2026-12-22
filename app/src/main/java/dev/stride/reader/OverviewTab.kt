@@ -96,7 +96,7 @@ internal fun OverviewTab(profile: AthleteOverview, layer: Layer.Athlete, state: 
         guarded(expired) {
             val current = requireNotNull(layer.graph)
             val result = if (choice == current.choice) current else AthleteApi.interval(layer.person, current, choice)
-            layer.graph = result
+            layer.graph = result.copy(workouts = state.workouts.rows(result.workouts))
             profile.missingWindow(result)?.let { missing ->
                 val adjacent = AthleteApi.interval(layer.person, result, missing)
                 layer.graph = layer.graph?.withBarsFrom(adjacent)

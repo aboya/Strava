@@ -92,7 +92,7 @@ internal object CalendarParser {
 }
 
 // The shown month and the years loaded in this run. Kept in memory only.
-internal class CalendarState(private val offline: Boolean) {
+internal class CalendarState(private val offline: Boolean, private val workouts: WorkoutRepository = WorkoutRepository()) {
     var month by mutableStateOf(YearMonth.now())
     val years = mutableStateMapOf<Int, CalendarYear>()
     var loading by mutableStateOf(false)
@@ -118,7 +118,7 @@ internal class CalendarState(private val offline: Boolean) {
 
     // The race mark follows ActivityStore. The name is shown at once, the year is asked again.
     fun edited(id: String, changes: Changes) = change { entries ->
-        entries.map { if (it.id == id) it.copy(name = changes.name.trim()) else it }
+        entries.map { if (it.id == id) it.copy(name = changes.name.trim(), sport = Sport.label(changes.sport)) else it }
     }
 
     fun removed(id: String) = change { entries -> entries.filterNot { it.id == id } }
@@ -140,7 +140,9 @@ internal class CalendarState(private val offline: Boolean) {
         loading = true
         failed = false
         try {
-            years[year] = ActivityApi.calendar(year)
+            val data = ActivityApi.calendar(year)
+            if (request != token) return
+            years[year] = workouts.project(data)
             checked[year] = SystemClock.elapsedRealtime()
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -155,6 +157,7 @@ internal class CalendarState(private val offline: Boolean) {
     }
 
     fun clear() {
+        request++
         years.clear()
         checked.clear()
         month = YearMonth.now()

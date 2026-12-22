@@ -187,8 +187,10 @@ private fun LayerScreen(session: Session, state: TimelineState, layer: Layer) {
                 // The workout below may be loading the same page right now.
                 if (page.version == 0 && state.detailLoading[id] == true) return@LoadOnce
                 val opened = layer.workout
+                val version = state.workouts.version(opened)
                 page.load(session::expired) {
-                    state.applyPageDetails(opened, dev.stride.reader.activity.ActivityApi.details(opened).workout)
+                    val details = dev.stride.reader.activity.ActivityApi.details(opened)
+                    if (state.workouts.version(opened) == version) state.applyPageDetails(opened, details.workout)
                 }
             }
             val loadingComments = detailBusy || page.loading
@@ -478,7 +480,9 @@ private fun FeedList(session: Session, state: TimelineState, bottomBar: Boolean 
     }
     val query = view.query
     val feed = tab.feed
-    val workouts = remember(query, feed, favorites) { feed?.filteredWorkouts(query, favorites).orEmpty() }
+    val workouts by remember(query, feed, favorites, store) {
+        derivedStateOf { feed?.let(store.workouts::project)?.filteredWorkouts(query, favorites).orEmpty() }
+    }
     // Keep a reader at the top when refresh prepends new entries.
     val first by rememberUpdatedState(workouts.firstOrNull()?.id)
     LaunchedEffect(view) {

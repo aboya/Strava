@@ -59,7 +59,7 @@ class Session(private val app: Context) {
         private set
     var message by mutableStateOf("")
         private set
-    private val live = FeedStore(scope, FeedCache(java.io.File(app.cacheDir, "feed")))
+    private val live = FeedStore(scope, FeedCache(java.io.File(app.cacheDir, "feed")), session = StravaCookies.store)
     // The sample screen swaps in its own offline store.
     internal var feeds by mutableStateOf(live)
         private set
@@ -168,8 +168,11 @@ class Session(private val app: Context) {
         loading = true
         screen = Screen.AUTH
         scope.launch {
-            val result = signIn(account, sameAccount = false)
-            autoSigningIn = false
+            val result = try {
+                signIn(account, sameAccount = false)
+            } finally {
+                autoSigningIn = false
+            }
             if (screen != Screen.AUTH) return@launch
             when (result) {
                 StravaLogin.Result.SUCCESS -> {
@@ -255,14 +258,16 @@ class Session(private val app: Context) {
     // on their own and hold nothing up.
     fun refresh(instant: Boolean = false) {
         val current = ++navigation
+        if (!instant) live.clear()
         show(live)
         screen = Screen.CHECK
         loading = true
         live.selected = live.tabs.indexOfFirst { it.type == FeedType.FOLLOWING }
         scope.launch {
             val tab = live[FeedType.FOLLOWING]
-            if (live.restore(FeedType.FOLLOWING) && instant && current == navigation) screen = Screen.FEED
-            if (instant) refreshOwn()
+            if (instant && live.restore(FeedType.FOLLOWING) && current == navigation) screen = Screen.FEED
+            if (current != navigation) return@launch
+            if (instant) refreshOwn(current)
             try {
                 live.refresh(tab)
                 if (current != navigation) return@launch
@@ -271,7 +276,7 @@ class Session(private val app: Context) {
                 loading = false
                 lastChecked = SystemClock.elapsedRealtime()
                 screen = Screen.FEED
-                if (!instant) refreshOwn()
+                if (!instant) refreshOwn(current)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: LoginRequired) {
@@ -286,10 +291,11 @@ class Session(private val app: Context) {
         }
     }
 
-    private suspend fun refreshOwn() {
-        live.restore(FeedType.MINE)
-        val current = navigation
-        live.refreshInBackground(live[FeedType.MINE], { if (current == navigation) expired() })
+    private fun refreshOwn(current: Int) {
+        scope.launch {
+            live.restore(FeedType.MINE)
+            if (current == navigation) live.refreshInBackground(live[FeedType.MINE], { if (current == navigation) expired() })
+        }
     }
 
     fun expired() {

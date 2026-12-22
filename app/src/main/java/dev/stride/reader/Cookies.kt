@@ -38,7 +38,19 @@ internal class CookieStore(
     // are unknown. The first Set-Cookie with its name replaces it.
     private class Kept(val cookie: Cookie, val imported: Boolean)
 
+    private var boundOwner: String? = null
     private val kept by lazy { load()?.let(::decode).orEmpty().toMutableList() }
+
+    // Only the authenticated dashboard can establish which account owns disk snapshots.
+    val owner: String? get() = synchronized(this) { kept; boundOwner }
+    fun bindOwner(id: String?) {
+        synchronized(this) {
+            kept
+            if (id == boundOwner) return
+            boundOwner = id
+        }
+        changed()
+    }
     @Volatile override var epoch = 0
         private set
     @Volatile override var account = 0
@@ -68,9 +80,11 @@ internal class CookieStore(
     }
 
     /** A login without the WebView. [sameAccount] keeps the answers that are still on their way. */
-    fun replace(cookies: List<Cookie>, sameAccount: Boolean) {
+    fun replace(cookies: List<Cookie>, sameAccount: Boolean, expectedAccount: Int? = null) {
         synchronized(this) {
+            if (expectedAccount != null && account != expectedAccount) throw StaleSession()
             kept.clear()
+            if (!sameAccount) boundOwner = null
             cookies.forEach { put(Kept(it, false)) }
             epoch++
             if (!sameAccount) account++
@@ -84,6 +98,7 @@ internal class CookieStore(
         if (fresh.none { it.name == SESSION_COOKIE }) return false
         synchronized(this) {
             kept.clear()
+            boundOwner = null
             fresh.distinctBy { it.name }.forEach { kept += Kept(it, true) }
             epoch++
             account++
@@ -101,6 +116,7 @@ internal class CookieStore(
     fun clear() {
         synchronized(this) {
             kept.clear()
+            boundOwner = null
             epoch++
             account++
         }
@@ -108,7 +124,7 @@ internal class CookieStore(
     }
 
     fun encode(): String = synchronized(this) {
-        JsonArray().apply {
+        val cookies = JsonArray().apply {
             kept.forEach { item ->
                 add(JsonObject().apply {
                     addProperty("name", item.cookie.name)
@@ -122,10 +138,21 @@ internal class CookieStore(
                     addProperty("imported", item.imported)
                 })
             }
+        }
+        JsonObject().apply {
+            boundOwner?.let { addProperty("owner", it) }
+            add("cookies", cookies)
         }.toString()
     }
 
-    private fun decode(json: String): List<Kept> = JsonParser.parseString(json).asJsonArray.map { row ->
+    private fun decode(json: String): List<Kept> {
+        val root = JsonParser.parseString(json)
+        boundOwner = root.asObj.id("owner")
+        // Older versions saved just the array. Require one fresh dashboard before restoring a cache.
+        return (root.asList ?: root.asObj.array("cookies") ?: return emptyList()).map(::decodeCookie)
+    }
+
+    private fun decodeCookie(row: com.google.gson.JsonElement): Kept {
         val item = row.asJsonObject
         val domain = item["domain"].asString
         val cookie = Cookie.Builder().name(item["name"].asString).value(item["value"].asString)
@@ -133,7 +160,7 @@ internal class CookieStore(
         if (item["hostOnly"].asBoolean) cookie.hostOnlyDomain(domain) else cookie.domain(domain)
         if (item["secure"].asBoolean) cookie.secure()
         if (item["httpOnly"].asBoolean) cookie.httpOnly()
-        Kept(cookie.build(), item["imported"].asBoolean)
+        return Kept(cookie.build(), item["imported"].asBoolean)
     }
 }
 

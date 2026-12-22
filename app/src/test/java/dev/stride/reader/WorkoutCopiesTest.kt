@@ -75,6 +75,34 @@ class WorkoutCopiesTest {
         copies().forEach { assertEquals(known.copy(kudos = 5, canLike = false), it) }
     }
 
+    @Test fun oneMutationUpdatesRetainedDetailsAndLateResponses() = check {
+        val oldPage = ActivityPage(run, editable = true)
+        val late = Feed(listOf(run.copy(position = Position(500, 33))))
+        var mutations = 0
+        state.replace(run) { mutations++; it.copy(kudos = it.kudos + 1) }
+        assertEquals(1, mutations)
+        val changes = Changes("Вечер", "", "", "only_me", null, setOf("Race"), "Ride")
+        state.edited(run, run.copy(title = "Вечер", sport = "Велосипед", race = true), changes)
+        assertEquals(Sport.RIDE, state.workouts.current(oldPage.workout)!!.kind)
+        val card = state.workouts.project(late).workouts.single()
+        assertEquals(4, card.kudos)
+        assertEquals("Вечер", card.title)
+        assertEquals(Position(500, 33), card.position)
+        state.remove(run)
+        assertTrue(state.workouts.project(late).workouts.isEmpty())
+        assertNull(state.workouts.current(oldPage.workout))
+    }
+
+    @Test fun anOlderResponseCannotUndoAChangeButTheNextRefreshUpdatesCounters() = check {
+        val repo = state.workouts
+        val pending = repo.revision
+        state.applyPageDetails(run, run.copy(gear = "Shoes", kudos = 7))
+        assertEquals(7, repo.received(Feed(listOf(run)), pending).workouts.single().kudos)
+        val fresh = run.copy(title = "Evening", kudos = 10)
+        repo.received(Feed(listOf(fresh)), repo.revision)
+        assertEquals(fresh.copy(gear = "Shoes"), repo.current(run))
+    }
+
     @Test fun deletionLeavesNoCopyAndClosesOnlyItsScreens() = check {
         state.remove(run)
         state.close(detail)

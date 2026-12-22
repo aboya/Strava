@@ -28,16 +28,16 @@ internal class StaleSession : CancellationException("Another session")
  * Only the caller knows which redirect means success, so it names the target itself.
  */
 internal sealed interface FormAnswer {
-    data class Moved(val target: HttpUrl) : FormAnswer
+    data class Moved(val target: HttpUrl, val status: Int) : FormAnswer
     data class Page(val html: String) : FormAnswer
 }
 
 // Strava did not take the form: it answered with a page, or led somewhere else than after a success.
 internal class FormRejected(val form: String, val reason: String) : IOException("$form: $reason")
 
-internal fun FormAnswer.moved(form: String, expected: (HttpUrl) -> Boolean): HttpUrl = when (this) {
+internal fun FormAnswer.moved(form: String, status: Int = 302, expected: (HttpUrl) -> Boolean): HttpUrl = when (this) {
     is FormAnswer.Page -> throw FormRejected(form, "page")
-    is FormAnswer.Moved -> target.takeIf { Navigation.allowed(it.toString()) && expected(it) }
+    is FormAnswer.Moved -> target.takeIf { this.status == status && Navigation.allowed(it.toString()) && expected(it) }
         ?: throw FormRejected(form, "redirect")
 }
 
@@ -154,7 +154,7 @@ internal object StravaClient {
     internal suspend fun submit(url: String, client: OkHttpClient? = null,
                                 configure: Request.Builder.() -> Unit = {}): FormAnswer =
         executeRequest(url, client, allowRedirect = true, configure = configure) { response, target ->
-            if (response.isRedirect) FormAnswer.Moved(target ?: throw FormRejected("redirect", "no target"))
+            if (response.isRedirect) FormAnswer.Moved(target ?: throw FormRejected("redirect", "no target"), response.code)
             else FormAnswer.Page(requireNotNull(response.body).string().also(Csrf::capture))
         }
 

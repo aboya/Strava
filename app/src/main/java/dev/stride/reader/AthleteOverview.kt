@@ -186,7 +186,7 @@ internal object AthleteParser {
         return Workout(key, info.name.takeIf { owner == id } ?: "Спортсмен",
             activity.field("name") ?: "Тренировка", Sport.labels[sport] ?: sport.ifBlank { "Тренировка" },
             date.orEmpty(), emptyList(), 0, 0, avatar = info.avatar.takeIf { owner == id }, athleteId = owner,
-            elapsedSeconds = activity.field("elapsed_time")?.toIntOrNull())
+            elapsedSeconds = activity.field("elapsed_time")?.toIntOrNull(), sportCode = sport.ifBlank { null })
     }
 
     // Rails returns jQuery replacements. Decode only the named HTML string literals.

@@ -42,7 +42,8 @@ internal data class ActivityPage(val workout: Workout, val editable: Boolean, va
                             val matched: MatchedRuns? = null,
                             val elevationSource: String? = null,
                             // Sections of the page that could not be read.
-                            val issues: List<MarkupIssue> = emptyList())
+                            val issues: List<MarkupIssue> = emptyList(),
+                            val reportedRace: Boolean? = null)
 
 internal class StreamHeaders(private val csrf: String) {
     val token: String get() = csrf
@@ -212,14 +213,17 @@ internal object WorkoutHtml {
         val scripts = page.select("script").map { it.data() }
         val map = item.mapUrl ?: scripts.firstNotNullOfOrNull { staticMap.find(it)?.groupValues?.get(1) }
         val social = section("social") { props("ADPKudosAndComments")?.let { item.withSocial(it) } } ?: item
+        val reportedRace = race(scripts)
+        val pageMetrics = section("stats") { stats(page) }.orEmpty()
         val workout = social.copy(title = title, mapUrl = map,
             description = page.select(".activity-description-container .content p").joinToString("\n") { it.wholeText().trim() },
             gear = section("gear") { gear(page) }.orEmpty(),
             device = item.device.ifBlank { page.selectFirst(".device-section .device")?.text().orEmpty() },
             photos = section("media") { Photo.parseList(props("MediaThumbnailList")?.get("items")) }.orEmpty()
                 .ifEmpty { item.photos },
-            metrics = section("stats") { stats(page) }.orEmpty().ifEmpty { item.metrics },
-            race = race(scripts) ?: item.race)
+            metrics = pageMetrics.ifEmpty { item.metrics },
+            numbers = if (pageMetrics.isEmpty()) item.numbers else item.stats.mergePage(ActivityStats.of(pageMetrics)),
+            race = reportedRace ?: item.race)
         return ActivityPage(workout,
             editable = workout.mine && item.id != null &&
                 page.select("a[href]").any { it.attr("href") == "/activities/${item.id}/edit" },
@@ -234,7 +238,7 @@ internal object WorkoutHtml {
             start = section("start") { start(scripts, item.id) },
             matched = section("matched") { MatchedRuns.parse(scripts) },
             elevationSource = section("elevation") { props("CorrectElevation").field("activeSource") },
-            issues = issues.items)
+            issues = issues.items, reportedRace = reportedRace)
     }
 
     private val activityHref = Regex("""^/activities/([1-9][0-9]{0,19})(?:[/?#]|$)""")

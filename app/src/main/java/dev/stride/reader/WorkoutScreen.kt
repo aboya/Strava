@@ -120,7 +120,8 @@ internal fun WorkoutScreen(
     saved: (Workout, Changes) -> Unit
 ) {
     var attempt by retain("attempt") { mutableIntStateOf(0) }
-    val load = retain("load", attempt) { DetailLoad() }
+    val version = timeline.workouts.version(item)
+    val load = retain("load", attempt, version) { DetailLoad() }
     val scope = screenScope()
     val snackbar = retain("snackbar") { SnackbarHostState() }
     val panes = retain("panes") { Panes<WorkoutPane>(scope, if (mapFirst) WorkoutPane.Map(direct = true) else null) }
@@ -146,16 +147,20 @@ internal fun WorkoutScreen(
         val id = item.id
         if (!demo && id != null) timeline.setDetailLoading(id, true)
         try {
-            guarded(expired) { if (demo) load.demo(item) else load.load(item, fresh) }
+            guarded(expired) {
+                if (demo) load.demo(item) else load.load(item, { page ->
+                    if (timeline.workouts.version(item) == version) fresh(page)
+                })
+            }
         } finally {
             if (!demo && id != null) timeline.setDetailLoading(id, false, failed = load.failed)
         }
     }
 
-    val page = load.page
+    // Demo workouts have no ID to share changes by: the card itself has the latest like, comment or edit.
+    val activity = timeline.workouts.current(load.page?.workout?.takeIf { item.id != null } ?: item) ?: return
+    val page = load.page?.copy(workout = activity)
     val failed = load.failed
-    val activity = page?.workout?.copy(kudos = item.kudos, comments = item.comments, liked = item.liked,
-        canLike = item.canLike, thread = item.thread.ifEmpty { page.workout.thread }) ?: item
     val exportGpx = rememberGpxExport({ scope.launch { snackbar.showSnackbar(it) } }) {
         val currentPage = page ?: return@rememberGpxExport
         actions.exportGpx(currentPage, activity.title, context::saveAndOpenGpx)
@@ -259,7 +264,7 @@ internal fun WorkoutScreen(
                         photos = if (!mediaChanged) activity.photos else activity.photos.filter { photo ->
                             changes.media.any { it.id == photo.mediaId }
                         },
-                        sport = Sport.labels[changes.sport] ?: changes.sport,
+                        sport = Sport.labels[changes.sport] ?: changes.sport, sportCode = changes.sport,
                         gear = if (changes.sport in shoeSports) shoe ?: activity.gear else if (activity.usesShoes) "" else activity.gear,
                         race = changes.race
                     )

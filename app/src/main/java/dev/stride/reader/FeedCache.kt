@@ -57,7 +57,7 @@ internal class FeedCache(private val dir: File) {
         // So is the parser version: a refresh replaces only the first page, older ones stay as parsed.
         private val layout = layoutOf(Snapshot::class.java, AthleteStats::class.java, Workout::class.java, Metric::class.java, Photo::class.java,
             Comment::class.java, Person::class.java, Challenge::class.java, Position::class.java, Cursor::class.java,
-            Award::class.java, Highlight::class.java, WeekHistory::class.java, TrainingStat::class.java)
+            Award::class.java, Highlight::class.java, WeekHistory::class.java, TrainingStat::class.java, ActivityStats::class.java)
         val schema = "parser${FeedParser.VERSION};$layout".hashCode()
     }
 }

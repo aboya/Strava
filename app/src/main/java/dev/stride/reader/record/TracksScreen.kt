@@ -39,6 +39,21 @@ import kotlin.math.roundToInt
 
 internal data class RunSplit(val lap: Int, val durationMs: Long)
 
+internal fun FitSummary.activeRecords(): List<FitRecord> {
+    if (timerEvents.isEmpty()) return records
+    val timer = FitTimer()
+    var next = 0
+    var prev: Long? = null
+    return records.map { point ->
+        while (next < timerEvents.size && timerEvents[next].timeMs <= point.timestampMs) {
+            val event = timerEvents[next++]
+            timer.event(event.timeMs, event.start, prev)
+        }
+        prev = point.timestampMs
+        point.copy(timestampMs = timer.value(point.timestampMs))
+    }
+}
+
 internal fun computeRunSplits(records: List<FitRecord>, splitMeters: Double = 1000.0): List<RunSplit> {
     if (records.size < 2) return emptyList()
     val splits = mutableListOf<RunSplit>()
@@ -131,7 +146,7 @@ internal fun TracksScreen(onBack: () -> Unit) {
         runCatching {
             withContext(Dispatchers.IO) {
                 FitStorage.openForAppend(context, ref).use { handle ->
-                    FitReader.read(handle.channel)
+                    FitReader.read(handle.channel, ref.displayName)
                 }
             }
         }.onSuccess { summary ->
@@ -295,7 +310,7 @@ private fun TrackDetailContent(
                     val mapPoints = remember(summary) { summary.records.map { geoPoint(it.lat, it.lon) } }
                     val route = remember(mapPoints) { Route(listOf(mapPoints)) }
                     val splits = remember(summary) {
-                        if (summary.sport == WorkoutSport.RUN) computeRunSplits(summary.records) else emptyList()
+                        if (summary.sport == WorkoutSport.RUN) computeRunSplits(summary.activeRecords()) else emptyList()
                     }
                     RouteMap(
                         route = route,
@@ -329,7 +344,7 @@ private fun TrackDetailContent(
 @Composable
 private fun TrackStatsCard(summary: FitSummary, modifier: Modifier = Modifier) {
     val recs = summary.records
-    val durationMs = (recs.last().timestampMs - recs.first().timestampMs).coerceAtLeast(0L)
+    val durationMs = summary.timerMs
     val distKm = summary.totalDistanceMeters / 1000.0
     val avgSpeedMps = if (durationMs > 0) summary.totalDistanceMeters / (durationMs / 1000.0) else 0.0
     val hrs = recs.mapNotNull { it.heartRate }

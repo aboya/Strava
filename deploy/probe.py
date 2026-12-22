@@ -33,7 +33,7 @@ def probe(cmd, entity=None, *, peer=None, time=None, offset=None, sports=None, s
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("cmd", choices=["activity", "streams", "athlete", "flyby", "labels", "week", "calendar",
+    parser.add_argument("cmd", choices=["refactor", "activity", "streams", "athlete", "flyby", "labels", "week", "calendar",
                                         "layout", "charts", "store", "segments", "mapsegment", "routes", "star", "mappopup", "media", "routegpx", "effortgpx",
                                         "activitygpx", "splits", "attempts", "matched", "network", "record", "recordlog", "imucheck", "recordreplay", "tracksmooth", "uploadtrack", "manual", "editactions", "challenge", "clubs", "club", "mentions", "report", "companions", "profilesettings", "gear", "notifications", "comments", "feed"])
     parser.add_argument("entity", nargs="?", help="activity, athlete, segment or route ID, year for calendar")
@@ -48,8 +48,8 @@ if __name__ == "__main__":
     parser.add_argument("--viewport", help="labels: map width x height in dp (default 400x700)")
     parser.add_argument("--offset", type=int, help="first sample, participant or effort index (zero-based)")
     options = vars(parser.parse_args())
-    if options["cmd"] != "mentions" and (options["entity"] is None) != (options["cmd"] in ("week", "segments", "routes", "network", "record", "recordlog", "imucheck", "recordreplay", "tracksmooth", "uploadtrack", "manual", "clubs", "profilesettings", "gear", "notifications", "feed")):
-        parser.error("Provide an ID or year for every command except week, segments, routes, network, record, recordlog, imucheck, recordreplay, uploadtrack, manual, clubs, mentions, profilesettings, gear, notifications and feed")
+    if options["cmd"] != "mentions" and (options["entity"] is None) != (options["cmd"] in ("refactor", "week", "segments", "routes", "network", "record", "recordlog", "imucheck", "recordreplay", "tracksmooth", "uploadtrack", "manual", "clubs", "profilesettings", "gear", "notifications", "feed")):
+        parser.error("Provide an ID or year for every command except refactor, week, segments, routes, network, record, recordlog, imucheck, recordreplay, uploadtrack, manual, clubs, mentions, profilesettings, gear, notifications and feed")
     try:
         result = probe(**options)
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:

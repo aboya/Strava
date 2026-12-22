@@ -1,5 +1,7 @@
 package dev.stride.reader
 
+import kotlin.math.abs
+
 // Labels of the summary cells. Parsers name metrics with them and the stats below read them back,
 // so a label is spelled in one place.
 internal object MetricLabel {
@@ -39,13 +41,32 @@ internal fun siteUnits(value: String) = value.replace(unit) { units.getValue(it.
  * The numbers behind the summary cells, read once from their text. Calculations use these,
  * not the labels: a changed label or unit gives null here instead of a wrong number.
  */
-internal data class ActivityStats(
+data class ActivityStats(
     val distanceMeters: Double? = null,
     val movingSeconds: Int? = null,
     val elapsedSeconds: Int? = null,
     val elevationGainMeters: Double? = null,
-    val calories: Int? = null
+    val calories: Int? = null,
+    val rawDistance: Boolean = false,
+    val rawElevation: Boolean = false
 ) {
+    // A formatted distance/elevation on the page has less precision than a raw training row. A larger
+    // difference than the rounding means that the workout changed, for example after a crop.
+    internal fun mergePage(page: ActivityStats): ActivityStats {
+        fun same(raw: Double?, shown: Double?, step: Double) = shown == null || raw != null && abs(raw - shown) <= step
+        val keepDistance = rawDistance && !page.rawDistance && same(distanceMeters, page.distanceMeters, METERS_PER_MILE / 100)
+        val keepElevation = rawElevation && !page.rawElevation && same(elevationGainMeters, page.elevationGainMeters, 1.0)
+        return ActivityStats(
+            distanceMeters = if (keepDistance) distanceMeters else page.distanceMeters ?: distanceMeters,
+            movingSeconds = page.movingSeconds ?: movingSeconds,
+            elapsedSeconds = page.elapsedSeconds ?: elapsedSeconds,
+            elevationGainMeters = if (keepElevation) elevationGainMeters else page.elevationGainMeters ?: elevationGainMeters,
+            calories = page.calories ?: calories,
+            rawDistance = keepDistance || page.rawDistance,
+            rawElevation = keepElevation || page.rawElevation
+        )
+    }
+
     companion object {
         private val number = Regex("""^\s*([0-9]+(?:[  ,][0-9]{3})*(?:[.,][0-9]+)?)\s*(\p{L}*)""")
 
@@ -77,4 +98,4 @@ internal data class ActivityStats(
     }
 }
 
-internal val Workout.stats get() = ActivityStats.of(metrics, elapsedSeconds)
+internal val Workout.stats get() = numbers ?: ActivityStats.of(metrics, elapsedSeconds)

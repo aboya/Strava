@@ -115,7 +115,7 @@ internal data class TrainingStat(
 }
 
 internal data class TrainingPage(val rows: List<Workout>, val total: Int, val next: Int?, val filteredLocally: Boolean = false,
-                                val stats: List<TrainingStat> = emptyList()) {
+                                val stats: List<TrainingStat> = emptyList(), val skipped: List<MarkupIssue> = emptyList()) {
     companion object {
         fun parse(json: String, requested: Int, filter: TrainingFilter = TrainingFilter()): TrainingPage {
             val data = JsonParser.parseString(json).asJsonObject
@@ -126,15 +126,18 @@ internal data class TrainingPage(val rows: List<Workout>, val total: Int, val ne
             val models = data.getAsJsonArray("models")
             val gear = filter.gear
             val stats = mutableListOf<TrainingStat>()
-            val rows = models.mapNotNull {
-                val row = it.asJsonObject
-                // Rides can also have an athlete_gear_id. Only bike_id identifies a bicycle.
-                if (gear != null && (row["sport_type"]?.asString != filter.effectiveSport ||
-                    row[gear.kind.field].asText != gear.id)) null
-                else workout(row, stats)
+            val issues = MarkupIssues()
+            val rows = models.mapNotNull { model ->
+                issues.row("training.row") {
+                    val row = requireNotNull(model.asObj)
+                    // Rides can also have an athlete_gear_id. Only bike_id identifies a bicycle.
+                    if (gear != null && (row.field("sport_type") != filter.effectiveSport ||
+                        row.field(gear.kind.field) != gear.id)) return@row null
+                    workout(row, stats)
+                }
             }
             val next = if (models.size() > 0 && page.toLong() * size < total) page + 1 else null
-            return TrainingPage(rows, total, next, rows.size != models.size(), stats)
+            return TrainingPage(rows, total, next, rows.size != models.size(), stats, issues.items)
         }
 
         private val clock = DateTimeFormatter.ofPattern("HH:mm")
@@ -156,21 +159,26 @@ internal data class TrainingPage(val rows: List<Workout>, val total: Int, val ne
             // Both fields come with every row of the captured pages. Without them the tag is unknown.
             val race = if (tags == null && !row.has("selected_tag_type")) null else value("selected_tag_type") in raceTags ||
                 raceTags.any { tags?.get(it)?.takeIf { v -> v.isJsonPrimitive }?.asBoolean == true }
-            stats += TrainingStat(id, sport, start, localSeconds, number("moving_time_raw")?.toLong(),
-                number("distance_raw"), race)
+            val distance = number("distance_raw")
+            val elevation = number("elevation_gain_raw")
+            val moving = number("moving_time_raw")
+            val elapsed = number("elapsed_time_raw")?.toInt()
+            val numbers = ActivityStats(distance, moving?.toInt(), elapsed, elevation,
+                rawDistance = distance != null, rawElevation = elevation != null)
             val date = local?.let { calendarDate(it.toLocalDate()) + " · " + clock.format(it) } ?: value("start_date")
             val metrics = buildList {
-                number("distance_raw")?.let {
+                distance?.let {
                     add(Metric(MetricLabel.DISTANCE, if (it < 1000) "${it.roundToInt()} м" else String.format(Locale.ROOT, "%.2f км", it / 1000)))
                 }
-                number("moving_time_raw")?.let { add(Metric(MetricLabel.MOVING, duration(it))) }
-                number("elevation_gain_raw")?.let { add(Metric(MetricLabel.ELEVATION, "${it.roundToInt()} м")) }
+                moving?.let { add(Metric(MetricLabel.MOVING, duration(it))) }
+                elevation?.let { add(Metric(MetricLabel.ELEVATION, "${it.roundToInt()} м")) }
                 number("suffer_score")?.let { add(Metric("Усилие", it.roundToInt().toString())) }
             }
             return Workout(id, "Вы", value("name").ifBlank { "Тренировка" },
                 Sport.labels[sport] ?: value("activity_type_display_name").ifBlank { sport },
                 date, metrics, 0, 0, mine = true, description = plainDescription(value("description")),
-                elapsedSeconds = value("elapsed_time_raw").toIntOrNull())
+                elapsedSeconds = elapsed, race = race, sportCode = sport.ifBlank { null }, numbers = numbers
+            ).also { stats += TrainingStat(id, sport, start, localSeconds, moving?.toLong(), distance, race) }
         }
     }
 }

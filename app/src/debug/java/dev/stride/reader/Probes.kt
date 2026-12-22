@@ -21,6 +21,7 @@ private const val PAGE_SIZE = 200
 internal suspend fun probe(arg: (String) -> String?): Map<String, Any?> {
     fun id(key: String) = arg(key)?.takeIf(flybyId::matches) ?: throw BadProbe(key)
     fun offset() = arg("offset")?.let { it.toIntOrNull()?.takeIf { n -> n >= 0 } ?: throw BadProbe("offset") } ?: 0
+    if (arg("cmd") == "refactor") return refactorProbe(requireNotNull(probeAppContext).cacheDir)
     if (arg("cmd") == "week") {
         val sports = arg("sports")?.split(",")?.map { key ->
             WeekSport.entries.find { it.name.lowercase() == key } ?: throw BadProbe("sports")

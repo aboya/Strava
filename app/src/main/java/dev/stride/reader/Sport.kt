@@ -71,7 +71,7 @@ internal enum class Sport(val code: String, val label: String, val family: Sport
     }
 }
 
-internal val Workout.kind: Sport? get() = Sport.of(sport)
+internal val Workout.kind: Sport? get() = if (sportCode != null) Sport.fromCode(sportCode) else Sport.of(sport)
 
 internal fun sportIcon(sport: String) = when (Sport.of(sport)?.family) {
     SportFamily.RUN -> R.drawable.ic_run

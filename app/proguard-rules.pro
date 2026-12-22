@@ -22,6 +22,7 @@
 -keep class dev.stride.reader.AthleteStats { <fields>; <init>(...); }
 -keep class dev.stride.reader.Workout { <fields>; <init>(...); }
 -keep class dev.stride.reader.Metric { <fields>; <init>(...); }
+-keep class dev.stride.reader.ActivityStats { <fields>; <init>(...); }
 -keep class dev.stride.reader.Photo { <fields>; <init>(...); }
 -keep class dev.stride.reader.Comment { <fields>; <init>(...); }
 -keep class dev.stride.reader.Person { <fields>; <init>(...); }

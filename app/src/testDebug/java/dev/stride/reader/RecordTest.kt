@@ -741,8 +741,8 @@ class RecordTest {
         val records = listOf(0L, 1_000L, 2_000L, 800_000L, 801_000L).map {
             FitRecord(t0 + it, 10.0, 20.0, null, 0.0, 3.0)
         }
-        // A 13-minute pause counts as 10 s, as in the FIT timer
-        assertEquals(13_000L, recordsTimerMs(records))
+        // A log without timer events must not add ten seconds per long gap.
+        assertEquals(3_000L, recordsTimerMs(records))
 
         // ±0.9 m GNSS jitter on flat ground adds nothing; a smooth 0.3 m-per-second climb counts in full
         val climb = ClimbCounter()

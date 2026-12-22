@@ -15,7 +15,8 @@ internal class SavedScreens(val schema: Int, val owner: String?, val selected: W
         // See FeedCache.schema: text written by another build of the app is not read.
         private val layout = layoutOf(SavedScreens::class.java, SavedLayer::class.java, Workout::class.java,
             Metric::class.java, Photo::class.java, Comment::class.java, Person::class.java, Challenge::class.java,
-            Position::class.java, SegmentEffort::class.java, ClubSummary::class.java, GalleryChallenge::class.java).hashCode()
+            Position::class.java, SegmentEffort::class.java, ClubSummary::class.java, GalleryChallenge::class.java,
+            ActivityStats::class.java, Award::class.java, Highlight::class.java).hashCode()
 
         fun write(state: TimelineState): String? {
             if (state.demo || !state.pinned) return null

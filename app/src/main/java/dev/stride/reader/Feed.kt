@@ -82,7 +82,9 @@ data class Workout(
     val awards: List<Award> = emptyList(),
     val highlight: Highlight? = null,
     // Race or Competition tag. Null when the source carries no tags.
-    val race: Boolean? = null
+    val race: Boolean? = null,
+    val sportCode: String? = null,
+    val numbers: ActivityStats? = null
 ) {
     companion object {
         // A workout known only by its id, before its page loads.
@@ -320,6 +322,8 @@ object FeedParser {
                 child("timeAndLocation").text("displayDate")
             },
             metrics = metrics,
+            numbers = ActivityStats.of(metrics, activity.int("elapsedTime")),
+            sportCode = activity.field("type"),
             race = race(activity),
             kudos = social.text("kudosCount").toIntOrNull() ?: 0,
             comments = social.text("commentCount").toIntOrNull()

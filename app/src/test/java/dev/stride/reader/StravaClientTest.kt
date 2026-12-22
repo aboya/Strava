@@ -1,6 +1,7 @@
 package dev.stride.reader
 
 import dev.stride.reader.activity.ActivityApi
+import dev.stride.reader.activity.ActivityFacts
 import dev.stride.reader.activity.ActivityRecord
 import dev.stride.reader.activity.ActivityStore
 import dev.stride.reader.activity.ActivityTable
@@ -20,6 +21,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 
@@ -173,6 +175,34 @@ class StravaClientTest {
         location = { "/login" }
         assertThrows(LoginRequired::class.java) { save() }
         assertEquals(0, table.writes)
+    }
+
+    @Test fun redirectThatPreservesPostDoesNotConfirmSave() = runBlocking {
+        val table = CountingTable()
+        ActivityStore.use(table)
+        location = { "/activities/42" }
+        for (code in listOf(301, 303, 307, 308)) {
+            answer = { code to "" }
+            try {
+                ActivityApi.save(item, form, race)
+                fail("accepted $code")
+            } catch (_: FormRejected) { }
+        }
+        assertEquals(4, seen.size)
+        assertEquals(0, table.writes)
+    }
+
+    @Test fun pageCannotReassertACachedRaceFlag() = runBlocking {
+        val table = CountingTable()
+        ActivityStore.use(table)
+        ActivityStore.record(listOf(ActivityFacts("42", true)))
+        answer = { 200 to """<div class="activity-summary"><div class="activity-name">A</div></div>""" }
+        assertNull(ActivityApi.details(item.copy(race = false)).reportedRace)
+        assertEquals(true, ActivityStore.get("42")?.race)
+        answer = { 200 to """<div class="activity-summary"><div class="activity-name">A</div></div>
+            <script>pageView.activity().set({workout_type: 0})</script>""" }
+        ActivityApi.details(item.copy(race = true))
+        assertEquals(false, ActivityStore.get("42")?.race)
     }
 
     @Test fun plainRequestsRefuseRedirects() {

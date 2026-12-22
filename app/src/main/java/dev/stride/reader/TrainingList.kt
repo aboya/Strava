@@ -118,7 +118,8 @@ internal fun TrainingList(state: TimelineState, expired: () -> Unit, compact: Bo
                 }
                 TrainingPage(rows, rows.size, null)
             } else ActivityApi.training(filter, results.searchId, page)
-            results.append(data)
+            val rows = state.workouts.rows(data.rows)
+            results.append(data.copy(rows = rows, filteredLocally = data.filteredLocally || rows.size != data.rows.size))
         } catch (e: CancellationException) {
             throw e
         } catch (_: LoginRequired) {
