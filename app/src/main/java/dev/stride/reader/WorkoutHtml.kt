@@ -32,7 +32,9 @@ internal data class CompanionAthlete(
     val isPrivate: Boolean = false
 )
 
-internal data class Details(val workout: Workout, val editable: Boolean, val streams: StreamHeaders? = null,
+// What only the activity page has: owner rights, the stream token, segments, laps, companions,
+// Matched Runs and the elevation source. The card part is in [workout].
+internal data class ActivityPage(val workout: Workout, val editable: Boolean, val streams: StreamHeaders? = null,
                             val showLaps: Boolean = false, val segments: List<ResultRow> = emptyList(),
                             val companions: List<CompanionAthlete> = emptyList(),
                             val hasRoute: Boolean = false, val start: java.time.Instant? = null,
@@ -62,7 +64,7 @@ internal data class Changes(
 internal val Changes.race get() = tags.any { it == "Race" || it == "Competition" }
 
 internal val shoeSports = setOf("Run", "TrailRun", "VirtualRun", "Walk", "Hike")
-internal val Workout.usesShoes get() = shoeSports.any { (FeedParser.sports[it] ?: it) == sport }
+internal val Workout.usesShoes get() = kind?.code in shoeSports || sport in shoeSports
 
 internal data class Tag(val value: String, val sports: Set<String>)
 
@@ -101,7 +103,7 @@ internal class EditForm(
 }
 
 internal object WorkoutHtml {
-    private val athleteId = Regex("[1-9][0-9]{0,19}")
+    private val athleteId = StravaIds.pattern
 
     private fun companionId(avatar: Element, image: String?): String? {
         val link = avatar.closest("a[href]") ?: avatar.selectFirst("a[href]")
@@ -139,7 +141,7 @@ internal object WorkoutHtml {
         }
     }
 
-    fun details(source: String, item: Workout): Details {
+    fun details(source: String, item: Workout): ActivityPage {
         val page = Jsoup.parse(source)
         val title = page.selectFirst(".activity-summary .activity-name")?.text()
         require(!title.isNullOrBlank())
@@ -211,7 +213,7 @@ internal object WorkoutHtml {
             val url = image?.attr("src")?.takeIf { it.startsWith("https://") }
             CompanionAthlete(name, url, companionId(avatar, url))
         }
-        return Details(workout, canEdit,
+        return ActivityPage(workout, canEdit,
             page.selectFirst("meta[name=csrf-token]")?.attr("content")?.takeIf { it.isNotBlank() }?.let(::StreamHeaders),
             Regex(""""showLaps"\s*:\s*true""").containsMatchIn(source),
             ResultParser.segments(scripts, page.selectFirst(".details time")?.text().orEmpty()),

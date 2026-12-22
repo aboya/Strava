@@ -537,7 +537,7 @@ class RecordTest {
             val tr2 = filter.offerWithTrace(s2, WorkoutSport.RUN, snap, accelMoving = true)
             logger.logFilter(s2, WorkoutSport.RUN, 1000L, true, 50L, null, snap, tr2)
 
-            logger.logSensorSample("lin_acc", mapOf("x" to 0.5f, "y" to 0.4f, "z" to 2.1f, "mag" to 2.19f), t0 + 200L)
+            logger.enqueue("sensor", mapOf("kind" to "lin_acc", "x" to 0.5f, "y" to 0.4f, "z" to 2.1f, "mag" to 2.19f), t0 + 200L)
             logger.logGnssStatus(24, 16, 32.5f, 41.0f, mapOf("GPS" to mapOf("seen" to 10, "used" to 8)), t0 + 300L)
             logger.logBleEvent(BleDiagnosticEvent.Packet(t0 + 400L, SensorRole.HEART_RATE, "2a37", "0096", mapOf("hr" to 150)))
 
@@ -548,7 +548,7 @@ class RecordTest {
             assertTrue(lines.any { it.contains("\"nanCheck\"") }.not())
             assertTrue(lines.any { it.contains("\"source\":\"gms_fused\"") })
 
-            val summary = summarizeTrackLogLines(lines, tempFile.name, tempFile.length(), index = 0, fileCount = 1)
+            val summary = summarizeTrackLogLines(lines.asSequence(), tempFile.name, tempFile.length(), index = 0, fileCount = 1)
             assertEquals(0, summary["parseErrors"])
             assertEquals(10, summary["lineCount"])
 

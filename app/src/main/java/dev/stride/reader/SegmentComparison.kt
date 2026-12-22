@@ -11,7 +11,7 @@ import kotlin.math.abs
 
 // Some leaderboard responses round long numeric IDs. Match only within the linked
 // activity and segment, and never guess between multiple laps.
-internal fun Details.matchSegment(segmentId: String, row: SegmentEffort): Segment? {
+internal fun ActivityPage.matchSegment(segmentId: String, row: SegmentEffort): Segment? {
     if (row.activityId != null && row.activityId != workout.id) return null
     val candidates = segments.mapNotNull { it.segment }.filter { it.id == segmentId }
     return candidates.firstOrNull { it.effort.id == row.id } ?: candidates.singleOrNull {
@@ -21,7 +21,7 @@ internal fun Details.matchSegment(segmentId: String, row: SegmentEffort): Segmen
 }
 
 // Resolve the exact lap even when the comparison row comes from a different activity.
-internal fun Details.exportEffort(segmentId: String, reference: SegmentEffort): SegmentEffort? {
+internal fun ActivityPage.exportEffort(segmentId: String, reference: SegmentEffort): SegmentEffort? {
     val match = matchSegment(segmentId, reference)?.effort ?: return null
     if (match.range == null || abs(match.seconds - reference.seconds) >= 1) return null
     return match.copy(startInstant = match.startInstant ?: reference.startInstant,
@@ -93,17 +93,17 @@ internal suspend fun Layer.ProfileSegment.againstLeader(board: SegmentPage, view
 }
 
 private suspend fun Layer.ProfileSegment.comparison(store: FeedStore): Layer.Comparison {
-    val board = Workouts.segmentBoard(segmentId, null, BoardFilter.ALL, 1, store.actions)
+    val board = SegmentApi.board(segmentId, null, BoardFilter.ALL, 1)
     return againstLeader(board, store.ownerId) {
-        val info = Workouts.mapSegment(segmentId)
+        val info = SegmentApi.mapSegment(segmentId)
         info.record ?: if (info.hasPersonalResult) {
-            Workouts.segmentBoard(segmentId, info.meters, BoardFilter.MINE, 1, store.actions)
+            SegmentApi.board(segmentId, info.meters, BoardFilter.MINE, 1)
                 .bestForViewer(info.viewer ?: store.ownerId)
         } else null
     }
 }
 
-private data class LinkedEffort(val page: Details, val segment: Segment, val comparison: Layer.Comparison?)
+private data class LinkedEffort(val page: ActivityPage, val segment: Segment, val comparison: Layer.Comparison?)
 
 @Composable
 internal fun LinkedSegmentScreen(layer: Layer.LinkedSegment, timeline: TimelineState, expired: () -> Unit) {
@@ -117,11 +117,11 @@ internal fun LinkedSegmentScreen(layer: Layer.LinkedSegment, timeline: TimelineS
             val target = if (layer is Layer.ProfileSegment && layer.compare) layer.comparison(timeline.store) else layer
             val comparison = target as? Layer.Comparison
             val first = target.effort
-            val id = Workouts.segmentActivity(first)
+            val id = SegmentApi.effortActivity(first)
             val item = first.workout(id, target.sport, target.mine)
             val details = if (timeline.demo) {
                 val segment = sampleSegments().first().segment!!.copy(effort = first)
-                Details(item, false, segments = listOf(ResultRow(segment.name, "", segment = segment)))
+                ActivityPage(item, false, segments = listOf(ResultRow(segment.name, "", segment = segment)))
             } else ActivityApi.details(item)
             val match = requireNotNull(details.matchSegment(layer.segmentId, first))
             val selected = if (comparison == null) match else match.copy(

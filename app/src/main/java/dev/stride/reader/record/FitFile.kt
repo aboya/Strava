@@ -207,6 +207,8 @@ internal class FitWriter(
     private val records = mutableListOf<FitRecord>()
     private var climb = ClimbCounter()
     private var timerTimeMs = 0L
+    // Records of a finalized file were smoothed when it was finalized, so a resumed run smooths only its own.
+    private val smoothFrom = if (resumeFrom?.wasFinalized == true) resumeFrom.records.size else 0
 
     init {
         if (resumeFrom != null) {
@@ -269,6 +271,16 @@ internal class FitWriter(
         channel.position(existing.fileOffset)
         writeFully(bytes)
         records[index] = replacement
+    }
+
+    /** Before [finalizeFile]: rewrites the records since [smoothFrom] with [smoothRecords]. Returns the distance before and after. */
+    fun smoothTrack(): Pair<Double, Double>? {
+        if (records.size - smoothFrom < 3) return null
+        val before = records.last().distanceMeters
+        // The stretch keeps its first distance, so earlier records keep theirs.
+        smoothRecords(records.subList(smoothFrom, records.size).toList(), sport)
+            .forEachIndexed { i, r -> updateRecordInPlace(smoothFrom + i, r) }
+        return before to records.last().distanceMeters
     }
 
     fun flushHeaderAndCrc() {

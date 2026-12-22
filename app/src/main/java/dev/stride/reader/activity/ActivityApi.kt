@@ -1,5 +1,8 @@
 package dev.stride.reader.activity
 
+import dev.stride.reader.ActivityId
+import dev.stride.reader.MarkupError
+import dev.stride.reader.activityId
 import dev.stride.reader.*
 import dev.stride.reader.record.TrackUploadException
 import dev.stride.reader.record.TrackUploadParser
@@ -17,7 +20,7 @@ import okhttp3.RequestBody.Companion.asRequestBody
 // Every request that returns data about activities: the feed, the training list, the calendar,
 // the activity page, its measurements and the edit form. Each response that carries a fact about an
 // activity passes it to ActivityStore here, so callers need not remember to.
-// Transport, cookies and the HTTP clients stay in Workouts.
+// Transport, cookies and the HTTP clients stay in StravaClient.
 internal object ActivityApi : DetailRequests {
     fun feedUrl(type: FeedType, cursor: Cursor?): String {
         if (cursor == null) return when (type) {
@@ -46,17 +49,17 @@ internal object ActivityApi : DetailRequests {
     private fun Workout.facts() = id?.let { ActivityFacts(it, race) }
 
     suspend fun feed(type: FeedType, cursor: Cursor? = null): Feed {
-        val body = Workouts.request(feedUrl(type, cursor))
+        val body = StravaClient.request(feedUrl(type, cursor))
         val feed = withContext(Dispatchers.Default) {
-            requireNotNull(FeedParser.parse(body, type, cursor?.athlete))
+            FeedParser.read(body, type, cursor?.athlete)
         }
         remember(feed.workouts.mapNotNull { it.facts() })
         return feed
     }
 
-    suspend fun activityHtml(id: String) = Workouts.request(Workouts.activity(id))
+    suspend fun activityHtml(id: String) = StravaClient.request(StravaClient.activity(ActivityId(id)))
 
-    override suspend fun details(item: Workout): Details {
+    override suspend fun details(item: Workout): ActivityPage {
         val html = activityHtml(requireNotNull(item.id))
         val page = withContext(Dispatchers.Default) { WorkoutHtml.details(html, item) }
         remember(listOfNotNull(page.workout.facts()))
@@ -64,16 +67,13 @@ internal object ActivityApi : DetailRequests {
     }
 
     suspend fun trainingOptions(): TrainingOptions {
-        val html = Workouts.request(TRAINING) { header("Accept-Language", "en-US") }
+        val html = StravaClient.request(TRAINING) { header("Accept-Language", "en-US") }
         return withContext(Dispatchers.Default) { TrainingOptions.parse(html) }
     }
 
     suspend fun training(filter: TrainingFilter, searchId: String, page: Int): TrainingPage {
-        val body = Workouts.request(filter.url(searchId, page), client = Workouts.trophyHttp) {
-            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
-            header("Referer", TRAINING)
-            header("X-Requested-With", "XMLHttpRequest")
-            header("Accept", "text/javascript, application/javascript, application/ecmascript, application/x-ecmascript")
+        val body = StravaClient.request(filter.url(searchId, page), client = StravaClient.trophyHttp) {
+            desktop().xhr(JS_ACCEPT).from(TRAINING)
         }
         val result = withContext(Dispatchers.Default) { TrainingPage.parse(body, page, filter) }
         remember(result.stats.map { ActivityFacts(it.id, it.race) })
@@ -83,101 +83,98 @@ internal object ActivityApi : DetailRequests {
     // The calendar page has no tags. Race marks come from ActivityStore.
     suspend fun calendar(year: Int): CalendarYear {
         require(year in 1990..2200)
-        val html = Workouts.request("$ORIGIN/athlete/calendar/$year")
-        return withContext(Dispatchers.Default) { requireNotNull(CalendarParser.parse(html, year)) }
+        val html = StravaClient.request("$ORIGIN/athlete/calendar/$year")
+        return withContext(Dispatchers.Default) { CalendarParser.parse(html, year) ?: throw MarkupError("calendar", "no trainingCalendar") }
     }
 
     suspend fun editor(item: Workout): EditForm {
         require(item.mine)
-        val id = requireNotNull(item.id)
-        val html = Workouts.request("${Workouts.activity(id)}/edit")
-        val form = withContext(Dispatchers.Default) { WorkoutHtml.edit(html, id) }
-        remember(listOf(ActivityFacts(id, form.initial.race)))
+        val id = item.activityId
+        val html = StravaClient.request("${StravaClient.activity(id)}/edit")
+        val form = withContext(Dispatchers.Default) { WorkoutHtml.edit(html, id.value) }
+        remember(listOf(ActivityFacts(id.value, form.initial.race)))
         return form
     }
 
     suspend fun save(item: Workout, form: EditForm, changes: Changes) {
         require(item.mine)
-        val id = requireNotNull(item.id)
-        Workouts.request(Workouts.activity(id), form, changes)
-        remember(listOf(ActivityFacts(id, changes.race)))
+        val id = item.activityId
+        StravaClient.request(StravaClient.activity(id), form, changes)
+        remember(listOf(ActivityFacts(id.value, changes.race)))
     }
 
     // The file is encoded only after the metadata response, which sets the size limit.
     suspend fun uploadMedia(item: Workout, form: EditForm, media: EditMedia, file: java.io.File,
                             encode: suspend (UploadTarget) -> Unit) {
         require(item.mine)
-        val url = Workouts.activity(requireNotNull(item.id))
+        val url = StravaClient.activity(item.activityId)
         val json = media.metadata(requireNotNull(form.uploader).athlete)
-        val response = Workouts.request("$ORIGIN/photos/metadata") {
-            header("Origin", ORIGIN)
-            header("Referer", "$url/edit")
-            header("X-Requested-With", "XMLHttpRequest")
-            header("Accept", "application/json")
+        val response = StravaClient.request("$ORIGIN/photos/metadata") {
+            xhr("application/json").from("$url/edit", origin = true)
             requireNotNull(form.headers).applyTo(this)
-            put(json.toRequestBody("application/json".toMediaType()))
+            putJson(json)
         }
         val target = UploadTarget.parse(response, media.type)
         encode(target)
-        Workouts.upload(target, file.asRequestBody(target.contentType))
+        StravaClient.upload(target, file.asRequestBody(target.contentType))
     }
 
-    suspend fun caption(photo: Photo, value: String, actions: FeedActions?) {
+    suspend fun caption(photo: Photo, value: String) {
         val path = photo.captionPath()
-        val source = photo.activityId?.let(Workouts::activity) ?: DASHBOARD
-        val form = actions ?: requireNotNull(FeedActions.fromPage(Workouts.request(DASHBOARD)))
-        val result = Workouts.request(ORIGIN + path) {
-            form.read(this)
-            header("Origin", ORIGIN)
-            header("Referer", source)
-            put(captionBody(value).toRequestBody("application/json".toMediaType()))
+        val source = photo.activityId?.let { StravaClient.activity(ActivityId(it)) } ?: DASHBOARD
+        val result = Csrf.withActions { form ->
+            StravaClient.request(ORIGIN + path) {
+                form.read(this)
+                from(source, origin = true)
+                putJson(captionBody(value))
+            }
         }
         check(result.isBlank())
     }
 
-    override suspend fun bestEfforts(details: Details): List<ResultRow> {
-        val id = requireNotNull(details.workout.id)
-        val body = Workouts.request("$ORIGIN/api/next/data/activities/best-efforts", client = Workouts.profileHttp) {
-            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
-            header("Accept", "application/json, text/plain, */*")
-            header("X-Requested-With", "XMLHttpRequest")
-            header("Origin", ORIGIN)
-            header("Referer", "${Workouts.activity(id)}/best-efforts")
+    suspend fun groupAthletes(activityId: ActivityId, headers: StreamHeaders?): List<CompanionAthlete> {
+        val body = StravaClient.activityData("$ORIGIN/feed/activity/$activityId/group_athletes", activityId, headers)
+        return withContext(Dispatchers.Default) { WorkoutHtml.parseGroupAthletes(body) }
+    }
+
+    override suspend fun bestEfforts(details: ActivityPage): List<ResultRow> {
+        val id = details.workout.activityId
+        val body = StravaClient.request("$ORIGIN/api/next/data/activities/best-efforts", client = StravaClient.profileHttp) {
+            desktop().xhr().from("${StravaClient.activity(id)}/best-efforts", origin = true)
             details.streams?.applyTo(this)
-            post(ResultParser.request(id).toRequestBody("application/json".toMediaType()))
+            postJson(ResultParser.request(id.value))
         }
         return withContext(Dispatchers.Default) { ResultParser.best(body) }
     }
 
-    override suspend fun lapData(details: Details): String {
+    override suspend fun lapData(details: ActivityPage): String {
         require(details.showLaps)
-        val id = requireNotNull(details.workout.id)
-        return Workouts.activityData("${Workouts.activity(id)}/lap_efforts", id, details.streams)
+        val id = details.workout.activityId
+        return StravaClient.activityData("${StravaClient.activity(id)}/lap_efforts", id, details.streams)
     }
 
     override suspend fun profile(item: Workout, headers: StreamHeaders?, keepStreams: Boolean): Profile? {
         val body = streams(item, headers)
         return withContext(Dispatchers.Default) {
-            parseProfile(body, clockSeconds(item.stat("В движении")),
-                clockSeconds(item.stat("Общее время")) ?: item.elapsedSeconds, keepStreams)
+            parseProfile(body, item.stats.movingSeconds, item.stats.elapsedSeconds, keepStreams)
         }
     }
 
     suspend fun streams(item: Workout, headers: StreamHeaders?, types: List<String> = streamTypes(item)): String {
-        val id = requireNotNull(item.id)
-        val url = "${Workouts.activity(id)}/streams".toHttpUrl().newBuilder()
+        val id = item.activityId
+        val url = "${StravaClient.activity(id)}/streams".toHttpUrl().newBuilder()
         for (stream in types) {
             url.addQueryParameter("stream_types[]", stream)
         }
         url.addQueryParameter("_", System.currentTimeMillis().toString())
-        return Workouts.activityData(url.build().toString(), id, headers)
+        return StravaClient.activityData(url.build().toString(), id, headers)
     }
 
     fun streamTypes(item: Workout) = buildList {
         addAll(listOf("resting", "altitude", "heartrate", "distance", "time", "watts", "temp", "cadence"))
-        if (item.sport in listOf("Бег", "Трейл", "VirtualRun")) add("grade_adjusted_distance")
+        if (item.kind?.running == true) add("grade_adjusted_distance")
         // The site requests the estimate for rides without a power meter.
-        if (item.sport in listOf("Велосипед", "Велотренажёр") || item.sport.endsWith("Ride")) add("watts_calc")
+        if (item.kind?.riding == true || item.sport.endsWith("Ride")) add("watts_calc")
     }
 
     override suspend fun route(item: Workout, headers: StreamHeaders?): Route? {
@@ -187,7 +184,7 @@ internal object ActivityApi : DetailRequests {
 
     // The exact start comes from the page, a segment effort or Flyby, in that order. Flyby is asked only
     // when the page has neither. Without any of them the times count from 1970-01-01.
-    suspend fun activityGpx(page: Details): ActivityGpx {
+    suspend fun activityGpx(page: ActivityPage): ActivityGpx {
         val id = requireNotNull(page.workout.id)
         val body = streams(page.workout, page.streams, listOf("latlng", "privacy", "time"))
         val times = withContext(Dispatchers.Default) { streamTimes(body) }
@@ -200,7 +197,7 @@ internal object ActivityApi : DetailRequests {
     }
 
     internal suspend fun flybyStart(id: String) = try {
-        Workouts.flybyMatches(id).firstOrNull { it.id == id }?.start?.let(java.time.Instant::ofEpochSecond)
+        FlybyApi.matches(id).firstOrNull { it.id == id }?.start?.let(java.time.Instant::ofEpochSecond)
     } catch (e: CancellationException) {
         throw e
     } catch (e: LoginRequired) {
@@ -210,22 +207,22 @@ internal object ActivityApi : DetailRequests {
     }
 
     // An attempt for the replay map: its own positions with seconds and meters since its start.
-    suspend fun attemptPath(segmentId: String, reference: SegmentEffort, cached: Details?, mine: Boolean,
-                            loaded: (Details) -> Unit = {}): AttemptPath {
+    suspend fun attemptPath(segmentId: String, reference: SegmentEffort, cached: ActivityPage?, mine: Boolean,
+                            loaded: (ActivityPage) -> Unit = {}): AttemptPath {
         val page = cached?.takeIf { it.matchSegment(segmentId, reference) != null } ?: run {
-            val id = Workouts.segmentActivity(reference)
+            val id = SegmentApi.effortActivity(reference)
             details(reference.workout(id, "Тренировка", mine))
         }
-        Workouts.keepAvatar(page.workout)
+        Images.keepAvatar(page.workout)
         loaded(page)
         val range = requireNotNull(page.exportEffort(segmentId, reference)?.range)
         val body = streams(page.workout, page.streams, listOf("latlng", "privacy", "time", "distance"))
         return withContext(Dispatchers.Default) { attemptPath(body, range) }
     }
 
-    suspend fun effortGpx(segmentId: String, reference: SegmentEffort, cached: Details? = null): GpxTrack {
+    suspend fun effortGpx(segmentId: String, reference: SegmentEffort, cached: ActivityPage? = null): GpxTrack {
         val page = cached?.takeIf { it.matchSegment(segmentId, reference) != null } ?: run {
-            val id = Workouts.segmentActivity(reference)
+            val id = SegmentApi.effortActivity(reference)
             details(reference.workout(id, "Тренировка", false))
         }
         val effort = requireNotNull(page.exportEffort(segmentId, reference))
@@ -234,9 +231,9 @@ internal object ActivityApi : DetailRequests {
     }
 
     suspend fun fetchUploadCsrf(): String {
-        val html = Workouts.request("$ORIGIN/upload/select") {
+        val html = StravaClient.request("$ORIGIN/upload/select") {
+            from("$ORIGIN/upload/device")
             header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-            header("Referer", "$ORIGIN/upload/device")
         }
         return withContext(Dispatchers.Default) {
             TrackUploadParser.parseCsrfToken(html)
@@ -251,12 +248,8 @@ internal object ActivityApi : DetailRequests {
         if (bytes.isEmpty()) throw TrackUploadException("Файл трека пустой")
         val csrf = fetchUploadCsrf()
         val body = TrackUploadParser.buildUploadBody(csrf, fileName, bytes)
-        val uploadResponse = Workouts.request("$ORIGIN/upload/files", client = HttpTransport.uploadHttp) {
-            header("Accept", "text/plain, */*; q=0.01")
-            header("Origin", ORIGIN)
-            header("Referer", "$ORIGIN/upload/select")
-            header("X-CSRF-Token", csrf)
-            header("X-Requested-With", "XMLHttpRequest")
+        val uploadResponse = StravaClient.request("$ORIGIN/upload/files", client = HttpTransport.uploadHttp) {
+            xhr("text/plain, */*; q=0.01").from("$ORIGIN/upload/select", origin = true).csrf(csrf)
             post(body)
         }
         val initial = withContext(Dispatchers.Default) {
@@ -277,10 +270,8 @@ internal object ActivityApi : DetailRequests {
 
         repeat(45) {
             delay(1000L)
-            val progressBody = Workouts.request(progressUrl) {
-                header("Accept", "application/json, text/javascript, */*; q=0.01")
-                header("Referer", "$ORIGIN/upload/select")
-                header("X-Requested-With", "XMLHttpRequest")
+            val progressBody = StravaClient.request(progressUrl) {
+                xhr("application/json, text/javascript, */*; q=0.01").from("$ORIGIN/upload/select")
             }
             val entry = withContext(Dispatchers.Default) {
                 TrackUploadParser.parseProgressResponse(progressBody)
@@ -296,11 +287,9 @@ internal object ActivityApi : DetailRequests {
         throw TrackUploadException("Превышено время ожидания обработки трека")
     }
 
-    suspend fun manualWorkoutHtml(): String = Workouts.request("$ORIGIN/upload/manual") {
-        header("User-Agent", RecaptchaMinter.DESKTOP_UA)
+    suspend fun manualWorkoutHtml(): String = StravaClient.request("$ORIGIN/upload/manual") {
+        desktop(english = true).from("$ORIGIN/upload/select")
         header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-        header("Accept-Language", "en-US")
-        header("Referer", "$ORIGIN/upload/select")
     }
 
     suspend fun manualWorkoutForm(): ManualWorkoutForm {
@@ -317,12 +306,10 @@ internal object ActivityApi : DetailRequests {
             val fields = (0 until body.size).joinToString { i -> "${body.name(i)}(len=${body.value(i).length})" }
             dev.stride.reader.Debug.log("manual POST ${form.actionPath}: $fields")
         }
-        val response = Workouts.request(url, activityRedirect = true) {
-            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
-            header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+        val response = StravaClient.request(url, activityRedirect = true) {
+            desktop().from("$ORIGIN/upload/manual", origin = true)
             header("Accept-Language", "en-US,en;q=0.9")
-            header("Origin", ORIGIN)
-            header("Referer", "$ORIGIN/upload/manual")
+            header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
             post(body)
         }
         return ManualWorkoutParser.parseRedirectActivityId(response)
@@ -332,16 +319,16 @@ internal object ActivityApi : DetailRequests {
             )
     }
 
-    private suspend fun activityCsrf(activityId: String): String {
-        val html = Workouts.request(Workouts.activity(activityId))
+    private suspend fun activityCsrf(activityId: ActivityId): String {
+        val html = StravaClient.request(StravaClient.activity(activityId))
         return withContext(Dispatchers.Default) {
             ActivityActionParser.parseCsrfToken(html)
         } ?: error("Missing CSRF token")
     }
 
-    suspend fun swapElevationStream(activityId: String, fromSource: String, existingCsrf: String? = null) {
+    suspend fun swapElevationStream(activityId: ActivityId, fromSource: String, existingCsrf: String? = null) {
         val token = existingCsrf ?: activityCsrf(activityId)
-        val url = "${Workouts.activity(activityId)}/swap_elevation_stream".toHttpUrl().newBuilder()
+        val url = "${StravaClient.activity(activityId)}/swap_elevation_stream".toHttpUrl().newBuilder()
             .addQueryParameter("from_source", fromSource)
             .build()
             .toString()
@@ -349,80 +336,69 @@ internal object ActivityApi : DetailRequests {
             .add("authenticity_token", token)
             .add("_method", "put")
             .build()
-        Workouts.request(url, activityRedirect = true) {
-            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
-            header("Origin", ORIGIN)
-            header("Referer", Workouts.activity(activityId))
+        StravaClient.request(url, activityRedirect = true) {
+            desktop().from(StravaClient.activity(activityId), origin = true)
             post(body)
         }
     }
 
-    suspend fun refreshAchievements(activityId: String, existingCsrf: String? = null) {
+    suspend fun refreshAchievements(activityId: ActivityId, existingCsrf: String? = null) {
         val token = existingCsrf ?: activityCsrf(activityId)
-        val url = "${Workouts.activity(activityId)}/refresh_achievements"
+        val url = "${StravaClient.activity(activityId)}/refresh_achievements"
         val body = FormBody.Builder()
             .add("_method", "post")
             .add("authenticity_token", token)
             .build()
-        Workouts.request(url, activityRedirect = true) {
-            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
-            header("Origin", ORIGIN)
-            header("Referer", Workouts.activity(activityId))
+        StravaClient.request(url, activityRedirect = true) {
+            desktop().from(StravaClient.activity(activityId), origin = true)
             post(body)
         }
     }
 
-    suspend fun deleteActivity(activityId: String, existingCsrf: String? = null) {
+    suspend fun deleteActivity(activityId: ActivityId, existingCsrf: String? = null) {
         val token = existingCsrf ?: activityCsrf(activityId)
-        val url = Workouts.activity(activityId)
+        val url = StravaClient.activity(activityId)
         val body = FormBody.Builder()
             .add("_method", "delete")
             .add("authenticity_token", token)
             .build()
-        Workouts.request(url, activityRedirect = true) {
-            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
-            header("Origin", ORIGIN)
-            header("Referer", url)
+        StravaClient.request(url, activityRedirect = true) {
+            desktop().from(url, origin = true)
             post(body)
         }
     }
 
-    suspend fun loadMapVisibility(activityId: String): MapVisibilityData {
-        val pageUrl = "${Workouts.activity(activityId)}/edit_map_visibility"
-        val html = Workouts.request(pageUrl)
+    suspend fun loadMapVisibility(activityId: ActivityId): MapVisibilityData {
+        val pageUrl = "${StravaClient.activity(activityId)}/edit_map_visibility"
+        val html = StravaClient.request(pageUrl)
         val csrf = withContext(Dispatchers.Default) {
             ActivityActionParser.parseCsrfToken(html)
         } ?: error("Missing CSRF token")
-        val streamsUrl = "${Workouts.activity(activityId)}/streams".toHttpUrl().newBuilder()
+        val streamsUrl = "${StravaClient.activity(activityId)}/streams".toHttpUrl().newBuilder()
             .addQueryParameter("stream_types[]", "distance")
             .addQueryParameter("stream_types[]", "privacy")
             .addQueryParameter("stream_types[]", "latlng")
             .build()
             .toString()
-        val json = Workouts.activityData(streamsUrl, activityId, StreamHeaders(csrf))
+        val json = StravaClient.activityData(streamsUrl, activityId, StreamHeaders(csrf))
         return withContext(Dispatchers.Default) {
             ActivityActionParser.parseMapVisibility(csrf, json)
         }
     }
 
-    suspend fun saveMapVisibility(activityId: String, csrf: String, subStreams: List<IntRange>, length: Int) {
+    suspend fun saveMapVisibility(activityId: ActivityId, csrf: String, subStreams: List<IntRange>, length: Int) {
         val payload = ActivityActionParser.buildStreamPrivacyBody(subStreams, length)
-        Workouts.request("${Workouts.activity(activityId)}/stream_privacy") {
-            header("Accept", "application/json, text/plain, */*")
-            header("Origin", ORIGIN)
-            header("Referer", "${Workouts.activity(activityId)}/edit_map_visibility")
-            header("X-CSRF-Token", csrf)
-            header("X-Requested-With", "XMLHttpRequest")
-            put(payload.toRequestBody("application/json".toMediaType()))
+        StravaClient.request("${StravaClient.activity(activityId)}/stream_privacy") {
+            xhr().from("${StravaClient.activity(activityId)}/edit_map_visibility", origin = true).csrf(csrf)
+            putJson(payload)
         }
     }
 
     suspend fun loadTruncate(item: Workout): TruncateLoadData {
-        val id = requireNotNull(item.id)
-        val html = Workouts.request("${Workouts.activity(id)}/truncate") {
-            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
+        val id = item.activityId
+        val html = StravaClient.request("${StravaClient.activity(id)}/truncate") {
+            desktop().from(StravaClient.activity(id))
             header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-            header("Referer", Workouts.activity(id))
         }
         val (token, csrf) = withContext(Dispatchers.Default) {
             val formToken = ActivityActionParser.parseTruncateToken(html) ?: error("Missing truncate token")
@@ -440,30 +416,25 @@ internal object ActivityApi : DetailRequests {
         return TruncateLoadData(token = token, csrf = csrf, streams = parsed)
     }
 
-    suspend fun truncateActivity(activityId: String, token: String, csrf: String, startIndex: Int, endIndex: Int) {
-        val url = "${Workouts.activity(activityId)}/truncate"
+    suspend fun truncateActivity(activityId: ActivityId, token: String, csrf: String, startIndex: Int, endIndex: Int) {
+        val url = "${StravaClient.activity(activityId)}/truncate"
         val body = FormBody.Builder()
             .add("authenticity_token", token)
             .add("start_index", startIndex.toString())
             .add("end_index", endIndex.toString())
             .build()
-        Workouts.request(url, activityRedirect = true) {
-            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
-            header("Origin", ORIGIN)
-            header("Referer", url)
+        StravaClient.request(url, activityRedirect = true) {
+            desktop().from(url, origin = true)
             post(body)
         }
         val statusUrl = "$ORIGIN/activities/truncate_status".toHttpUrl().newBuilder()
-            .addQueryParameter("activity_id", activityId)
+            .addQueryParameter("activity_id", activityId.value)
             .build()
             .toString()
         repeat(30) {
             delay(500L)
-            val statusJson = Workouts.request(statusUrl) {
-                header("Accept", "application/json, text/javascript, */*; q=0.01")
-                header("Referer", url)
-                header("X-CSRF-Token", csrf)
-                header("X-Requested-With", "XMLHttpRequest")
+            val statusJson = StravaClient.request(statusUrl) {
+                xhr("application/json, text/javascript, */*; q=0.01").from(url).csrf(csrf)
             }
             val truncating = withContext(Dispatchers.Default) {
                 ActivityActionParser.parseTruncateStatus(statusJson)
@@ -473,16 +444,15 @@ internal object ActivityApi : DetailRequests {
     }
 
     suspend fun loadCreateSegment(item: Workout, existingCsrf: String? = null): CreateSegmentData {
-        val id = requireNotNull(item.id)
+        val id = item.activityId
         val csrf = existingCsrf ?: activityCsrf(id)
-        val html = Workouts.request("$ORIGIN/segments/new?id=$id")
+        val html = StravaClient.request("$ORIGIN/segments/new?id=$id")
         val initialRange = withContext(Dispatchers.Default) {
             ActivityActionParser.parseNewSegmentRange(html)
         }
         val athleteId = try {
-            val athleteJson = Workouts.request("$ORIGIN/frontend/athletes/current") {
-                header("Accept", "application/json")
-                header("X-Requested-With", "XMLHttpRequest")
+            val athleteJson = StravaClient.request("$ORIGIN/frontend/athletes/current") {
+                xhr("application/json")
             }
             withContext(Dispatchers.Default) { ActivityActionParser.parseCurrentAthleteId(athleteJson) }
         } catch (e: CancellationException) {
@@ -510,16 +480,11 @@ internal object ActivityApi : DetailRequests {
         )
     }
 
-    suspend fun checkSegments(activityId: String, csrf: String, startIndex: Int, endIndex: Int): SegmentCheckResult {
-        val payload = ActivityActionParser.buildCheckSegmentsBody(activityId, startIndex, endIndex)
-        val response = Workouts.request("$ORIGIN/api/next/data/segments/check-segments", client = Workouts.profileHttp) {
-            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
-            header("Accept", "application/json, text/plain, */*")
-            header("Origin", ORIGIN)
-            header("Referer", "$ORIGIN/segments/new?id=$activityId")
-            header("X-CSRF-Token", csrf)
-            header("X-Requested-With", "XMLHttpRequest")
-            post(payload.toRequestBody("application/json".toMediaType()))
+    suspend fun checkSegments(activityId: ActivityId, csrf: String, startIndex: Int, endIndex: Int): SegmentCheckResult {
+        val payload = ActivityActionParser.buildCheckSegmentsBody(activityId.value, startIndex, endIndex)
+        val response = StravaClient.request("$ORIGIN/api/next/data/segments/check-segments", client = StravaClient.profileHttp) {
+            desktop().xhr().from("$ORIGIN/segments/new?id=$activityId", origin = true).csrf(csrf)
+            postJson(payload)
         }
         return withContext(Dispatchers.Default) {
             ActivityActionParser.parseCheckSegmentsResponse(response)
@@ -527,7 +492,7 @@ internal object ActivityApi : DetailRequests {
     }
 
     suspend fun createSegment(
-        activityId: String,
+        activityId: ActivityId,
         csrf: String,
         name: String,
         startIndex: Int,
@@ -535,54 +500,37 @@ internal object ActivityApi : DetailRequests {
         restrictedToAthleteId: String?
     ): String? {
         val payload = ActivityActionParser.buildCreateSegmentBody(
-            activityId, name, startIndex, endIndex, restrictedToAthleteId
+            activityId.value, name, startIndex, endIndex, restrictedToAthleteId
         )
-        val response = Workouts.request("$ORIGIN/api/next/data/segments/create-segment", client = Workouts.profileHttp) {
-            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
-            header("Accept", "application/json, text/plain, */*")
-            header("Origin", ORIGIN)
-            header("Referer", "$ORIGIN/segments/new?id=$activityId")
-            header("X-CSRF-Token", csrf)
-            header("X-Requested-With", "XMLHttpRequest")
-            post(payload.toRequestBody("application/json".toMediaType()))
+        val response = StravaClient.request("$ORIGIN/api/next/data/segments/create-segment", client = StravaClient.profileHttp) {
+            desktop().xhr().from("$ORIGIN/segments/new?id=$activityId", origin = true).csrf(csrf)
+            postJson(payload)
         }
         return withContext(Dispatchers.Default) {
             ActivityActionParser.parseCreateSegmentResponse(response)
         }
     }
 
-    suspend fun reportQuestions(activityId: String, csrfToken: String? = null): ReportPrompt {
-        val csrf = csrfToken ?: FeedActions.fromPage(activityHtml(activityId))?.token
+    suspend fun reportQuestions(activityId: ActivityId, csrfToken: String? = null): ReportPrompt {
+        val csrf = csrfToken ?: FeedActions.fromPage(activityHtml(activityId.value))?.token
             ?: throw IllegalStateException("Missing CSRF token")
-        val payload = ActivityReportParser.buildQuestionsBody(activityId)
-        val response = Workouts.request("$ORIGIN/api/next/data/reporting/report-questions", client = Workouts.profileHttp) {
-            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
-            header("Accept", "application/json, text/plain, */*")
-            header("Accept-Language", "en-US")
-            header("Origin", ORIGIN)
-            header("Referer", Workouts.activity(activityId))
-            header("X-CSRF-Token", csrf)
-            header("X-Requested-With", "XMLHttpRequest")
-            post(payload.toRequestBody("application/json".toMediaType()))
+        val payload = ActivityReportParser.buildQuestionsBody(activityId.value)
+        val response = StravaClient.request("$ORIGIN/api/next/data/reporting/report-questions", client = StravaClient.profileHttp) {
+            desktop(english = true).xhr().from(StravaClient.activity(activityId), origin = true).csrf(csrf)
+            postJson(payload)
         }
         return withContext(Dispatchers.Default) {
             ActivityReportParser.parseQuestions(response)
         }
     }
 
-    suspend fun createAbuseReport(activityId: String, responses: List<ReportAnswer>, csrfToken: String? = null) {
-        val csrf = csrfToken ?: FeedActions.fromPage(activityHtml(activityId))?.token
+    suspend fun createAbuseReport(activityId: ActivityId, responses: List<ReportAnswer>, csrfToken: String? = null) {
+        val csrf = csrfToken ?: FeedActions.fromPage(activityHtml(activityId.value))?.token
             ?: throw IllegalStateException("Missing CSRF token")
-        val payload = ActivityReportParser.buildSubmitBody(activityId, responses)
-        val response = Workouts.request("$ORIGIN/api/next/data/reporting/create-abuse-report", client = Workouts.profileHttp) {
-            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
-            header("Accept", "application/json, text/plain, */*")
-            header("Accept-Language", "en-US")
-            header("Origin", ORIGIN)
-            header("Referer", Workouts.activity(activityId))
-            header("X-CSRF-Token", csrf)
-            header("X-Requested-With", "XMLHttpRequest")
-            post(payload.toRequestBody("application/json".toMediaType()))
+        val payload = ActivityReportParser.buildSubmitBody(activityId.value, responses)
+        val response = StravaClient.request("$ORIGIN/api/next/data/reporting/create-abuse-report", client = StravaClient.profileHttp) {
+            desktop(english = true).xhr().from(StravaClient.activity(activityId), origin = true).csrf(csrf)
+            postJson(payload)
         }
         withContext(Dispatchers.Default) {
             ActivityReportParser.parseSubmitResponse(response)

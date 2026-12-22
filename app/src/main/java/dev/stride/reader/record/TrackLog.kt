@@ -22,7 +22,6 @@ internal data class TrackLogStats(
     val otherLocFixes: Long,
     val filterAccepted: Long,
     val filterRejected: Long,
-    val sensorEvents: Long,
     val blePackets: Long,
     val gnssUpdates: Long,
     val lastError: String?
@@ -148,7 +147,6 @@ internal class TrackLogWriter(private val handle: FitFileHandle) {
     private val otherLocFixes = AtomicLong(0L)
     private val filterAccepted = AtomicLong(0L)
     private val filterRejected = AtomicLong(0L)
-    private val sensorEvents = AtomicLong(0L)
     private val blePackets = AtomicLong(0L)
     private val gnssUpdates = AtomicLong(0L)
 
@@ -358,14 +356,6 @@ internal class TrackLogWriter(private val handle: FitFileHandle) {
         enqueue("filter", payload, sample.timestampMs)
     }
 
-    fun logSensorSample(kind: String, fields: Map<String, Any?>, tsMs: Long) {
-        sensorEvents.incrementAndGet()
-        val payload = LinkedHashMap<String, Any?>(fields.size + 1)
-        payload["kind"] = kind
-        payload.putAll(fields)
-        enqueue("sensor", payload, tsMs)
-    }
-
     fun logGnssStatus(
         svCount: Int,
         usedInFix: Int,
@@ -434,7 +424,6 @@ internal class TrackLogWriter(private val handle: FitFileHandle) {
         otherLocFixes = otherLocFixes.get(),
         filterAccepted = filterAccepted.get(),
         filterRejected = filterRejected.get(),
-        sensorEvents = sensorEvents.get(),
         blePackets = blePackets.get(),
         gnssUpdates = gnssUpdates.get(),
         lastError = lastError

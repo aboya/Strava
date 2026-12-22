@@ -71,7 +71,7 @@ internal object AthleteTabs {
                 .associate { it.groupValues[1] to it.groupValues[2] }
             // Some rows have an extra cell after the segment name instead of colspan=2.
             val start = cells.size - 4
-            SegmentResult(place, FeedParser.sports[sport] ?: sport, cells[2].text(), cells[start].text(),
+            SegmentResult(place, Sport.labels[sport] ?: sport, cells[2].text(), cells[start].text(),
                 cells[start + 1].text(), cells[start + 2].text(), cells[start + 3].text(),
                 links["segments"], links["segment_efforts"])
         }
@@ -114,6 +114,6 @@ internal object AthleteTabs {
                 rows += StatRow(labels[name] ?: name, value.ifBlank { "—" }, id?.takeIf { value.isNotBlank() })
             }
         }
-        SportStats(FeedParser.sports[sport] ?: sport, sections)
+        SportStats(Sport.labels[sport] ?: sport, sections)
     }.also { require(it.isNotEmpty()) }
 }

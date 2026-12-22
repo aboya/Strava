@@ -255,9 +255,10 @@ class Session(private val owner: ComponentActivity) {
         navigation++
         screen = Screen.SIGN_OUT
         returning = false
+        Csrf.forget()
         owner.lifecycleScope.launch {
             live.forgetAll()
-            Workouts.clearImages()
+            Images.clear()
             runCatching { ActivityStore.clear() }.onFailure { Debug.log("Хранилище тренировок: ${Debug.failure(it)}") }
         }
         browser?.apply {

@@ -73,7 +73,7 @@ internal data class TrainingFilter(
 }
 
 internal data class TrainingOptions(
-    val sports: Map<String, String> = FeedParser.sports,
+    val sports: Map<String, String> = Sport.common,
     val shoes: Map<String, String> = emptyMap(),
     val bikes: Map<String, String> = emptyMap(),
     val allowed: Map<String, Set<String>> = emptyMap()
@@ -95,7 +95,7 @@ internal data class TrainingOptions(
             fun options(id: String) = doc.select("#$id option[value]").filter {
                 !it.hasAttr("disabled") && it.attr("value").isNotBlank()
             }.associate { it.attr("value") to it.text() }
-            val sports = options("sport_type").mapValues { (id, label) -> FeedParser.sports[id] ?: label }
+            val sports = options("sport_type").mapValues { (id, label) -> Sport.labels[id] ?: label }
             require(sports.isNotEmpty())
             val limits = doc.select(".tag-filter-option[data-sport-types]").associate { row ->
                 row.selectFirst("input")?.attr("value").orEmpty() to
@@ -161,14 +161,14 @@ internal data class TrainingPage(val rows: List<Workout>, val total: Int, val ne
             val date = local?.let { calendarDate(it.toLocalDate()) + " · " + clock.format(it) } ?: value("start_date")
             val metrics = buildList {
                 number("distance_raw")?.let {
-                    add(Metric("Дистанция", if (it < 1000) "${it.roundToInt()} м" else String.format(Locale.ROOT, "%.2f км", it / 1000)))
+                    add(Metric(MetricLabel.DISTANCE, if (it < 1000) "${it.roundToInt()} м" else String.format(Locale.ROOT, "%.2f км", it / 1000)))
                 }
-                number("moving_time_raw")?.let { add(Metric("В движении", duration(it))) }
-                number("elevation_gain_raw")?.let { add(Metric("Набор высоты", "${it.roundToInt()} м")) }
+                number("moving_time_raw")?.let { add(Metric(MetricLabel.MOVING, duration(it))) }
+                number("elevation_gain_raw")?.let { add(Metric(MetricLabel.ELEVATION, "${it.roundToInt()} м")) }
                 number("suffer_score")?.let { add(Metric("Усилие", it.roundToInt().toString())) }
             }
             return Workout(id, "Вы", value("name").ifBlank { "Тренировка" },
-                FeedParser.sports[sport] ?: value("activity_type_display_name").ifBlank { sport },
+                Sport.labels[sport] ?: value("activity_type_display_name").ifBlank { sport },
                 date, metrics, 0, 0, mine = true, description = plainDescription(value("description")),
                 elapsedSeconds = value("elapsed_time_raw").toIntOrNull())
         }

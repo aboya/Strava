@@ -12,25 +12,20 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 internal interface DetailRequests {
-    suspend fun details(item: Workout): Details
+    suspend fun details(item: Workout): ActivityPage
     suspend fun profile(item: Workout, headers: StreamHeaders?, keepStreams: Boolean = false): Profile?
-    suspend fun lapData(details: Details): String
+    suspend fun lapData(details: ActivityPage): String
     suspend fun route(item: Workout, headers: StreamHeaders?): Route?
-    suspend fun bestEfforts(details: Details): List<ResultRow>
+    suspend fun bestEfforts(details: ActivityPage): List<ResultRow>
 }
 
 internal data class Measurements(val profile: Profile?, val device: List<Split> = emptyList(),
                                  val error: String? = null, val splitsPending: Boolean = false)
 
 internal val Workout.hasMapPreview get() = mapUrl != null || darkMapUrl != null
-internal val Workout.hasEfforts get() = sport in setOf("Бег", "Трейл", "VirtualRun", "Велосипед", "Велотренажёр")
+internal val Workout.hasEfforts get() = kind?.hasEfforts == true
 
-internal fun detailError(failure: Throwable) = when (failure) {
-    is HttpFailure -> "HTTP ${failure.status}"
-    is LoginRequired -> "Требуется вход"
-    is java.io.IOException -> "Ошибка сети"
-    else -> "Неизвестный формат данных"
-}
+internal fun detailError(failure: Throwable) = Failure.of(failure).message
 
 // Keep failures local to each section. Cancellation and an expired login affect the whole screen.
 private suspend fun <T> sectionResult(block: suspend () -> T): Result<T> = try {
@@ -44,7 +39,7 @@ private suspend fun <T> sectionResult(block: suspend () -> T): Result<T> = try {
 }
 
 internal class DetailLoad(private val requests: DetailRequests = ActivityApi) {
-    var page by mutableStateOf<Details?>(null)
+    var page by mutableStateOf<ActivityPage?>(null)
     var failed by mutableStateOf(false)
         private set
     var measured by mutableStateOf<Measurements?>(null)
@@ -58,7 +53,7 @@ internal class DetailLoad(private val requests: DetailRequests = ActivityApi) {
 
     fun demo(item: Workout) {
         val sampleTitles = listOf("Утренняя пробежка", "Темповый бег", "Восстановительная")
-        page = Details(item, item.mine, segments = if (item.mine) sampleSegments() else emptyList(),
+        page = ActivityPage(item, item.mine, segments = if (item.mine) sampleSegments() else emptyList(),
             companions = if (item.mine) demoPeople.mapIndexed { idx, person ->
                 CompanionAthlete(person.name, person.avatar, person.id, "900${idx + 1}", sampleTitles[idx % sampleTitles.size],
                     person.location, person.following, person.private)
@@ -88,7 +83,7 @@ internal class DetailLoad(private val requests: DetailRequests = ActivityApi) {
 
     // GETs can start with the activity ID alone. If the server requires the page headers,
     // retry once with them. A successful early request is never repeated when the page arrives.
-    private suspend fun <T> readStreams(awaitPage: suspend () -> Details?,
+    private suspend fun <T> readStreams(awaitPage: suspend () -> ActivityPage?,
                                         read: suspend (StreamHeaders?) -> T): T {
         val headers = page?.streams
         return try {
@@ -99,18 +94,18 @@ internal class DetailLoad(private val requests: DetailRequests = ActivityApi) {
         }
     }
 
-    suspend fun loadRoute(item: Workout, awaitPage: suspend () -> Details? = { page }) {
+    suspend fun loadRoute(item: Workout, awaitPage: suspend () -> ActivityPage? = { page }) {
         routeFailed = false
         route = sectionResult { readStreams(awaitPage) { requests.route(item, it) } }.getOrNull()
         routeFailed = route == null
     }
 
-    suspend fun loadBest(data: Details) {
+    suspend fun loadBest(data: ActivityPage) {
         best = null
         best = sectionResult { requests.bestEfforts(data) }
     }
 
-    suspend fun loadMeasurements(item: Workout, awaitPage: suspend () -> Details? = { page }) = coroutineScope {
+    suspend fun loadMeasurements(item: Workout, awaitPage: suspend () -> ActivityPage? = { page }) = coroutineScope {
         measured = null
         val samples = async {
             val result = sectionResult { readStreams(awaitPage) { requests.profile(item, it, keepStreams = true) } }
@@ -136,7 +131,8 @@ internal class DetailLoad(private val requests: DetailRequests = ActivityApi) {
 
 // Only these two totals come from HTML. All intervals and curves use the sensor timestamps.
 private fun Profile.withPageTimes(item: Workout): Profile {
-    val movingTime = clockSeconds(item.stat("В движении"))?.takeIf { it > 0 }?.toDouble() ?: moving
-    val elapsedTime = (clockSeconds(item.stat("Общее время")) ?: item.elapsedSeconds)?.takeIf { it > 0 }?.toDouble() ?: elapsed
+    val stats = item.stats
+    val movingTime = stats.movingSeconds?.takeIf { it > 0 }?.toDouble() ?: moving
+    val elapsedTime = stats.elapsedSeconds?.takeIf { it > 0 }?.toDouble() ?: elapsed
     return if (movingTime == moving && elapsedTime == elapsed) this else copy(moving = movingTime, elapsed = elapsedTime)
 }

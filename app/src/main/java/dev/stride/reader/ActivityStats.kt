@@ -1,0 +1,71 @@
+package dev.stride.reader
+
+// Labels of the summary cells. Parsers name metrics with them and the stats below read them back,
+// so a label is spelled in one place.
+internal object MetricLabel {
+    const val DISTANCE = "Дистанция"
+    const val PACE = "Темп"
+    const val TIME = "Время"
+    const val ELEVATION = "Набор высоты"
+    const val SPEED = "Скорость"
+    const val MOVING = "В движении"
+    const val ELAPSED = "Общее время"
+    const val CALORIES = "Калории"
+    const val HEART = "Пульс"
+    const val CADENCE = "Каденс"
+    const val POWER = "Мощность"
+    const val GAP = "GAP"
+
+    // English labels of the website.
+    val site = mapOf(
+        "Distance" to DISTANCE, "Pace" to PACE, "Time" to TIME,
+        "Elevation" to ELEVATION, "Elev Gain" to ELEVATION,
+        "Speed" to SPEED, "Moving Time" to MOVING,
+        "Elapsed Time" to ELAPSED, "Calories" to CALORIES,
+        "Heart Rate" to HEART, "Cadence" to CADENCE, "Power" to POWER
+    )
+}
+
+/**
+ * The numbers behind the summary cells, read once from their text. Calculations use these,
+ * not the labels: a changed label or unit gives null here instead of a wrong number.
+ */
+internal data class ActivityStats(
+    val distanceMeters: Double? = null,
+    val movingSeconds: Int? = null,
+    val elapsedSeconds: Int? = null,
+    val elevationGainMeters: Double? = null,
+    val calories: Int? = null
+) {
+    companion object {
+        private val number = Regex("""^\s*([0-9]+(?:[  ,][0-9]{3})*(?:[.,][0-9]+)?)\s*(\p{L}*)""")
+
+        // "10.2 км", "850 м", "6,2 mi", "1,234 ft". A comma before three digits groups thousands.
+        internal fun meters(text: String?): Double? {
+            val match = number.find(text ?: return null) ?: return null
+            val raw = match.groupValues[1].replace(" ", "").replace(" ", "")
+            val value = (if (Regex(",[0-9]{3}(?![0-9])").containsMatchIn(raw)) raw.replace(",", "")
+                else raw.replace(',', '.')).toDoubleOrNull() ?: return null
+            return when (match.groupValues[2].lowercase()) {
+                "км", "km" -> value * 1000
+                "м", "m", "" -> value
+                "mi" -> value * 1609.344
+                "ft" -> value * 0.3048
+                else -> null
+            }
+        }
+
+        fun of(metrics: List<Metric>, elapsed: Int? = null): ActivityStats {
+            fun value(label: String) = metrics.firstOrNull { it.label == label }?.value
+            return ActivityStats(
+                distanceMeters = meters(value(MetricLabel.DISTANCE)),
+                movingSeconds = clockSeconds(value(MetricLabel.MOVING)),
+                elapsedSeconds = clockSeconds(value(MetricLabel.ELAPSED)) ?: elapsed,
+                elevationGainMeters = meters(value(MetricLabel.ELEVATION)),
+                calories = value(MetricLabel.CALORIES)?.filter(Char::isDigit)?.toIntOrNull()
+            )
+        }
+    }
+}
+
+internal val Workout.stats get() = ActivityStats.of(metrics, elapsedSeconds)

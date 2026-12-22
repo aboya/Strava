@@ -16,15 +16,15 @@ class DetailLoadTest {
         keepStreams = true)!!
 
     private open inner class Source : DetailRequests {
-        override suspend fun details(item: Workout) = Details(item, false)
+        override suspend fun details(item: Workout) = ActivityPage(item, false)
         override suspend fun profile(item: Workout, headers: StreamHeaders?, keepStreams: Boolean): Profile? = profile
         override suspend fun route(item: Workout, headers: StreamHeaders?): Route? = throw AssertionError("Unexpected route")
-        override suspend fun lapData(details: Details): String = throw AssertionError("Unexpected laps")
-        override suspend fun bestEfforts(details: Details) = emptyList<ResultRow>()
+        override suspend fun lapData(details: ActivityPage): String = throw AssertionError("Unexpected laps")
+        override suspend fun bestEfforts(details: ActivityPage) = emptyList<ResultRow>()
     }
 
     @Test fun chartsAndKnownRouteArriveBeforePageAndKeepPageTotals() = runBlocking {
-        val page = CompletableDeferred<Details>()
+        val page = CompletableDeferred<ActivityPage>()
         var profiles = 0
         val load = DetailLoad(object : Source() {
             override suspend fun details(item: Workout) = page.await()
@@ -41,7 +41,7 @@ class DetailLoadTest {
             assertNull(load.page)
             assertSame(profile, load.measured?.profile)
             assertSame(route, load.route)
-            page.complete(Details(item.copy(metrics = listOf(Metric("В движении", "5:00"),
+            page.complete(ActivityPage(item.copy(metrics = listOf(Metric("В движении", "5:00"),
                 Metric("Общее время", "6:00"))), false, StreamHeaders("synthetic"), hasRoute = true))
             job.join()
         }
@@ -56,11 +56,11 @@ class DetailLoadTest {
         val laps = CompletableDeferred<String>()
         val requested = CompletableDeferred<Unit>()
         val load = DetailLoad(object : Source() {
-            override suspend fun details(item: Workout) = Details(item, false, showLaps = true, hasRoute = true)
+            override suspend fun details(item: Workout) = ActivityPage(item, false, showLaps = true, hasRoute = true)
             override suspend fun profile(item: Workout, headers: StreamHeaders?, keepStreams: Boolean) = samples.await()
             override suspend fun route(item: Workout, headers: StreamHeaders?) = route
-            override suspend fun bestEfforts(details: Details) = throw IOException()
-            override suspend fun lapData(details: Details): String {
+            override suspend fun bestEfforts(details: ActivityPage) = throw IOException()
+            override suspend fun lapData(details: ActivityPage): String {
                 requested.complete(Unit)
                 return laps.await()
             }
@@ -93,17 +93,17 @@ class DetailLoadTest {
     }
 
     @Test fun earlyRefusalRetriesWithPageHeadersAndFallsBackToLaps() = runBlocking {
-        val page = CompletableDeferred<Details>()
+        val page = CompletableDeferred<ActivityPage>()
         val calls = mutableListOf<StreamHeaders?>()
         val metadata = StreamHeaders("synthetic")
         val load = DetailLoad(object : Source() {
             override suspend fun details(item: Workout) = page.await()
             override suspend fun profile(item: Workout, headers: StreamHeaders?, keepStreams: Boolean): Profile? {
                 calls.add(headers)
-                page.complete(Details(item, false, metadata, showLaps = true))
+                page.complete(ActivityPage(item, false, metadata, showLaps = true))
                 throw HttpFailure(403)
             }
-            override suspend fun lapData(details: Details) = """[{"distance":1000,"moving_time":300}]"""
+            override suspend fun lapData(details: ActivityPage) = """[{"distance":1000,"moving_time":300}]"""
         })
         withTimeout(5000) { load.load(item) }
         assertEquals(listOf(null, metadata), calls)

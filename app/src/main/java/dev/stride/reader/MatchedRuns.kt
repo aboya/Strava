@@ -81,7 +81,7 @@ internal data class MatchedRuns(
     fun fastest(): MatchedEffort? = efforts.maxByOrNull { it.averageSpeed }
 
     companion object {
-        private val numericId = Regex("[1-9][0-9]{0,19}")
+        private val numericId = StravaIds.pattern
         private fun JsonObject.text(key: String) = get(key)?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
         private fun JsonObject.num(key: String) = text(key).toDoubleOrNull()?.takeIf(Double::isFinite)
         private fun JsonObject.obj(key: String) = get(key)?.takeIf { it.isJsonObject }?.asJsonObject
@@ -130,7 +130,7 @@ internal data class MatchedRuns(
 }
 
 internal fun sampleMatchedRuns(currentId: String?): MatchedRuns {
-    val id = currentId?.takeIf { it.matches(Regex("[1-9][0-9]{0,19}")) } ?: "1001"
+    val id = currentId?.takeIf { it.matches(StravaIds.pattern) } ?: "1001"
     val base = LocalDateTime.of(2026, 12, 18, 9, 0).toEpochSecond(ZoneOffset.UTC)
     val day = 86_400L
     val entries = listOf(
@@ -257,7 +257,7 @@ private enum class MatchedView(val title: String) {
 
 @Composable
 internal fun MatchedRunsScreen(
-    matched: MatchedRuns, page: Details, profile: Profile?, route: Route?,
+    matched: MatchedRuns, page: ActivityPage, profile: Profile?, route: Route?,
     timeline: TimelineState, expired: () -> Unit, close: () -> Unit
 ) {
     val activity = page.workout

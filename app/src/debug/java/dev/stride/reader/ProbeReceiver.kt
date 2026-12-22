@@ -36,6 +36,7 @@ class ProbeReceiver : BroadcastReceiver() {
                     is LoginRequired -> "login_required"
                     is HttpFailure -> "http_${e.status}"
                     is TimeoutCancellationException -> "timeout"
+                    is MarkupError -> "markup_${e.parser}"
                     else -> e.javaClass.simpleName
                 }
                 reply.resultData = """{"error":"$code"}"""

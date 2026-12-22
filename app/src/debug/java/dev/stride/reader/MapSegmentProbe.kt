@@ -14,11 +14,11 @@ internal suspend fun mapSegmentProbe(id: String, sports: String?, source: String
         else -> throw BadProbe("sports")
     }
     if (source != null && source != "top10") throw BadProbe("source")
-    val page = Workouts.mapSegment(id)
+    val page = SegmentApi.mapSegment(id)
     val owner = page.viewer ?: throw BadProbe("no_viewer")
     val route = page.route ?: throw BadProbe("no_track")
     val levels = segmentLevels(id, route, sport) { tile, observe ->
-        Workouts.segmentTile(tile, owner, sport, source == "top10", observe)
+        MapApi.segmentTile(tile, owner, sport, source == "top10", observe)
     }
     return mapOf("pageSport" to page.sport?.takeIf(routeSports::containsKey),
         "meters" to page.meters, "athletes" to page.athletes, "starred" to page.starred,

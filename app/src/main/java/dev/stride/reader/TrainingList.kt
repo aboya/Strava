@@ -92,14 +92,12 @@ internal fun TrainingList(state: TimelineState, expired: () -> Unit, compact: Bo
     val focus = LocalFocusManager.current
     LaunchedEffect(training.options, training.optionsFailed) {
         if (training.options != null || training.optionsFailed) return@LaunchedEffect
-        try {
+        guarded(expired) {
             training.options = if (state.demo) TrainingOptions() else ActivityApi.trainingOptions()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: LoginRequired) {
-            expired()
-        } catch (_: Exception) {
-            training.optionsFailed = true
+        }.onFailure { failure ->
+            if (failure !is LoginRequired) {
+                training.optionsFailed = true
+            }
         }
     }
     val nearEnd by remember(results) {
@@ -115,7 +113,7 @@ internal fun TrainingList(state: TimelineState, expired: () -> Unit, compact: Bo
         try {
             val data = if (state.demo) {
                 val rows = state.store[FeedType.MINE].feed?.workouts.orEmpty().filter {
-                    (filter.sport.isEmpty() || it.sport == FeedParser.sports[filter.sport]) &&
+                    (filter.sport.isEmpty() || it.sport == Sport.labels[filter.sport]) &&
                         it.title.contains(filter.keywords.trim(), true)
                 }
                 TrainingPage(rows, rows.size, null)

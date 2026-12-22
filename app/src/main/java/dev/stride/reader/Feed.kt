@@ -47,6 +47,11 @@ data class Photo(val url: String, val width: Int?, val height: Int?, val video: 
     }
 }
 
+/**
+ * An activity as a feed card shows it: what the feed, a club or a profile list gives. Opening the
+ * activity reads its page into an [ActivityPage]; `withPage` merges the page's text back into the card.
+ * Numbers for calculations come from [stats] (SI units), sport checks from [kind]; [metrics] are for display.
+ */
 data class Workout(
     val id: String?,
     val author: String,
@@ -79,7 +84,13 @@ data class Workout(
     val highlight: Highlight? = null,
     // Race or Competition tag. Null when the source carries no tags.
     val race: Boolean? = null
-)
+) {
+    companion object {
+        // A workout known only by its id, before its page loads.
+        fun ref(id: String, mine: Boolean = false, title: String = "") =
+            Workout(id, "", title, "", "", emptyList(), 0, 0, mine = mine)
+    }
+}
 
 enum class FeedType(val wire: String, val label: String) {
     MINE("my_activity", "Я"), FOLLOWING("following", "Подписки")
@@ -111,8 +122,10 @@ data class Cursor(val athlete: String, val before: Long, val rank: Long?) {
 data class AthleteStats(val streakWeeks: Int?, val expired: Boolean, val activityCount: Int?)
 
 // next is null at the end of the feed. The site stops only when a page comes back empty.
-data class Feed(val workouts: List<Workout>, val next: Cursor? = null, val actions: FeedActions? = null,
-                val athlete: String? = null, val athleteStats: AthleteStats? = null) {
+// skipped lists entries a parser could not read. They are counted, not hidden.
+data class Feed(val workouts: List<Workout>, val next: Cursor? = null,
+                val athlete: String? = null, val athleteStats: AthleteStats? = null,
+                val skipped: List<MarkupIssue> = emptyList()) {
     val hasMore get() = next != null
 
     // True when there are no more pages or loaded workouts already reach back to cutoffSeconds.
@@ -128,7 +141,7 @@ data class Feed(val workouts: List<Workout>, val next: Cursor? = null, val actio
         val cursor = page.next?.let { next?.lower(it) ?: it }
         // A page that moves the cursor nowhere would be requested again forever.
         val moved = cursor?.takeUnless { it == next && more.isEmpty() }
-        return copy(workouts = workouts + more, next = moved)
+        return copy(workouts = workouts + more, next = moved, skipped = skipped + page.skipped)
     }
 
     // A fresh first page on top of what is already loaded. Entries in the range of the fresh page
@@ -155,25 +168,14 @@ data class Feed(val workouts: List<Workout>, val next: Cursor? = null, val actio
 
 object FeedParser {
     // Raise when a page yields different workouts, so cached pages are read again.
-    const val VERSION = 3
+    const val VERSION = 4
 
     private val nextScript = Regex(
         """<script\b[^>]*\sid\s*=\s*["']__NEXT_DATA__["'][^>]*>""",
         RegexOption.IGNORE_CASE
     )
     private val tags = Regex("<[^>]+>")
-    internal val labels = mapOf(
-        "Distance" to "Дистанция", "Pace" to "Темп", "Time" to "Время",
-        "Elevation" to "Набор высоты", "Elev Gain" to "Набор высоты",
-        "Speed" to "Скорость", "Moving Time" to "В движении",
-        "Elapsed Time" to "Общее время", "Calories" to "Калории",
-        "Heart Rate" to "Пульс", "Cadence" to "Каденс", "Power" to "Мощность"
-    )
-    internal val sports = mapOf(
-        "Run" to "Бег", "Ride" to "Велосипед", "Walk" to "Ходьба",
-        "Swim" to "Плавание", "Hike" to "Поход", "TrailRun" to "Трейл",
-        "VirtualRide" to "Велотренажёр", "Workout" to "Тренировка"
-    )
+    internal val labels = MetricLabel.site
 
     private fun JsonObject?.string(key: String) =
         this?.get(key)?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
@@ -195,11 +197,15 @@ object FeedParser {
     }
 
     // A missing feed indicates a different page layout. An empty entries array is valid.
-    fun parse(body: String, type: FeedType = FeedType.FOLLOWING, athleteId: String? = null): Feed? = runCatching {
+    fun parse(body: String, type: FeedType = FeedType.FOLLOWING, athleteId: String? = null): Feed? =
+        runCatching { read(body, type, athleteId) }.getOrNull()
+
+    // Like parse, but names what is missing when the page has another layout.
+    fun read(body: String, type: FeedType = FeedType.FOLLOWING, athleteId: String? = null): Feed = markup("feed") {
         val html = body.trimStart().startsWith('<')
-        val data = if (html) dashboard(body) ?: return null else null
-        if (html && data.string("feedType") != type.wire) return null
-        val root = if (html) data?.getAsJsonObject("feed") ?: return null else JsonParser.parseString(body).asJsonObject
+        val data = if (html) dashboard(body) ?: throw MarkupError("feed", "no dashboardData") else null
+        if (html && data.string("feedType") != type.wire) throw MarkupError("feed", "feedType")
+        val root = if (html) data?.getAsJsonObject("feed") ?: throw MarkupError("feed", "no feed") else JsonParser.parseString(body).asJsonObject
         val current = data?.get("currentAthlete")?.takeIf { it.isJsonObject }?.asJsonObject
         val athlete = athleteId ?: if (html) current.string("id") else root.string("athleteId")
         val streak = current?.get("activeStreak")?.takeIf { it.isJsonObject }?.asJsonObject
@@ -208,13 +214,14 @@ object FeedParser {
             streak.string("streakStatus") == "Expired",
             data.string("activityCount").toIntOrNull()?.takeIf { it >= 0 }
         ).takeIf { it.streakWeeks != null || it.activityCount != null } else null
-        val entries = root.getAsJsonArray("entries") ?: return null
-        val (workouts, next) = parseEntries(entries, athlete, type)
-        val actions = if (html) FeedActions.fromPage(body) else null
-        Feed(workouts, next, actions, athlete.ifBlank { null }, stats)
-    }.getOrNull()
+        val entries = root.getAsJsonArray("entries") ?: throw MarkupError("feed", "no entries")
+        val issues = MarkupIssues()
+        val (workouts, next) = parseEntries(entries, athlete, type, issues)
+        Feed(workouts, next, athlete.ifBlank { null }, stats, issues.items)
+    }
 
-    internal fun parseEntries(entries: JsonArray, athlete: String, type: FeedType? = null): Pair<List<Workout>, Cursor?> {
+    internal fun parseEntries(entries: JsonArray, athlete: String, type: FeedType? = null,
+                              issues: MarkupIssues = MarkupIssues()): Pair<List<Workout>, Cursor?> {
         val positions = mutableListOf<Position>()
         val workouts = entries.mapNotNull { item ->
             if (!item.isJsonObject) return@mapNotNull null
@@ -223,7 +230,7 @@ object FeedParser {
             // Clubs, promos and other entries do not show, but still move the cursor.
             val position = position(row["cursorData"])?.also(positions::add)
             activities(row).mapNotNull { activity ->
-                runCatching { workout(activity).copy(position = position) }.getOrNull()
+                issues.row("feed.entry") { workout(activity).copy(position = position) }
                     ?.takeIf { type != FeedType.MINE || it.mine }
             }
         }.flatten()
@@ -292,7 +299,7 @@ object FeedParser {
             if (value.isBlank()) return@mapNotNull null
             Metric(labels[label] ?: label, value)
         }
-        val sport = activity.string("type").let { sports[it] ?: it.ifEmpty { "Тренировка" } }
+        val sport = Sport.label(activity.string("type").ifEmpty { null })
         fun child(key: String) = activity[key]?.takeIf { it.isJsonObject }?.asJsonObject
         val social = child("kudosAndComments")
         val media = child("mapAndPhotos")
@@ -322,7 +329,7 @@ object FeedParser {
             author = child("athlete").string("athleteName").ifEmpty {
                 if (activity.string("ownedByCurrentAthlete") == "true") "Вы" else "Спортсмен"
             },
-            title = activity.string("activityName").ifEmpty { if (sport == "Бег") "Пробежка" else sport },
+            title = activity.string("activityName").ifEmpty { if (Sport.of(sport) == Sport.RUN) "Пробежка" else sport },
             sport = sport,
             date = child("timeAndLocation").string("displayDateAtTime").ifEmpty {
                 child("timeAndLocation").string("displayDate")

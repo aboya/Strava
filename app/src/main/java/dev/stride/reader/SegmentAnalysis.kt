@@ -71,7 +71,7 @@ internal class AnalysisState {
     // Null records an attempt without accessible streams.
     val traces = mutableStateMapOf<String, SegmentTrace?>()
     // The workout page that the trace is loaded from names the workout and its athlete.
-    val pages = mutableStateMapOf<String, Details>()
+    val pages = mutableStateMapOf<String, ActivityPage>()
     // Replay tracks of attempts, kept while the map is closed and opened again.
     val paths = mutableStateMapOf<String, AttemptPath>()
 
@@ -94,14 +94,14 @@ private fun gapSeconds(delta: Double): String {
     else seconds.roundToInt().toString()
 }
 
-internal suspend fun previousTrace(previous: SegmentEffort, page: Details, profile: Profile?, mine: Boolean = true,
+internal suspend fun previousTrace(previous: SegmentEffort, page: ActivityPage, profile: Profile?, mine: Boolean = true,
                                    segmentId: String? = null,
                                    wholeActivity: Boolean = false,
-                                   loaded: (Details) -> Unit = {}): SegmentTrace? {
-    val id = Workouts.segmentActivity(previous)
+                                   loaded: (ActivityPage) -> Unit = {}): SegmentTrace? {
+    val id = SegmentApi.effortActivity(previous)
     val same = id == page.workout.id
     val details = if (same) page else ActivityApi.details(previous.workout(id, page.workout.sport, mine))
-    Workouts.keepAvatar(details.workout)
+    Images.keepAvatar(details.workout)
     loaded(details)
     if (wholeActivity) {
         val source = if (same) profile else ActivityApi.profile(details.workout, details.streams, keepStreams = true)
@@ -116,7 +116,7 @@ internal suspend fun previousTrace(previous: SegmentEffort, page: Details, profi
 
 @Composable
 internal fun SegmentAnalysis(state: AnalysisState, attempts: List<Attempt>, current: SegmentEffort, trace: SegmentTrace?,
-                             complete: Boolean, history: SegmentBoard?, page: Details, profile: Profile?,
+                             complete: Boolean, history: SegmentBoard?, page: ActivityPage, profile: Profile?,
                              route: Route?, tiles: TileSource?, demo: Boolean, expired: () -> Unit, segmentId: String?,
                              replace: (Int) -> Unit, reorder: (List<SegmentEffort>) -> Unit,
                              remove: (SegmentEffort) -> Unit, open: (Attempt) -> Unit, expand: (() -> Unit)? = null) {
@@ -412,7 +412,7 @@ internal fun AttemptDialog(attempt: Attempt, sport: String, demo: Boolean, expir
     LaunchedEffect(row.id) {
         if (demo) return@LaunchedEffect
         try {
-            val id = Workouts.segmentActivity(row)
+            val id = SegmentApi.effortActivity(row)
             workout = ActivityApi.details(row.workout(id, sport, attempt.mine)).workout
         } catch (e: CancellationException) {
             throw e

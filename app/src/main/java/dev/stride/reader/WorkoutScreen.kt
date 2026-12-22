@@ -75,11 +75,11 @@ internal fun WorkoutMap(item: Workout, demo: Boolean, modifier: Modifier = Modif
         return
     }
     val url = (if (isSystemInDarkTheme()) item.darkMapUrl else null) ?: item.mapUrl ?: return
-    var image by remember(url) { mutableStateOf(Workouts.cachedMap(url)) }
+    var image by remember(url) { mutableStateOf(Images.cachedMap(url)) }
     LaunchedEffect(url) {
         if (image != null) return@LaunchedEffect
         try {
-            image = Workouts.map(url)
+            image = Images.map(url)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -112,14 +112,10 @@ internal fun WorkoutScreen(
     val load = remember(item.id, attempt) { DetailLoad() }
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
+    val expiredNow by rememberUpdatedState(expired)
+    val actions = remember(item.id) { WorkoutActions(scope, demo, { expiredNow() }, { snackbar.showSnackbar(it) }, { attempt++ }) }
     fun retrySection(block: suspend () -> Unit) {
-        scope.launch {
-            try {
-                block()
-            } catch (_: LoginRequired) {
-                expired()
-            }
-        }
+        scope.launch { guarded(expired) { block() } }
     }
     var editMenuOpen by remember { mutableStateOf(false) }
     var moreMenuOpen by remember { mutableStateOf(false) }
@@ -127,8 +123,7 @@ internal fun WorkoutScreen(
     var editSubScreen by remember { mutableStateOf<EditSubScreen?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
     var showAdjustElevation by remember { mutableStateOf(false) }
-    var demoElevationSource by remember(item.id) { mutableStateOf("device") }
-    var actionBusy by remember { mutableStateOf(false) }
+    val actionBusy = actions.busy
     val context = LocalContext.current
     var showingMatched by remember(item.id) { mutableStateOf(false) }
     var showingResults by remember { mutableStateOf(false) }
@@ -145,9 +140,7 @@ internal fun WorkoutScreen(
         val id = item.id
         if (!demo && id != null) timeline.setDetailLoading(id, true)
         try {
-            if (demo) load.demo(item) else load.load(item, fresh)
-        } catch (_: LoginRequired) {
-            expired()
+            guarded(expired) { if (demo) load.demo(item) else load.load(item, fresh) }
         } finally {
             if (!demo && id != null) timeline.setDetailLoading(id, false, failed = load.failed)
         }
@@ -159,53 +152,25 @@ internal fun WorkoutScreen(
         canLike = item.canLike, thread = item.thread.ifEmpty { page.workout.thread }) ?: item
     val exportGpx = rememberGpxExport({ scope.launch { snackbar.showSnackbar(it) } }) {
         val currentPage = page ?: return@rememberGpxExport
-        if (actionBusy) return@rememberGpxExport
-        actionBusy = true
-        scope.launch {
-            try {
-                snackbar.showSnackbar(context.saveAndOpenGpx(activity.title, ActivityApi.activityGpx(currentPage).track))
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: LoginRequired) {
-                expired()
-            } catch (_: Exception) {
-                snackbar.showSnackbar("Не удалось получить трек тренировки с отметками времени")
-            } finally {
-                actionBusy = false
-            }
-        }
+        actions.exportGpx(currentPage, activity.title, context::saveAndOpenGpx)
     }
     val mediaPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { uris ->
-        if (uris.isEmpty() || actionBusy) return@rememberLauncherForActivityResult
-        actionBusy = true
-        scope.launch {
-            try {
-                if (!demo) {
-                    val form = ActivityApi.editor(activity)
-                    val existing = form.initial.media
-                    val additions = uris.distinct()
-                        .filter { uri -> existing.none { it.local == uri.toString() } }
-                        .map { context.pickedMedia(it) }
-                    if (additions.isNotEmpty()) {
-                        val updatedMedia = existing + additions
-                        MediaUploads().prepare(updatedMedia) { media, index, total ->
-                            snackbar.showSnackbar("Загрузка $index из $total")
-                            context.sendMedia(activity, form, media)
-                        }
-                        ActivityApi.save(activity, form, form.initial.copy(media = updatedMedia))
-                        attempt++
-                    }
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        actions.addMedia {
+            val form = ActivityApi.editor(activity)
+            val existing = form.initial.media
+            val additions = uris.distinct()
+                .filter { uri -> existing.none { it.local == uri.toString() } }
+                .map { context.pickedMedia(it) }
+            if (additions.isNotEmpty()) {
+                val updatedMedia = existing + additions
+                MediaUploads().prepare(updatedMedia) { media, index, total ->
+                    snackbar.showSnackbar("Загрузка $index из $total")
+                    context.sendMedia(activity, form, media)
                 }
-                snackbar.showSnackbar("Медиа добавлено")
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: LoginRequired) {
-                expired()
-            } catch (_: Exception) {
-                snackbar.showSnackbar("Не удалось добавить медиа.")
-            } finally {
-                actionBusy = false
+                ActivityApi.save(activity, form, form.initial.copy(media = updatedMedia))
             }
+            additions.isNotEmpty()
         }
     }
     val hasEfforts = activity.hasEfforts
@@ -294,7 +259,7 @@ internal fun WorkoutScreen(
                     photos = if (!mediaChanged) activity.photos else activity.photos.filter { photo ->
                         changes.media.any { it.id == photo.mediaId }
                     },
-                    sport = FeedParser.sports[changes.sport] ?: changes.sport,
+                    sport = Sport.labels[changes.sport] ?: changes.sport,
                     gear = if (changes.sport in shoeSports) shoe ?: activity.gear else if (activity.usesShoes) "" else activity.gear
                 )
                 load.page = page?.copy(workout = updated)
@@ -333,8 +298,7 @@ internal fun WorkoutScreen(
         null -> Unit
     }
     if (showAdjustElevation) {
-        val currentSource = if (demo) demoElevationSource else page?.elevationSource
-        val isCorrected = currentSource == "lookup"
+        val isCorrected = actions.elevationSource(page) == "lookup"
         AlertDialog(
             onDismissRequest = { if (!actionBusy) showAdjustElevation = false },
             title = { Text("Коррекция высоты") },
@@ -350,38 +314,7 @@ internal fun WorkoutScreen(
             confirmButton = {
                 TextButton(
                     enabled = !actionBusy,
-                    onClick = {
-                        actionBusy = true
-                        scope.launch {
-                            try {
-                                if (demo) {
-                                    demoElevationSource = if (isCorrected) "device" else "lookup"
-                                } else {
-                                    val fromSource = if (isCorrected) "lookup" else "device"
-                                    ActivityApi.swapElevationStream(
-                                        requireNotNull(activity.id),
-                                        fromSource,
-                                        page?.streams?.token
-                                    )
-                                    attempt++
-                                }
-                                showAdjustElevation = false
-                                snackbar.showSnackbar(
-                                    if (isCorrected) "Коррекция высоты отменена" else "Высота скорректирована"
-                                )
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (_: LoginRequired) {
-                                showAdjustElevation = false
-                                expired()
-                            } catch (_: Exception) {
-                                showAdjustElevation = false
-                                snackbar.showSnackbar("Не удалось изменить коррекцию высоты.")
-                            } finally {
-                                actionBusy = false
-                            }
-                        }
-                    }
+                    onClick = { actions.swapElevation(activity, page) { showAdjustElevation = false } }
                 ) { Text(if (isCorrected) "Отменить коррекцию" else "Корректировать") }
             },
             dismissButton = {
@@ -398,24 +331,9 @@ internal fun WorkoutScreen(
                 TextButton(
                     enabled = !actionBusy,
                     onClick = {
-                        actionBusy = true
-                        scope.launch {
-                            try {
-                                if (!demo) ActivityApi.deleteActivity(requireNotNull(activity.id), page?.streams?.token)
-                                confirmDelete = false
-                                timeline.remove(activity)
-                                back()
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (_: LoginRequired) {
-                                actionBusy = false
-                                confirmDelete = false
-                                expired()
-                            } catch (_: Exception) {
-                                actionBusy = false
-                                confirmDelete = false
-                                snackbar.showSnackbar("Не удалось удалить тренировку.")
-                            }
+                        actions.delete(activity, page, { confirmDelete = false }) {
+                            timeline.remove(activity)
+                            back()
                         }
                     }
                 ) { Text("Удалить", color = MaterialTheme.colorScheme.error) }
@@ -455,7 +373,7 @@ internal fun WorkoutScreen(
                             modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (activity.id != null && !demo) {
                             IconButton(onClick = {
-                                context.shareUrl(Workouts.activity(activity.id), "Поделиться тренировкой") {
+                                context.shareUrl(StravaClient.activity(activity.activityId), "Поделиться тренировкой") {
                                     scope.launch { snackbar.showSnackbar("Не удалось открыть окно отправки") }
                                 }
                             }) {
@@ -518,22 +436,7 @@ internal fun WorkoutScreen(
                                         text = { Text("Refresh") },
                                         onClick = {
                                             editMenuOpen = false
-                                            actionBusy = true
-                                            scope.launch {
-                                                try {
-                                                    if (!demo) ActivityApi.refreshAchievements(requireNotNull(activity.id), page?.streams?.token)
-                                                    attempt++
-                                                    snackbar.showSnackbar("Достижения обновлены")
-                                                } catch (e: CancellationException) {
-                                                    throw e
-                                                } catch (_: LoginRequired) {
-                                                    expired()
-                                                } catch (_: Exception) {
-                                                    snackbar.showSnackbar("Не удалось обновить достижения.")
-                                                } finally {
-                                                    actionBusy = false
-                                                }
-                                            }
+                                            actions.refreshAchievements(activity, page)
                                         }
                                     )
                                     DropdownMenuItem(
@@ -667,9 +570,9 @@ private val tagNames = mapOf(
 )
 
 private fun demoForm(item: Workout, previous: Changes?): EditForm {
-    val sports = FeedParser.sports.keys.toList()
+    val sports = Sport.common.keys.toList()
     val initial = previous ?: Changes(item.title, item.description, "", "only_me", null, emptySet(),
-        FeedParser.sports.entries.firstOrNull { it.value == item.sport }?.key ?: "Workout", shoeId = "")
+        item.kind?.code ?: "Workout", shoeId = "")
     return EditForm(initial, visibilityNames.keys.toList(), sports,
         listOf("Race", "Workout", "Recovery").map { Tag(it, sports.toSet()) }, emptyList(),
         mapOf("" to "Не указаны", "1" to "Tempo 2", "2" to "Trail 5"))
@@ -693,16 +596,14 @@ private fun WorkoutEditor(
     var error by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(request) {
         error = null
-        try {
+        guarded(expired) {
             val result = if (demo) demoForm(item, previous) else ActivityApi.editor(item)
             form = result
             draft = result.initial
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: LoginRequired) {
-            expired()
-        } catch (_: Exception) {
-            error = "Не удалось открыть форму редактирования."
+        }.onFailure { failure ->
+            if (failure !is LoginRequired) {
+                error = "Не удалось открыть форму редактирования (${Failure.of(failure).message})"
+            }
         }
     }
     val data = form
@@ -776,7 +677,7 @@ private fun WorkoutEditor(
                     draft = draft?.copy(media = entries)
                 }
             }
-            Choice("Вид спорта", value.sport, data.sports, FeedParser.sports, !saving) { sport ->
+            Choice("Вид спорта", value.sport, data.sports, Sport.labels, !saving) { sport ->
                 draft = value.copy(sport = sport, tags = value.tags.filterTo(mutableSetOf()) { tag ->
                     data.tags.any { it.value == tag && sport in it.sports }
                 })
@@ -875,21 +776,14 @@ private fun ReportActivityDialog(
     LaunchedEffect(activityId, attempt) {
         loadError = null
         sendError = null
-        try {
-            val loaded = if (demo) {
-                ActivityReportParser.demoPrompt()
-            } else {
-                ActivityApi.reportQuestions(requireNotNull(activityId), csrfToken)
-            }
+        guarded({ onDismiss(); expired() }) {
+            if (demo) ActivityReportParser.demoPrompt()
+            else ActivityApi.reportQuestions(ActivityId(requireNotNull(activityId)), csrfToken)
+        }.onSuccess { loaded ->
             prompt = loaded
             stack = listOf(loaded.questions.first() to null)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: LoginRequired) {
-            onDismiss()
-            expired()
-        } catch (_: Exception) {
-            loadError = "Не удалось загрузить типы жалоб."
+        }.onFailure {
+            if (it !is LoginRequired) loadError = "Не удалось загрузить типы жалоб (${Failure.of(it).message})."
         }
     }
 
@@ -1076,17 +970,9 @@ private fun ReportActivityDialog(
                                         sendError = null
                                         scope.launch {
                                             try {
-                                                if (!demo) {
-                                                    ActivityApi.createAbuseReport(requireNotNull(activityId), answers, csrfToken)
-                                                }
-                                                onSent("Жалоба отправлена")
-                                            } catch (e: CancellationException) {
-                                                throw e
-                                            } catch (_: LoginRequired) {
-                                                onDismiss()
-                                                expired()
-                                            } catch (_: Exception) {
-                                                sendError = "Не удалось отправить жалобу."
+                                                action({ onDismiss(); expired() }, "Не удалось отправить жалобу", { sendError = "$it." }) {
+                                                    if (!demo) ActivityApi.createAbuseReport(ActivityId(requireNotNull(activityId)), answers, csrfToken)
+                                                }?.let { onSent("Жалоба отправлена") }
                                             } finally {
                                                 sending = false
                                             }

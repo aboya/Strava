@@ -130,11 +130,11 @@ internal fun AthleteScreen(layer: Layer.Athlete, state: TimelineState, expired: 
     val scope = rememberCoroutineScope()
     val people = remember(layer) {
         Connections.entries.associateWith { type ->
-            ConnectionList(ProfilePages(scope, expired, Person::id) { Workouts.connections(person, type, it) })
+            ConnectionList(ProfilePages(scope, expired, Person::id) { AthleteApi.connections(person, type, it) })
         }
     }
     val trophies = remember(layer) {
-        ProfilePages<Trophy>(scope, expired, { it }) { AthleteList(Workouts.trophies(person), false) }
+        ProfilePages<Trophy>(scope, expired, { it }) { AthleteList(AthleteApi.trophies(person), false) }
     }
     val trophyScroll = rememberLazyGridState()
     var connections by remember { mutableStateOf(Connections.FOLLOWING) }
@@ -207,37 +207,20 @@ internal fun AthleteScreen(layer: Layer.Athlete, state: TimelineState, expired: 
                                     return@clickable
                                 }
                                 val viewerId = overview?.viewerId ?: state.store.ownerId
-                                val csrf = overview?.csrf ?: state.store.actions?.token
-                                if (viewerId == null || csrf == null) {
+                                if (viewerId == null) {
                                     scope.launch { snackbar.showSnackbar("Не удалось определить данные сессии.") }
                                     return@clickable
                                 }
                                 followBusy = true
                                 scope.launch {
                                     try {
-                                        followState = when (currentFollow) {
-                                            is FollowStatus.Following -> {
-                                                val fid = currentFollow.followId
-                                                    ?: (Workouts.athlete(person).info.follow as? FollowStatus.Following)?.followId
-                                                    ?: throw IllegalStateException("Missing followId")
-                                                Workouts.unfollowAthlete(person.id, viewerId, fid, csrf)
-                                                FollowStatus.NotFollowing
+                                        guarded(expired) {
+                                            followState = AthleteApi.toggleFollow(person, AthleteId(viewerId), currentFollow)
+                                        }.onFailure { failure ->
+                                            if (failure !is LoginRequired) {
+                                                snackbar.showSnackbar("Не удалось изменить подписку (${Failure.of(failure).message})")
                                             }
-                                            is FollowStatus.Requested -> {
-                                                val fid = currentFollow.followId
-                                                    ?: (Workouts.athlete(person).info.follow as? FollowStatus.Requested)?.followId
-                                                    ?: throw IllegalStateException("Missing followId")
-                                                Workouts.unfollowAthlete(person.id, viewerId, fid, csrf)
-                                                FollowStatus.NotFollowing
-                                            }
-                                            FollowStatus.NotFollowing -> Workouts.followAthlete(person.id, viewerId, csrf)
                                         }
-                                    } catch (e: CancellationException) {
-                                        throw e
-                                    } catch (_: LoginRequired) {
-                                        expired()
-                                    } catch (_: Exception) {
-                                        snackbar.showSnackbar("Не удалось изменить подписку.")
                                     } finally {
                                         followBusy = false
                                     }
@@ -299,7 +282,7 @@ internal fun AthleteScreen(layer: Layer.Athlete, state: TimelineState, expired: 
                 return@Column
             }
             LoadTab(person.id, expired, {
-                Workouts.athlete(person).also {
+                AthleteApi.athlete(person).also {
                     overview = it
                     layer.graph = it.graph
                     if (followState == null) followState = it.info.follow
@@ -339,7 +322,7 @@ internal fun AthleteScreen(layer: Layer.Athlete, state: TimelineState, expired: 
                             val tabScope = rememberCoroutineScope()
                             val segments = remember {
                                 ProfilePages<SegmentResult>(tabScope, expired, { it.effortId ?: it }) {
-                                    Workouts.segments(person, selectedTop, selectedSport, it)
+                                    AthleteApi.segments(person, selectedTop, selectedSport, it)
                                 }
                             }
                             fun open(item: SegmentResult, compare: Boolean) {
@@ -363,7 +346,7 @@ internal fun AthleteScreen(layer: Layer.Athlete, state: TimelineState, expired: 
                     AthleteTab.PHOTOS -> PhotoGrid(profile, state::openLinkedWorkout) {
                         state.layers += Layer.Photos(profile.photos, it, profile.photoWorkouts)
                     }
-                    AthleteTab.STATS -> LoadTab(year ?: 0, expired, { Workouts.stats(person, year) }) { stats ->
+                    AthleteTab.STATS -> LoadTab(year ?: 0, expired, { AthleteApi.stats(person, year) }) { stats ->
                         StatsTab(stats, statsList, statsSport, { statsSport = it }, { year = it }) { id, sportName ->
                             state.openLinkedWorkout(Workout(id, profile.info.name ?: person.name, "Тренировка",
                                 sportName, "", emptyList(), 0, 0, mine = profile.mine,
@@ -388,7 +371,7 @@ private fun TrophyIcon(item: Trophy) {
         repeat(2) { index ->
             if (index > 0) kotlinx.coroutines.delay(750)
             try {
-                image = Workouts.trophyIcon(item.icon)
+                image = Images.trophyIcon(item.icon)
                 if (image != null) return@LaunchedEffect
             } catch (cancelled: CancellationException) {
                 throw cancelled

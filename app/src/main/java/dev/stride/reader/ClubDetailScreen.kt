@@ -62,183 +62,35 @@ internal fun ClubDetailScreen(
     expired: () -> Unit
 ) {
     var tab by remember { mutableStateOf(ClubPageTab.HOME) }
-    var detail by remember(summary.id) { mutableStateOf<ClubDetail?>(null) }
-    var detailFailed by remember(summary.id) { mutableStateOf(false) }
-    var detailNonce by remember { mutableIntStateOf(0) }
-    var isAdmin by remember(summary.id) { mutableStateOf(false) }
-
-    var lastWeek by remember { mutableStateOf(false) }
-    var leaderboard by remember(summary.id, lastWeek) { mutableStateOf<List<ClubLeaderboardEntry>?>(null) }
-    var lbFailed by remember(summary.id, lastWeek) { mutableStateOf(false) }
-    var lbNonce by remember { mutableIntStateOf(0) }
-    var sortCol by remember { mutableStateOf(ClubLeaderboardSort.DISTANCE) }
-    var sortAsc by remember { mutableStateOf(false) }
-
-    var recentFeed by remember(summary.id) { mutableStateOf<Feed?>(null) }
-    var recentFailed by remember(summary.id) { mutableStateOf(false) }
-    var recentLoadingMore by remember { mutableStateOf(false) }
-    var recentNonce by remember { mutableIntStateOf(0) }
+    val club = remember(summary.id) { ClubState(summary, state.store.ownerId) }
+    val detail = club.detail.value
     val recentListState = rememberLazyListState()
-
-    var postsPage by remember(summary.id) { mutableStateOf<ClubPostsPage?>(null) }
-    var postsFailed by remember(summary.id) { mutableStateOf(false) }
-    var postsLoadingMore by remember { mutableStateOf(false) }
-    var postsNonce by remember { mutableIntStateOf(0) }
     val postsListState = rememberLazyListState()
 
     var selectedPost by remember { mutableStateOf<ClubPost?>(null) }
     var showCreatePost by remember { mutableStateOf(false) }
 
-    val clubId = detail?.id ?: summary.id
-    val athleteId = detail?.athleteId ?: state.store.ownerId
+    val clubId = club.clubId
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
 
-    LaunchedEffect(summary.pathSegment, detailNonce) {
-        detailFailed = false
-        try {
-            val loaded = Workouts.clubDetail(summary.pathSegment, summary.id)
-            detail = loaded
-            isAdmin = runCatching { Workouts.clubAdminStatus(loaded.id, state.store.actions) }.getOrDefault(false)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: LoginRequired) {
-            expired()
-        } catch (_: Exception) {
-            detailFailed = true
-        }
+    LaunchedEffect(club, club.detail.version) { club.loadDetail(expired) }
+    LaunchedEffect(club, clubId, club.lastWeek, club.leaderboard.version) { club.loadLeaderboard(expired) }
+    LaunchedEffect(club, tab, club.recent.section.version) {
+        if (tab == ClubPageTab.RECENT && club.recent.page == null) club.recent.refresh(expired)
     }
-
-    LaunchedEffect(clubId, lastWeek, lbNonce) {
-        lbFailed = false
-        try {
-            leaderboard = Workouts.clubLeaderboard(clubId, lastWeek)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: LoginRequired) {
-            expired()
-        } catch (_: Exception) {
-            lbFailed = true
-        }
+    LaunchedEffect(club, tab, club.posts.section.version) {
+        if (tab == ClubPageTab.POSTS && club.posts.page == null) club.posts.refresh(expired)
     }
-
-    LaunchedEffect(tab, clubId, recentNonce) {
-        if (tab != ClubPageTab.RECENT) return@LaunchedEffect
-        if (recentFeed != null && recentNonce == 0) return@LaunchedEffect
-        recentFailed = false
-        try {
-            recentFeed = Workouts.clubRecentActivities(clubId)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: LoginRequired) {
-            expired()
-        } catch (_: Exception) {
-            recentFailed = true
-        }
-    }
-
-    val nearRecentEnd by remember {
-        derivedStateOf {
-            val info = recentListState.layoutInfo
-            val last = info.visibleItemsInfo.lastOrNull()?.index ?: 0
-            info.totalItemsCount > 0 && last >= info.totalItemsCount - 3
-        }
-    }
-
-    LaunchedEffect(tab, nearRecentEnd, recentFeed?.next, recentLoadingMore) {
-        val current = recentFeed ?: return@LaunchedEffect
-        val cursor = current.next ?: return@LaunchedEffect
-        if (tab != ClubPageTab.RECENT || !nearRecentEnd || recentLoadingMore) return@LaunchedEffect
-        recentLoadingMore = true
-        try {
-            val more = Workouts.clubRecentActivities(clubId, cursor)
-            recentFeed = current.append(more)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: LoginRequired) {
-            expired()
-        } catch (_: Exception) {
-        } finally {
-            recentLoadingMore = false
-        }
-    }
-
-    LaunchedEffect(tab, clubId, postsNonce) {
-        if (tab != ClubPageTab.POSTS) return@LaunchedEffect
-        if (postsPage != null && postsNonce == 0) return@LaunchedEffect
-        postsFailed = false
-        try {
-            val loaded = Workouts.clubPosts(clubId, athleteId = athleteId)
-            postsPage = loaded
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: LoginRequired) {
-            expired()
-        } catch (_: Exception) {
-            postsFailed = true
-        }
-    }
-
-    val nearPostsEnd by remember {
-        derivedStateOf {
-            val info = postsListState.layoutInfo
-            val last = info.visibleItemsInfo.lastOrNull()?.index ?: 0
-            info.totalItemsCount > 0 && last >= info.totalItemsCount - 3
-        }
-    }
-
-    LaunchedEffect(tab, nearPostsEnd, postsPage?.next, postsLoadingMore) {
-        val current = postsPage ?: return@LaunchedEffect
-        val cursor = current.next ?: return@LaunchedEffect
-        if (tab != ClubPageTab.POSTS || !nearPostsEnd || postsLoadingMore) return@LaunchedEffect
-        postsLoadingMore = true
-        try {
-            val more = Workouts.clubPosts(clubId, cursor, athleteId)
-            val seen = current.posts.map { it.id }.toMutableSet()
-            postsPage = current.copy(
-                posts = current.posts + more.posts.filter { seen.add(it.id) },
-                next = more.next
-            )
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: LoginRequired) {
-            expired()
-        } catch (_: Exception) {
-        } finally {
-            postsLoadingMore = false
-        }
-    }
-
-    val sortedLeaderboard = remember(leaderboard, sortCol, sortAsc) {
-        val list = leaderboard ?: return@remember null
-        val comparator = when (sortCol) {
-            ClubLeaderboardSort.DISTANCE -> compareBy<ClubLeaderboardEntry> { it.distanceMeters }
-            ClubLeaderboardSort.BEST_ACTIVITY -> compareBy { it.bestActivityMeters }
-            ClubLeaderboardSort.ELEVATION -> compareBy { it.elevGainMeters }
-            ClubLeaderboardSort.VELOCITY -> compareBy { it.velocityMps }
-            ClubLeaderboardSort.ACTIVITIES -> compareBy { it.numActivities }
-            ClubLeaderboardSort.TIME -> compareBy { it.movingTimeSeconds }
-            ClubLeaderboardSort.NAME -> compareBy { it.name.lowercase(Locale.getDefault()) }
-        }
-        val ordered = list.sortedWith(comparator)
-        if (sortAsc) ordered else ordered.reversed()
-    }
+    NearEnd(recentListState, enabled = tab == ClubPageTab.RECENT && club.recent.canLoadMore) { club.recent.more(expired) }
+    NearEnd(postsListState, enabled = tab == ClubPageTab.POSTS && club.posts.canLoadMore) { club.posts.more(expired) }
 
     fun kudoPost(post: ClubPost) {
         if (!post.canKudo || post.liked) return
         scope.launch {
-            try {
-                Workouts.kudoClubPost(post.id, clubId, state.store.actions)
-                val updated = post.copy(liked = true, kudos = post.kudos + 1, canKudo = false)
-                postsPage = postsPage?.copy(posts = postsPage?.posts?.map { if (it.id == post.id) updated else it }.orEmpty())
-                if (selectedPost?.id == post.id) selectedPost = updated
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: LoginRequired) {
-                expired()
-            } catch (_: Exception) {
-                snackbar.showSnackbar("Не удалось поставить кудос")
-            }
+            val updated = club.kudo(post, expired)
+            if (updated == null) snackbar.showSnackbar("Не удалось поставить кудос")
+            else if (selectedPost?.id == post.id) selectedPost = updated
         }
     }
 
@@ -275,7 +127,7 @@ internal fun ClubDetailScreen(
                     LazyColumn(Modifier.fillMaxSize()) {
                         item {
                             ClubCoverHeader(
-                                name = detail?.name ?: summary.name,
+                                name = club.name,
                                 subtitle = listOfNotNull(
                                     detail?.sport?.takeIf { it.isNotBlank() },
                                     detail?.location?.takeIf { it.isNotBlank() },
@@ -287,10 +139,11 @@ internal fun ClubDetailScreen(
                                 back = back
                             )
                         }
-                        if (detailFailed && detail == null) {
+                        val detailFailure = club.detail.failure
+                        if (detailFailure != null && detail == null) {
                             item {
-                                TextButton({ detailNonce++ }, Modifier.padding(12.dp)) {
-                                    Text("Не удалось загрузить описание клуба. Повторить")
+                                RetryButton("Не удалось загрузить описание клуба", detailFailure, Modifier.padding(12.dp)) {
+                                    club.detail.reload()
                                 }
                             }
                         }
@@ -314,7 +167,7 @@ internal fun ClubDetailScreen(
                             ) {
                                 Text("Leader Board", Modifier.weight(1f), fontSize = 18.sp, fontWeight = FontWeight.Bold)
                                 Surface(
-                                    onClick = { lastWeek = !lastWeek },
+                                    onClick = club::toggleWeek,
                                     shape = CircleShape,
                                     color = Orange.copy(alpha = 0.14f),
                                     border = BorderStroke(1.dp, Orange.copy(alpha = 0.5f))
@@ -326,7 +179,7 @@ internal fun ClubDetailScreen(
                                     ) {
                                         WeekToggleIcon(Orange)
                                         Text(
-                                            if (lastWeek) "Прошлая" else "Эта нед.",
+                                            if (club.lastWeek) "Прошлая" else "Эта нед.",
                                             fontSize = 12.sp,
                                             color = Orange,
                                             fontWeight = FontWeight.SemiBold
@@ -335,10 +188,12 @@ internal fun ClubDetailScreen(
                                 }
                             }
                         }
+                        val leaderboard = club.leaderboard.value
+                        val leaderboardFailure = club.leaderboard.failure
                         when {
-                            lbFailed -> item {
+                            leaderboardFailure != null -> item {
                                 Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
-                                    TextButton({ lbNonce++ }) { Text("Не удалось загрузить рейтинг. Повторить") }
+                                    RetryButton("Не удалось загрузить рейтинг", leaderboardFailure) { club.leaderboard.reload() }
                                 }
                             }
                             leaderboard == null -> item {
@@ -346,16 +201,15 @@ internal fun ClubDetailScreen(
                                     CircularProgressIndicator(color = Orange)
                                 }
                             }
-                            leaderboard.orEmpty().isEmpty() -> item {
+                            leaderboard.isEmpty() -> item {
                                 Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
                                     Text("Нет результатов за выбранную неделю",
                                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
                             else -> {
-                                val entries = leaderboard.orEmpty()
                                 item {
-                                    ClubTopThreeColumns(entries) { entry ->
+                                    ClubTopThreeColumns(leaderboard) { entry ->
                                         state.openAthlete(Person(entry.athleteId, entry.name, entry.avatarUrl))
                                     }
                                     Spacer(Modifier.height(12.dp))
@@ -363,17 +217,10 @@ internal fun ClubDetailScreen(
                                 }
                                 item {
                                     val isPace = isFootSport(detail?.sport.orEmpty())
-                                    LeaderboardSortHeader(sortCol, sortAsc, isPace) { col ->
-                                        if (sortCol == col) {
-                                            sortAsc = !sortAsc
-                                        } else {
-                                            sortCol = col
-                                            sortAsc = col == ClubLeaderboardSort.NAME
-                                        }
-                                    }
+                                    LeaderboardSortHeader(club.sort, club.ascending, isPace, club::sortBy)
                                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                                 }
-                                itemsIndexed(sortedLeaderboard.orEmpty(), key = { _, e -> e.athleteId }) { index, entry ->
+                                itemsIndexed(club.sortedLeaderboard.orEmpty(), key = { _, e -> e.athleteId }) { index, entry ->
                                     LeaderboardTableRow(index + 1, entry, isFootSport(detail?.sport.orEmpty())) {
                                         state.openAthlete(Person(entry.athleteId, entry.name, entry.avatarUrl))
                                     }
@@ -390,21 +237,21 @@ internal fun ClubDetailScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         BackButton(back)
                         Column(Modifier.weight(1f)) {
-                            Text(detail?.name ?: summary.name, fontSize = 18.sp, fontWeight = FontWeight.Bold,
+                            Text(club.name, fontSize = 18.sp, fontWeight = FontWeight.Bold,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text("Последняя тренировка", fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        IconButton({ recentFeed = null; recentNonce++ }) {
+                        IconButton(club.recent::reload) {
                             Icon(Icons.Default.Refresh, "Обновить")
                         }
                     }
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        val feed = recentFeed
+                        val feed = club.recent.page
+                        val failure = club.recent.section.failure
                         when {
-                            recentFailed && feed == null -> TextButton({ recentNonce++ }) {
-                                Text("Не удалось загрузить ленту. Повторить")
-                            }
+                            failure != null && feed == null ->
+                                RetryButton("Не удалось загрузить ленту", failure) { club.recent.section.reload() }
                             feed == null -> CircularProgressIndicator(color = Orange)
                             feed.workouts.isEmpty() -> Text("Нет последних тренировок",
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -428,13 +275,7 @@ internal fun ClubDetailScreen(
                                         details = { state.layers += Layer.Detail(workout, mapFirst = false) }
                                     )
                                 }
-                                if (recentLoadingMore || feed.next != null) {
-                                    item {
-                                        Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
-                                            CircularProgressIndicator(Modifier.size(24.dp), color = Orange, strokeWidth = 2.dp)
-                                        }
-                                    }
-                                }
+                                item { PagerEnd(club.recent, feed.skipped) }
                             }
                         }
                     }
@@ -446,28 +287,28 @@ internal fun ClubDetailScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         BackButton(back)
                         Column(Modifier.weight(1f)) {
-                            Text(detail?.name ?: summary.name, fontSize = 18.sp, fontWeight = FontWeight.Bold,
+                            Text(club.name, fontSize = 18.sp, fontWeight = FontWeight.Bold,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text("Посты", fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        if (isAdmin) {
+                        if (club.isAdmin) {
                             TextButton({ showCreatePost = true }) {
                                 Icon(Icons.Default.Add, null, Modifier.size(18.dp), tint = Orange)
                                 Spacer(Modifier.width(4.dp))
                                 Text("Создать пост", color = Orange)
                             }
                         }
-                        IconButton({ postsPage = null; postsNonce++ }) {
+                        IconButton(club.posts::reload) {
                             Icon(Icons.Default.Refresh, "Обновить")
                         }
                     }
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        val page = postsPage
+                        val page = club.posts.page
+                        val failure = club.posts.section.failure
                         when {
-                            postsFailed && page == null -> TextButton({ postsNonce++ }) {
-                                Text("Не удалось загрузить посты. Повторить")
-                            }
+                            failure != null && page == null ->
+                                RetryButton("Не удалось загрузить посты", failure) { club.posts.section.reload() }
                             page == null -> CircularProgressIndicator(color = Orange)
                             page.posts.isEmpty() -> Text("Нет постов",
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -489,13 +330,7 @@ internal fun ClubDetailScreen(
                                         onKudo = { kudoPost(post) }
                                     )
                                 }
-                                if (postsLoadingMore || page.next != null) {
-                                    item {
-                                        Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
-                                            CircularProgressIndicator(Modifier.size(24.dp), color = Orange, strokeWidth = 2.dp)
-                                        }
-                                    }
-                                }
+                                item { PagerEnd(club.posts) }
                             }
                         }
                     }
@@ -513,11 +348,11 @@ internal fun ClubDetailScreen(
             expired = expired,
             onUpdated = { updated ->
                 selectedPost = updated
-                postsPage = postsPage?.copy(posts = postsPage?.posts?.map { if (it.id == updated.id) updated else it }.orEmpty())
+                club.replacePost(updated)
             },
             onDeleted = { deletedId ->
                 selectedPost = null
-                postsPage = postsPage?.copy(posts = postsPage?.posts?.filterNot { it.id == deletedId }.orEmpty())
+                club.removePost(deletedId)
             }
         )
     }
@@ -525,17 +360,15 @@ internal fun ClubDetailScreen(
     if (showCreatePost) {
         CreateClubPostDialog(
             clubId = clubId,
-            clubName = detail?.name ?: summary.name,
+            clubName = club.name,
             clubAvatar = detail?.avatarUrl ?: summary.avatarUrl,
-            athleteId = athleteId,
-            actions = state.store.actions,
+            athleteId = club.athleteId,
             onDismiss = { showCreatePost = false },
             expired = expired,
             onCreated = {
                 showCreatePost = false
                 tab = ClubPageTab.POSTS
-                postsPage = null
-                postsNonce++
+                club.posts.reload()
             }
         )
     }
@@ -553,7 +386,7 @@ private fun ClubCoverHeader(
     val cover by produceState<ImageBitmap?>(null, coverUrl) {
         val url = coverUrl ?: return@produceState
         try {
-            value = Workouts.photo(url, 1200)
+            value = Images.photo(url, 1200)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -562,7 +395,7 @@ private fun ClubCoverHeader(
     val avatar by produceState<ImageBitmap?>(null, avatarUrl) {
         val url = avatarUrl ?: return@produceState
         try {
-            value = Workouts.thumbnail(url)
+            value = Images.thumbnail(url)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -869,7 +702,7 @@ private fun ClubPostCard(
             post.photos.forEach { url ->
                 val img by produceState<ImageBitmap?>(null, url) {
                     try {
-                        value = Workouts.photo(url, 1000)
+                        value = Images.photo(url, 1000)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
@@ -933,17 +766,13 @@ private fun ClubPostDetailOverlay(
     val colors = MaterialTheme.colorScheme
 
     LaunchedEffect(initial.id) {
-        try {
-            val loaded = Workouts.clubPostDetail(clubId, initial)
+        // The card already shows the post; the page adds the thread and photos.
+        guarded(expired) { ClubApi.postDetail(clubId, initial) }.onSuccess { loaded ->
             post = loaded
             onUpdated(loaded)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: LoginRequired) {
-            expired()
-        } catch (_: Exception) {
         }
     }
+    val fail: (String) -> Unit = { error = it }
 
     deletingComment?.let { message ->
         DeleteCommentDialog(
@@ -956,23 +785,15 @@ private fun ClubPostDetailOverlay(
                 busy = true
                 error = null
                 scope.launch {
-                    try {
-                        Workouts.deleteFeedComment(cid, clubId, state.store.actions)
+                    action(expired, "Не удалось удалить комментарий", fail) { ClubApi.deleteComment(cid, clubId) }?.let {
                         val updated = post.copy(
                             thread = post.thread.filterNot { it.id == cid },
                             comments = (post.comments - 1).coerceAtLeast(0)
                         )
                         post = updated
                         onUpdated(updated)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: LoginRequired) {
-                        expired()
-                    } catch (_: Exception) {
-                        error = "Не удалось удалить комментарий"
-                    } finally {
-                        busy = false
                     }
+                    busy = false
                 }
             }
         )
@@ -988,18 +809,9 @@ private fun ClubPostDetailOverlay(
                     confirmDeletePost = false
                     busy = true
                     scope.launch {
-                        try {
-                            Workouts.deleteClubPost(post.id, clubId, state.store.actions)
-                            onDeleted(post.id)
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (_: LoginRequired) {
-                            expired()
-                        } catch (_: Exception) {
-                            error = "Не удалось удалить пост"
-                        } finally {
-                            busy = false
-                        }
+                        action(expired, "Не удалось удалить пост", fail) { ClubApi.deletePost(post.id, clubId) }
+                            ?.let { onDeleted(post.id) }
+                        busy = false
                     }
                 }) { Text("Удалить", color = colors.error) }
             },
@@ -1043,7 +855,7 @@ private fun ClubPostDetailOverlay(
                 post.photos.forEach { url ->
                     val img by produceState<ImageBitmap?>(null, url) {
                         try {
-                            value = Workouts.photo(url, 1200)
+                            value = Images.photo(url, 1200)
                         } catch (e: CancellationException) {
                             throw e
                         } catch (_: Exception) {
@@ -1060,20 +872,12 @@ private fun ClubPostDetailOverlay(
                         .clickable(enabled = post.canKudo && !post.liked && !busy) {
                             busy = true
                             scope.launch {
-                                try {
-                                    Workouts.kudoClubPost(post.id, clubId, state.store.actions)
+                                action(expired, "Не удалось поставить кудос", fail) { ClubApi.kudoPost(post.id, clubId) }?.let {
                                     val updated = post.copy(liked = true, kudos = post.kudos + 1, canKudo = false)
                                     post = updated
                                     onUpdated(updated)
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (_: LoginRequired) {
-                                    expired()
-                                } catch (_: Exception) {
-                                    error = "Не удалось поставить кудос"
-                                } finally {
-                                    busy = false
                                 }
+                                busy = false
                             }
                         }
                         .padding(vertical = 4.dp, horizontal = 4.dp),
@@ -1120,8 +924,9 @@ private fun ClubPostDetailOverlay(
                     busy = true
                     error = null
                     scope.launch {
-                        try {
-                            val added = Workouts.commentClubPost(post.id, clubId, encoded, state.store.actions)
+                        action(expired, "Не удалось отправить комментарий", fail) {
+                            ClubApi.commentPost(post.id, clubId, encoded)
+                        }?.let { added ->
                             val updated = post.copy(
                                 thread = post.thread + added,
                                 comments = post.comments + 1
@@ -1129,15 +934,8 @@ private fun ClubPostDetailOverlay(
                             post = updated
                             onUpdated(updated)
                             draft = ""
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (_: LoginRequired) {
-                            expired()
-                        } catch (_: Exception) {
-                            error = "Не удалось отправить комментарий"
-                        } finally {
-                            busy = false
                         }
+                        busy = false
                     }
                 }
             )
@@ -1151,7 +949,6 @@ private fun CreateClubPostDialog(
     clubName: String,
     clubAvatar: String?,
     athleteId: String?,
-    actions: FeedActions?,
     onDismiss: () -> Unit,
     expired: () -> Unit,
     onCreated: () -> Unit
@@ -1206,23 +1003,19 @@ private fun CreateClubPostDialog(
                     scope.launch {
                         var tempFile: File? = null
                         try {
-                            if (photoUri != null) {
-                                tempFile = withContext(Dispatchers.IO) {
-                                    val f = File.createTempFile("club_post_", ".jpg", context.cacheDir)
-                                    context.contentResolver.openInputStream(photoUri!!)?.use { input ->
-                                        f.outputStream().use { out -> input.copyTo(out) }
+                            action(expired, "Не удалось опубликовать пост", { error = it }) {
+                                val picked = photoUri
+                                if (picked != null) {
+                                    tempFile = withContext(Dispatchers.IO) {
+                                        val f = File.createTempFile("club_post_", ".jpg", context.cacheDir)
+                                        context.contentResolver.openInputStream(picked)?.use { input ->
+                                            f.outputStream().use { out -> input.copyTo(out) }
+                                        }
+                                        f
                                     }
-                                    f
                                 }
-                            }
-                            Workouts.createClubPost(clubId, clubName, clubAvatar, title, body, tempFile, athleteId, actions)
-                            onCreated()
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (_: LoginRequired) {
-                            expired()
-                        } catch (_: Exception) {
-                            error = "Не удалось опубликовать пост"
+                                ClubApi.createPost(clubId, clubName, clubAvatar, title, body, tempFile, athleteId)
+                            }?.let { onCreated() }
                         } finally {
                             tempFile?.delete()
                             busy = false
@@ -1245,7 +1038,7 @@ private fun SmallAvatar(url: String?, name: String, size: androidx.compose.ui.un
     val avatar by produceState<ImageBitmap?>(null, url) {
         if (url.isNullOrBlank()) return@produceState
         try {
-            value = Workouts.thumbnail(url)
+            value = Images.thumbnail(url)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {

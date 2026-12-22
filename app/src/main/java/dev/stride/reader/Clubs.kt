@@ -327,15 +327,15 @@ internal object ClubParser {
     fun recentActivities(body: String, clubId: String): Feed {
         val (entries, html) = feedEntries(body)
         if (entries == null) return Feed(emptyList())
-        val (workouts, next) = FeedParser.parseEntries(entries, clubId)
-        val actions = if (html) FeedActions.fromPage(body) else null
-        return Feed(workouts, next, actions, clubId)
+        val issues = MarkupIssues()
+        val (workouts, next) = FeedParser.parseEntries(entries, clubId, issues = issues)
+        return Feed(workouts, next, clubId, skipped = issues.items)
     }
 
     private fun JsonObject?.bool(key: String): Boolean =
         this?.get(key)?.takeIf { it.isJsonPrimitive }?.asBoolean == true
 
-    fun mentions(json: String): List<MentionEntity> = runCatching {
+    fun mentions(json: String): List<MentionEntity> = markup("mentions") {
         val arr = JsonParser.parseString(json).asJsonArray
         arr.mapNotNull { el ->
             val o = el.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapNotNull null
@@ -349,7 +349,7 @@ internal object ClubParser {
                 location = o.str("location")
             )
         }
-    }.getOrDefault(emptyList())
+    }
 
     fun adminStatus(json: String): Boolean = runCatching {
         JsonParser.parseString(json).asJsonObject.bool("userCanManageClub")

@@ -99,23 +99,7 @@ internal object GearLabels {
 
     val shoeSportsDefault = listOf("Run", "TrailRun", "VirtualRun", "Hike", "Walk")
 
-    val sportNames = mapOf(
-        "Ride" to "Велосипед",
-        "MountainBikeRide" to "Горный велосипед",
-        "GravelRide" to "Гравийник",
-        "EBikeRide" to "Электровелосипед",
-        "EMountainBikeRide" to "Электро-МТБ",
-        "VirtualRide" to "Виртуальный велоспорт",
-        "Handcycle" to "Хэндбайк",
-        "Velomobile" to "Веломобиль",
-        "Run" to "Бег",
-        "TrailRun" to "Трейл",
-        "VirtualRun" to "Виртуальный бег",
-        "Hike" to "Поход",
-        "Walk" to "Ходьба"
-    )
-
-    fun sportName(code: String): String = sportNames[code] ?: FeedParser.sports[code] ?: code
+    fun sportName(code: String): String = Sport.label(code, code)
 
     fun shoeNotificationOptionsMeters(metric: Boolean): List<Int> =
         if (metric) listOf(400, 500, 550, 600, 650, 700, 800, 1000, 1200).map { it * 1000 }
@@ -290,50 +274,34 @@ internal object GearApi {
     private val emptyPutBody: RequestBody = FormBody.Builder().build()
 
     private fun okhttp3.Request.Builder.gearAjaxHeaders(csrf: String) {
-        header("User-Agent", RecaptchaMinter.DESKTOP_UA)
-        header("Accept", "text/javascript, application/javascript, application/ecmascript, application/x-ecmascript")
+        desktop().xhr(JS_ACCEPT).from("$ORIGIN/settings/gear", origin = true).csrf(csrf)
         header("Accept-Language", "en-US,en;q=0.9")
-        header("X-Requested-With", "XMLHttpRequest")
-        header("X-CSRF-Token", csrf)
-        header("Origin", ORIGIN)
-        header("Referer", "$ORIGIN/settings/gear")
     }
 
     suspend fun load(): GearData = coroutineScope {
-        val html = Workouts.request("$ORIGIN/settings/gear", client = Workouts.profileHttp) {
-            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
-            header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+        val html = StravaClient.request("$ORIGIN/settings/gear", client = StravaClient.profileHttp) {
+            desktop()
             header("Accept-Language", "en-US,en;q=0.9")
+            header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
         }
         val config = withContext(Dispatchers.Default) { GearParser.parseSettingsPage(html) }
         val ts = System.currentTimeMillis()
         val bikesJob = async {
-            Workouts.request("$ORIGIN/athletes/${config.athleteId}/gear/bikes?_=$ts", client = Workouts.profileHttp) {
-                header("User-Agent", RecaptchaMinter.DESKTOP_UA)
-                header("Accept", "application/json, text/javascript, */*")
-                header("X-Requested-With", "XMLHttpRequest")
-                header("X-CSRF-Token", config.csrfToken)
-                header("Referer", "$ORIGIN/settings/gear")
+            StravaClient.request("$ORIGIN/athletes/${config.athleteId}/gear/bikes?_=$ts", client = StravaClient.profileHttp) {
+                desktop().xhr("application/json, text/javascript, */*").from("$ORIGIN/settings/gear").csrf(config.csrfToken)
             }
         }
         val shoesJob = async {
-            Workouts.request("$ORIGIN/athletes/${config.athleteId}/gear/shoes?_=$ts", client = Workouts.profileHttp) {
-                header("User-Agent", RecaptchaMinter.DESKTOP_UA)
-                header("Accept", "application/json, text/javascript, */*")
-                header("X-Requested-With", "XMLHttpRequest")
-                header("X-CSRF-Token", config.csrfToken)
-                header("Referer", "$ORIGIN/settings/gear")
+            StravaClient.request("$ORIGIN/athletes/${config.athleteId}/gear/shoes?_=$ts", client = StravaClient.profileHttp) {
+                desktop().xhr("application/json, text/javascript, */*").from("$ORIGIN/settings/gear").csrf(config.csrfToken)
             }
         }
         val brandsJob = if (config.brands.isEmpty()) async {
-            runCatching {
-                Workouts.request("$ORIGIN/brands/running", client = Workouts.profileHttp) {
-                    header("User-Agent", RecaptchaMinter.DESKTOP_UA)
-                    header("Accept", "application/json, text/plain, */*")
-                    header("X-Requested-With", "XMLHttpRequest")
-                    header("Referer", "$ORIGIN/settings/gear")
+            optional("Бренды кроссовок") {
+                StravaClient.request("$ORIGIN/brands/running", client = StravaClient.profileHttp) {
+                    desktop().xhr().from("$ORIGIN/settings/gear")
                 }
-            }.getOrNull()
+            }
         } else null
 
         val bikesJson = bikesJob.await()
@@ -355,7 +323,7 @@ internal object GearApi {
 
     suspend fun createBike(csrf: String, draft: BikeDraft) {
         val body = GearParser.buildBikeFormBody(draft)
-        val response = Workouts.request("$ORIGIN/bikes", client = Workouts.profileHttp) {
+        val response = StravaClient.request("$ORIGIN/bikes", client = StravaClient.profileHttp) {
             gearAjaxHeaders(csrf)
             post(body)
         }
@@ -364,7 +332,7 @@ internal object GearApi {
 
     suspend fun setBikeRetired(csrf: String, bikeId: String, retire: Boolean) {
         val action = if (retire) "retire" else "unretire"
-        val response = Workouts.request("$ORIGIN/bikes/$bikeId/$action", client = Workouts.profileHttp) {
+        val response = StravaClient.request("$ORIGIN/bikes/$bikeId/$action", client = StravaClient.profileHttp) {
             gearAjaxHeaders(csrf)
             put(emptyPutBody)
         }
@@ -372,7 +340,7 @@ internal object GearApi {
     }
 
     suspend fun deleteBike(csrf: String, bikeId: String) {
-        val response = Workouts.request("$ORIGIN/bikes/$bikeId", client = Workouts.profileHttp) {
+        val response = StravaClient.request("$ORIGIN/bikes/$bikeId", client = StravaClient.profileHttp) {
             gearAjaxHeaders(csrf)
             delete()
         }
@@ -381,7 +349,7 @@ internal object GearApi {
 
     suspend fun createShoe(athleteId: String, csrf: String, draft: ShoeDraft) {
         val body = GearParser.buildShoeFormBody(draft)
-        val response = Workouts.request("$ORIGIN/athletes/$athleteId/gear", client = Workouts.profileHttp) {
+        val response = StravaClient.request("$ORIGIN/athletes/$athleteId/gear", client = StravaClient.profileHttp) {
             gearAjaxHeaders(csrf)
             post(body)
         }
@@ -390,7 +358,7 @@ internal object GearApi {
 
     suspend fun updateShoe(athleteId: String, csrf: String, shoeId: String, draft: ShoeDraft) {
         val body = GearParser.buildShoeFormBody(draft, shoeId = shoeId)
-        val response = Workouts.request("$ORIGIN/athletes/$athleteId/gear/$shoeId", client = Workouts.profileHttp) {
+        val response = StravaClient.request("$ORIGIN/athletes/$athleteId/gear/$shoeId", client = StravaClient.profileHttp) {
             gearAjaxHeaders(csrf)
             put(body)
         }
@@ -399,7 +367,7 @@ internal object GearApi {
 
     suspend fun setShoeRetired(athleteId: String, csrf: String, shoeId: String, retire: Boolean) {
         val action = if (retire) "retire" else "unretire"
-        val response = Workouts.request("$ORIGIN/athletes/$athleteId/gear/$shoeId/$action", client = Workouts.profileHttp) {
+        val response = StravaClient.request("$ORIGIN/athletes/$athleteId/gear/$shoeId/$action", client = StravaClient.profileHttp) {
             gearAjaxHeaders(csrf)
             put(emptyPutBody)
         }
@@ -407,7 +375,7 @@ internal object GearApi {
     }
 
     suspend fun deleteShoe(athleteId: String, csrf: String, shoeId: String) {
-        val response = Workouts.request("$ORIGIN/athletes/$athleteId/gear/$shoeId", client = Workouts.profileHttp) {
+        val response = StravaClient.request("$ORIGIN/athletes/$athleteId/gear/$shoeId", client = StravaClient.profileHttp) {
             gearAjaxHeaders(csrf)
             delete()
         }

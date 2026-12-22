@@ -47,147 +47,29 @@ internal fun ClubsScreen(
     openClub: (ClubSummary) -> Unit
 ) {
     var tab by remember { mutableStateOf(ClubsTab.MINE) }
-    var mineRefresh by remember { mutableIntStateOf(0) }
-    var myClubs by remember(mineRefresh) { mutableStateOf<List<ClubSummary>?>(null) }
-    var mineFailed by remember(mineRefresh) { mutableStateOf(false) }
-
-    var queryText by remember { mutableStateOf("") }
-    var countryText by remember { mutableStateOf("") }
-    var sport by remember { mutableStateOf(ClubSport.ALL) }
+    val clubs = remember(store) {
+        ClubsState({ store.ownerId ?: store[FeedType.MINE].feed?.workouts?.firstNotNullOfOrNull { it.athleteId } })
+    }
     var sportMenu by remember { mutableStateOf(false) }
-    var searchNonce by remember { mutableIntStateOf(0) }
-    var searchStarted by remember { mutableStateOf(false) }
-    var searchResults by remember { mutableStateOf<List<ClubSummary>>(emptyList()) }
-    var searchNextPage by remember { mutableStateOf<Int?>(null) }
-    var searching by remember { mutableStateOf(false) }
-    var loadingMore by remember { mutableStateOf(false) }
-    var searchFailed by remember { mutableStateOf(false) }
-
-    var pendingClubId by remember { mutableStateOf<String?>(null) }
+    val pendingClubId = clubs.pending
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
     val searchListState = rememberLazyListState()
 
-    LaunchedEffect(mineRefresh) {
-        mineFailed = false
-        try {
-            myClubs = Workouts.myClubs()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: LoginRequired) {
-            expired()
-        } catch (_: Exception) {
-            mineFailed = true
-        }
+    LaunchedEffect(clubs, clubs.mine.version) { clubs.loadMine(expired) }
+    LaunchedEffect(clubs, clubs.results.section.version) {
+        if (clubs.query != null && clubs.results.page == null) clubs.results.refresh(expired)
     }
-
-    LaunchedEffect(searchNonce) {
-        if (!searchStarted) return@LaunchedEffect
-        searching = true
-        searchFailed = false
-        searchNextPage = null
-        try {
-            val page = Workouts.searchClubs(queryText, countryText, sport, page = 1)
-            searchResults = page.clubs
-            searchNextPage = page.nextPage
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: LoginRequired) {
-            expired()
-        } catch (_: Exception) {
-            searchFailed = true
-        } finally {
-            searching = false
-        }
-    }
-
-    val nearSearchEnd by remember {
-        derivedStateOf {
-            val info = searchListState.layoutInfo
-            val last = info.visibleItemsInfo.lastOrNull()?.index ?: 0
-            info.totalItemsCount > 0 && last >= info.totalItemsCount - 3
-        }
-    }
-
-    LaunchedEffect(tab, nearSearchEnd, searchNextPage, loadingMore, searching) {
-        val next = searchNextPage ?: return@LaunchedEffect
-        if (tab != ClubsTab.SEARCH || !nearSearchEnd || loadingMore || searching) return@LaunchedEffect
-        loadingMore = true
-        try {
-            val page = Workouts.searchClubs(queryText, countryText, sport, page = next)
-            val seen = searchResults.map { it.id }.toMutableSet()
-            searchResults = searchResults + page.clubs.filter { seen.add(it.id) }
-            searchNextPage = page.nextPage
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: LoginRequired) {
-            expired()
-        } catch (_: Exception) {
-            snackbar.showSnackbar("Не удалось догрузить клубы")
-        } finally {
-            loadingMore = false
-        }
-    }
+    NearEnd(searchListState, enabled = tab == ClubsTab.SEARCH && clubs.results.canLoadMore) { clubs.results.more(expired) }
 
     fun triggerSearch() {
         focus.clearFocus()
-        searchStarted = true
-        searchNonce++
+        clubs.search()
     }
 
-    fun join(club: ClubSummary) {
-        if (pendingClubId != null) return
-        pendingClubId = club.id
-        scope.launch {
-            try {
-                Workouts.joinClub(club.id, store.actions)
-                searchResults = searchResults.map {
-                    if (it.id == club.id) it.copy(joined = true, canJoin = false) else it
-                }
-                mineRefresh++
-                snackbar.showSnackbar("Вы вступили в клуб")
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: LoginRequired) {
-                expired()
-            } catch (_: Exception) {
-                snackbar.showSnackbar("Не удалось вступить в клуб")
-            } finally {
-                pendingClubId = null
-            }
-        }
-    }
-
-    fun leave(club: ClubSummary) {
-        if (pendingClubId != null) return
-        pendingClubId = club.id
-        scope.launch {
-            try {
-                val athleteId = store.ownerId
-                    ?: store[FeedType.MINE].feed?.workouts?.firstNotNullOfOrNull { it.athleteId }
-                    ?: Workouts.clubDetail(club.pathSegment, club.id).athleteId
-                if (athleteId.isNullOrBlank()) {
-                    snackbar.showSnackbar("Не определён ID профиля")
-                    return@launch
-                }
-                Workouts.leaveClub(club.id, athleteId, store.actions)
-                myClubs = myClubs?.filterNot { it.id == club.id }
-                searchResults = searchResults.map {
-                    if (it.id == club.id) it.copy(joined = false, canJoin = true) else it
-                }
-                snackbar.showSnackbar("Вы покинули клуб")
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: LoginRequired) {
-                expired()
-            } catch (_: Exception) {
-                snackbar.showSnackbar("Не удалось покинуть клуб")
-            } finally {
-                pendingClubId = null
-            }
-        }
-    }
+    fun join(club: ClubSummary) = scope.launch { clubs.join(club, expired)?.let { snackbar.showSnackbar(it) } }
+    fun leave(club: ClubSummary) = scope.launch { clubs.leave(club, expired)?.let { snackbar.showSnackbar(it) } }
 
     Scaffold(
         Modifier.fillMaxSize(),
@@ -220,7 +102,7 @@ internal fun ClubsScreen(
                 BackButton(back)
                 Text("Clubs", Modifier.weight(1f), fontSize = 22.sp, fontWeight = FontWeight.Bold)
                 if (tab == ClubsTab.MINE) {
-                    IconButton({ mineRefresh++ }, enabled = pendingClubId == null) {
+                    IconButton({ clubs.mine.reload(clear = true) }, enabled = pendingClubId == null) {
                         Icon(Icons.Default.Refresh, "Обновить")
                     }
                 }
@@ -228,9 +110,10 @@ internal fun ClubsScreen(
 
             if (tab == ClubsTab.MINE) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    val list = myClubs
+                    val list = clubs.mine.value
+                    val failure = clubs.mine.failure
                     when {
-                        mineFailed -> TextButton({ mineRefresh++ }) { Text("Не удалось загрузить. Повторить") }
+                        failure != null -> RetryButton("Не удалось загрузить", failure) { clubs.mine.reload(clear = true) }
                         list == null -> CircularProgressIndicator(color = Orange)
                         list.isEmpty() -> Text("Вы пока не состоите ни в одном клубе",
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -256,10 +139,10 @@ internal fun ClubsScreen(
             } else {
                 Column(Modifier.fillMaxSize()) {
                     RoundedSearch(
-                        query = queryText,
+                        query = clubs.text,
                         label = "Название клуба",
                         placeholder = "Название клуба",
-                        edit = { queryText = it }
+                        edit = { clubs.text = it }
                     )
                     Row(
                         Modifier.fillMaxWidth().padding(horizontal = 12.dp),
@@ -267,8 +150,8 @@ internal fun ClubsScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         CompactTextField(
-                            value = countryText,
-                            onValueChange = { countryText = it },
+                            value = clubs.country,
+                            onValueChange = { clubs.country = it },
                             label = "Страна или город",
                             placeholder = "Страна (напр. Cyprus)",
                             modifier = Modifier.weight(1f),
@@ -281,7 +164,7 @@ internal fun ClubsScreen(
                                 shape = RoundedCornerShape(18.dp),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                             ) {
-                                Text(sport.label, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp)
+                                Text(clubs.sport.label, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp)
                                 Spacer(Modifier.width(4.dp))
                                 Icon(Icons.Default.KeyboardArrowDown, null, Modifier.size(18.dp))
                             }
@@ -289,7 +172,7 @@ internal fun ClubsScreen(
                                 ClubSport.entries.forEach { option ->
                                     DropdownMenuItem(
                                         text = { Text(option.label) },
-                                        onClick = { sport = option; sportMenu = false }
+                                        onClick = { clubs.sport = option; sportMenu = false }
                                     )
                                 }
                             }
@@ -305,14 +188,16 @@ internal fun ClubsScreen(
                     }
 
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        val searchResults = clubs.results.page?.clubs.orEmpty()
+                        val searchFailure = clubs.results.section.failure
                         when {
-                            !searchStarted -> Text(
+                            clubs.query == null -> Text(
                                 "Введите название или страну и нажмите поиск",
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 fontSize = 14.sp
                             )
-                            searching -> CircularProgressIndicator(color = Orange)
-                            searchFailed -> TextButton({ triggerSearch() }) { Text("Ошибка поиска. Повторить") }
+                            clubs.results.section.loading -> CircularProgressIndicator(color = Orange)
+                            searchFailure != null -> RetryButton("Ошибка поиска", searchFailure) { triggerSearch() }
                             searchResults.isEmpty() -> Text("Клубы не найдены",
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                             else -> LazyColumn(
@@ -336,12 +221,8 @@ internal fun ClubsScreen(
                                         onAction = { join(club) }
                                     )
                                 }
-                                if (loadingMore) {
-                                    item {
-                                        Box(Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) {
-                                            CircularProgressIndicator(Modifier.size(24.dp), color = Orange, strokeWidth = 2.dp)
-                                        }
-                                    }
+                                if (clubs.results.loadingMore || clubs.results.moreFailure != null) {
+                                    item { PagerEnd(clubs.results) }
                                 }
                             }
                         }
@@ -365,7 +246,7 @@ private fun ClubRow(
     val avatar by produceState<ImageBitmap?>(null, club.avatarUrl) {
         val url = club.avatarUrl ?: return@produceState
         try {
-            value = Workouts.thumbnail(url)
+            value = Images.thumbnail(url)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {

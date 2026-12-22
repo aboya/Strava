@@ -42,7 +42,7 @@
 - **Как слать**: обычный `GET` без cookies и без заголовков Strava.
 
 #### `GET https://www.strava.com/segment_efforts/{effort_id}` *(JSON-режим)*
-- **Что делает**: в приложении сейчас используется **только** в HTML-режиме (`Accept: text/html`) ради `302` редиректа в `/activities/{activity_id}` (`Workouts.segmentActivity`). При запросе как AJAX возвращает JSON с полной статистикой конкретной попытки на сегменте.
+- **Что делает**: в приложении сейчас используется **только** в HTML-режиме (`Accept: text/html`) ради `302` редиректа в `/activities/{activity_id}` (`SegmentApi.effortActivity`). При запросе как AJAX возвращает JSON с полной статистикой конкретной попытки на сегменте.
 - **Где используется**: выбор попытки сегмента на странице тренировки (`flows_activitiesfilter_additionaldetails_mapNavigation`, `flows_editActivity_clubs`, `flows_navigation`).
 - **Как слать**:
   - Заголовки: `Accept: text/javascript, application/javascript, ...` (или `*/*`), `X-Requested-With: XMLHttpRequest`, `X-CSRF-Token: {csrf_token}`, `Referer: https://www.strava.com/activities/{activity_id}`.
@@ -269,23 +269,23 @@
 | `POST /session` | `multipart/form-data`: `auth_version=v4`, `g-recaptcha-response`, `g-recaptcha-sitekey-target=default`, `country=""`, `email`, `remember_me=on`, `password`; те же заголовки | Выполняет вход по паролю и выдаёт cookie `_strava4_session` (`{"success":true,"load":"/onboarding/continue"}`). Используется в `StravaLogin.signIn`. |
 | `GET /frontend/athletes/current` | `Accept: application/json`, `X-Requested-With: XMLHttpRequest` | Возвращает JSON с объектом `currentAthlete` (`id`, `id_str`, `is_subscriber`, ...). Используется в `ActivityApi.loadCreateSegment`. |
 
-### 2. Лента, уведомления и соц. взаимодействия (`ActivityApi.kt`, `Workouts.kt`, `Social.kt`, `FeedActions`)
+### 2. Лента, уведомления и соц. взаимодействия (`ActivityApi.kt`, `SocialApi.kt`, `Social.kt`, `FeedActions`)
 
 | Метод и URL | Как слать | Что делает и где используется |
 | --- | --- | --- |
 | `GET /dashboard` | Query: опционально `feed_type=my_activity` или `following` | Загружает первую страницу ленты (HTML с `__NEXT_DATA__`) и `csrf`-токен. `ActivityApi.feed`. |
 | `GET /dashboard/feed` | Query: `feed_type`, `athlete_id`, `before`, опционально `cursor`; заголовки `Accept: application/json`, `X-Requested-With: XMLHttpRequest` | Пагинация ленты (`entries[]`, `pagination`). `ActivityApi.feed`. |
-| `GET /frontend/athlete/notifications` | `FeedActions.read` (`Accept: application/json`, `X-Requested-With`, `X-CSRF-Token`, `Referer: /dashboard`) | Список уведомлений (колокольчик). `Workouts.notifications`. |
-| `POST /frontend/athlete/notifications/mark_all_read` | `FeedActions.post` (пустой POST с `X-CSRF-Token`, `Origin`, `Referer`) | Помечает все уведомления прочитанными. `Workouts.markNotificationsRead`. |
-| `GET /feed/activity/{activity_id}/kudos` | `FeedActions.read` | Список атлетов, поставивших kudo (`athletes[]`, `is_owner`, `kudosable`). `Workouts.likers`. |
-| `POST /feed/activity/{activity_id}/kudo` | `FeedActions.prepare` (пустой POST с `X-CSRF-Token`) | Ставит kudo тренировке (`{"success":true}`). `Workouts.submit`. |
-| `POST /feed/activity/{activity_id}/comment` | `FeedActions.prepare`, JSON `{"comment":"..."}` | Добавляет комментарий к тренировке. `Workouts.submit`. |
-| `DELETE /feed/comment` | `FeedActions.prepare` / `X-CSRF-Token`, JSON `{"id": commentId}` | Удаляет комментарий (к тренировке или посту клуба). `Workouts.submit`, `Workouts.deleteFeedComment`. |
-| `GET /comments/{comment_id}/reactions` | `FeedActions.read` | Список поставивших лайк комментарию (`athletes[]`, `reaction_count`). `Workouts.likers`. |
-| `POST /comments/{comment_id}/reactions` | `FeedActions.prepare` (пустой POST с `X-CSRF-Token`) | Лайкает комментарий (`201 Created`). `Workouts.submit`. |
-| `GET /athlete/mentionable_entities` | Query (опционально для комментов): `parent_type=activity&parent_id={activity_id}&surface_type=comment`; `Accept: application/json`, `X-Requested-With` | Список пользователей/клубов для `@упоминаний`. `Workouts.mentionableEntities`. |
+| `GET /frontend/athlete/notifications` | `FeedActions.read` (`Accept: application/json`, `X-Requested-With`, `X-CSRF-Token`, `Referer: /dashboard`) | Список уведомлений (колокольчик). `SocialApi.notifications`. |
+| `POST /frontend/athlete/notifications/mark_all_read` | `FeedActions.post` (пустой POST с `X-CSRF-Token`, `Origin`, `Referer`) | Помечает все уведомления прочитанными. `SocialApi.markNotificationsRead`. |
+| `GET /feed/activity/{activity_id}/kudos` | `FeedActions.read` | Список атлетов, поставивших kudo (`athletes[]`, `is_owner`, `kudosable`). `SocialApi.likers`. |
+| `POST /feed/activity/{activity_id}/kudo` | `FeedActions.prepare` (пустой POST с `X-CSRF-Token`) | Ставит kudo тренировке (`{"success":true}`). `SocialApi.submit`. |
+| `POST /feed/activity/{activity_id}/comment` | `FeedActions.prepare`, JSON `{"comment":"..."}` | Добавляет комментарий к тренировке. `SocialApi.submit`. |
+| `DELETE /feed/comment` | `FeedActions.prepare` / `X-CSRF-Token`, JSON `{"id": commentId}` | Удаляет комментарий (к тренировке или посту клуба). `SocialApi.submit`, `ClubApi.deleteComment`. |
+| `GET /comments/{comment_id}/reactions` | `FeedActions.read` | Список поставивших лайк комментарию (`athletes[]`, `reaction_count`). `SocialApi.likers`. |
+| `POST /comments/{comment_id}/reactions` | `FeedActions.prepare` (пустой POST с `X-CSRF-Token`) | Лайкает комментарий (`201 Created`). `SocialApi.submit`. |
+| `GET /athlete/mentionable_entities` | Query (опционально для комментов): `parent_type=activity&parent_id={activity_id}&surface_type=comment`; `Accept: application/json`, `X-Requested-With` | Список пользователей/клубов для `@упоминаний`. `ClubApi.mentionableEntities`. |
 
-### 3. Тренировки: просмотр, создание, загрузка, редактирование (`ActivityApi.kt`, `ManualWorkout.kt`, `TrackUpload.kt`, `Workouts.kt`)
+### 3. Тренировки: просмотр, создание, загрузка, редактирование (`ActivityApi.kt`, `ManualWorkout.kt`, `TrackUpload.kt`, `StravaClient.kt`)
 
 | Метод и URL | Как слать | Что делает и где используется |
 | --- | --- | --- |
@@ -308,10 +308,10 @@
 | `GET /activities/truncate_status` | Query: `activity_id={activity_id}`; `X-CSRF-Token`, `X-Requested-With`, `Referer: .../truncate` | Проверяет завершение обрезки (`{"truncating":false}`). `ActivityApi.truncateActivity`. |
 | `POST /activities/{activity_id}/swap_elevation_stream` | Query: `from_source=device|lookup`; form: `authenticity_token`, `_method=put`; десктопный `User-Agent`, `Origin`, `Referer` | Переключает источник высоты (`302`). `ActivityApi.swapElevationStream`. |
 | `POST /activities/{activity_id}/refresh_achievements` | Form: `_method=post`, `authenticity_token`; десктопный `User-Agent`, `Origin`, `Referer` | Пересчитывает достижения на сегментах (`302`). `ActivityApi.refreshAchievements`. |
-| `PUT /photos/metadata` | JSON `{"athlete_id","uuid","taken_at","media_type","location":{...}}`; `X-CSRF-Token`, `X-Requested-With`, `Origin`, `Referer` | Регистрирует загрузку фото/видео и выдаёт presigned S3 URL + `max_size`. `ActivityApi.uploadMedia`, `Workouts.createClubPost`. |
-| `OPTIONS` / `PUT https://strava-photo-uploads-prod.s3-accelerate.amazonaws.com/{key}` | Чистый `PUT` с бинарным телом и `Content-Type` из `header` ответа `/photos/metadata`, без cookies и заголовков Strava | Загружает файл медиа на S3. `Workouts.upload`. |
+| `PUT /photos/metadata` | JSON `{"athlete_id","uuid","taken_at","media_type","location":{...}}`; `X-CSRF-Token`, `X-Requested-With`, `Origin`, `Referer` | Регистрирует загрузку фото/видео и выдаёт presigned S3 URL + `max_size`. `ActivityApi.uploadMedia`, `ClubApi.createPost`. |
+| `OPTIONS` / `PUT https://strava-photo-uploads-prod.s3-accelerate.amazonaws.com/{key}` | Чистый `PUT` с бинарным телом и `Content-Type` из `header` ответа `/photos/metadata`, без cookies и заголовков Strava | Загружает файл медиа на S3. `StravaClient.upload`. |
 | `PUT /media/{media_type}/{media_uuid}/add_caption` | JSON `{"caption":"..."}`; `X-CSRF-Token`, `X-Requested-With`, `Origin`, `Referer` | Обновляет подпись к фото/видео (`204 No Content`). `ActivityApi.caption`. |
-| `GET /feed/activity/{activity_id}/group_athletes` | `Accept: text/javascript, ...`, `X-Requested-With`, `X-CSRF-Token`, `Referer` | Список участников совместной тренировки с названиями и ID их тренировок. `Workouts.groupAthletes`. |
+| `GET /feed/activity/{activity_id}/group_athletes` | `Accept: text/javascript, ...`, `X-Requested-With`, `X-CSRF-Token`, `Referer` | Список участников совместной тренировки с названиями и ID их тренировок. `ActivityApi.groupAthletes`. |
 | `POST /api/next/data/reporting/report-questions` | JSON `{"entityId":id,"entityType":"Activity"}`; `X-CSRF-Token`, `X-Requested-With`, `Origin`, `Referer` | Дерево типов и причин жалоб на тренировку. `ActivityApi.reportQuestions`. |
 | `POST /api/next/data/reporting/create-abuse-report` | JSON `{"reportableId":id,"reportableType":"Activity","questionResponses":[...]}`; те же заголовки | Отправка жалобы на тренировку. `ActivityApi.createAbuseReport`. |
 
@@ -323,74 +323,74 @@
 | `GET /athlete/training_activities` | Query: `keywords`, `sport_type`, `tags`, `commute`, `private_activities`, `trainer`, `gear`, `search_session_id`, `new_activity_only`, `order`, `page`, `per_page`; десктопный `User-Agent`, `X-Requested-With`, `Referer: /athlete/training` | JSON-список собственных тренировок (`models[]`, `total`, `page`, `perPage`). `ActivityApi.training`. |
 | `GET /athlete/calendar/{year}` | Cookie сессии (также `/athlete/calendar` без года для текущего года) | Годовой календарь активности в HTML. `ActivityApi.calendar`. |
 
-### 5. Профиль атлета (`Workouts.kt`, `AthleteOverview.kt`, `AthleteTabs.kt`)
+### 5. Профиль атлета (`AthleteApi.kt`, `AthleteOverview.kt`, `AthleteTabs.kt`)
 
 | Метод и URL | Как слать | Что делает и где используется |
 | --- | --- | --- |
-| `GET /athletes/{athlete_id}` | Десктопный `User-Agent`, `Accept-Language: en-US`, `Referer: /dashboard` | Профиль атлета: счётчики, график, последние фото и трофеи. `Workouts.athlete`. |
-| `GET /athletes/{athlete_id}/avatar?size=medium` | Cookie сессии, без редиректа (берётся `Location`) | Резолвит CDN-URL аватара атлета (используется для Flyby). `Workouts.flybyAvatar`. |
-| `GET /athletes/{athlete_id}/graph_date_range` / `interval` / `interval_type` | Query: `chart_type`, `interval_type`, `interval`, `year_offset`, `_{ts}`; десктопный `User-Agent`, `X-Requested-With`, `Accept: text/javascript,...` | Обновление графика тренировок в профиле. `Workouts.interval`. |
-| `GET /athletes/{athlete_id}/profile_sidebar_comparison` | Query: `hl=en-US`, опционально `ytd_year`; десктопный `User-Agent`, `X-Requested-With` | Сводная статистика атлета за год / всё время. `Workouts.stats`. |
-| `GET /athletes/{athlete_id}/follows` | Query: `type=following|followers`, `page`, `page_uses_modern_javascript=true`; десктопный `User-Agent` | HTML-список подписок и подписчиков. `Workouts.connections`. |
-| `GET /athletes/{athlete_id}/segments/leader` | Query: `top_tens=true|false`, `activity_types[]`, `page`, `page_uses_modern_javascript=true` | HTML-список KOM/CR/Top-10 атлета. `Workouts.segments`. |
-| `GET /athletes/{athlete_id}/trophy-case` | Десктопный `User-Agent` | HTML-страница всех трофеев челленджей атлета. `Workouts.trophies`. |
-| `POST /athletes/{viewer_id}/follows` | JSON `{"stm_source":"stm-source-follow-follows-index","follow":{"following_id":targetId,"follower_id":viewerId}}`; `X-CSRF-Token`, `X-Requested-With`, `Origin`, `Referer` | Подписка на атлета (или запрос на подписку, возвращает `follow_id` и `approved`). `Workouts.followAthlete`. |
-| `DELETE /athletes/{viewer_id}/follows/{follow_id}` | Query `stm_source=stm-source-follow-follows-index`; `X-CSRF-Token`, `X-Requested-With`, `Origin`, `Referer` | Отписка от атлета (`204 No Content`). `Workouts.unfollowAthlete`. |
+| `GET /athletes/{athlete_id}` | Десктопный `User-Agent`, `Accept-Language: en-US`, `Referer: /dashboard` | Профиль атлета: счётчики, график, последние фото и трофеи. `AthleteApi.athlete`. |
+| `GET /athletes/{athlete_id}/avatar?size=medium` | Cookie сессии, без редиректа (берётся `Location`) | Резолвит CDN-URL аватара атлета (используется для Flyby). `Images.flybyAvatar`. |
+| `GET /athletes/{athlete_id}/graph_date_range` / `interval` / `interval_type` | Query: `chart_type`, `interval_type`, `interval`, `year_offset`, `_{ts}`; десктопный `User-Agent`, `X-Requested-With`, `Accept: text/javascript,...` | Обновление графика тренировок в профиле. `AthleteApi.interval`. |
+| `GET /athletes/{athlete_id}/profile_sidebar_comparison` | Query: `hl=en-US`, опционально `ytd_year`; десктопный `User-Agent`, `X-Requested-With` | Сводная статистика атлета за год / всё время. `AthleteApi.stats`. |
+| `GET /athletes/{athlete_id}/follows` | Query: `type=following|followers`, `page`, `page_uses_modern_javascript=true`; десктопный `User-Agent` | HTML-список подписок и подписчиков. `AthleteApi.connections`. |
+| `GET /athletes/{athlete_id}/segments/leader` | Query: `top_tens=true|false`, `activity_types[]`, `page`, `page_uses_modern_javascript=true` | HTML-список KOM/CR/Top-10 атлета. `AthleteApi.segments`. |
+| `GET /athletes/{athlete_id}/trophy-case` | Десктопный `User-Agent` | HTML-страница всех трофеев челленджей атлета. `AthleteApi.trophies`. |
+| `POST /athletes/{viewer_id}/follows` | JSON `{"stm_source":"stm-source-follow-follows-index","follow":{"following_id":targetId,"follower_id":viewerId}}`; `X-CSRF-Token`, `X-Requested-With`, `Origin`, `Referer` | Подписка на атлета (или запрос на подписку, возвращает `follow_id` и `approved`). `AthleteApi.follow`. |
+| `DELETE /athletes/{viewer_id}/follows/{follow_id}` | Query `stm_source=stm-source-follow-follows-index`; `X-CSRF-Token`, `X-Requested-With`, `Origin`, `Referer` | Отписка от атлета (`204 No Content`). `AthleteApi.unfollow`. |
 
-### 6. Клубы (`Workouts.kt`, `Clubs.kt`)
-
-| Метод и URL | Как слать | Что делает и где используется |
-| --- | --- | --- |
-| `GET /clubs/search` | Query: `utf8=✓`, `text`, `sport_type`, `page`, опционально `location`, `[country]`, `[state]`, `[city]`, `[lat_lng]`; десктопный `User-Agent` | Мои клубы (без фильтров) и поиск клубов. `Workouts.myClubs`, `Workouts.searchClubs`. |
-| `GET /api/v3/map-search` | Query: `q`, `limit=1` | Геокодер местоположения для фильтра поиска клубов. `Workouts.searchClubs`. |
-| `GET /clubs/{club_id}` | Десктопный `User-Agent` | Страница клуба, описание, статус участника, `csrf-token`. `Workouts.clubDetail`. |
-| `POST /clubs/{club_id}/members` | Form: `_method=create`, `authenticity_token`; `Origin`, `Referer: /clubs/{club_id}` | Вступление в клуб (`302`). `Workouts.joinClub`. |
-| `POST /clubs/{club_id}/members/{member_id}` | Form: `_method=delete`, `authenticity_token`; `Origin`, `Referer: /clubs/{club_id}` | Выход из клуба (`302`). `Workouts.leaveClub`. |
-| `GET /clubs/{club_id}/leaderboard` | Query: `week_offset=1`, `per_page`, `sort_by`; `X-Requested-With`, `Accept: text/javascript,...`, `Referer: /clubs/{club_id}` | Лидерборд клуба за текущую или прошлую неделю. `Workouts.clubLeaderboard`. |
-| `GET /clubs/{club_id}/recent_activity` | Десктопный `User-Agent`, `Referer` (далее пагинация через `GET /dashboard/feed?feed_type=club&...`) | Лента тренировок участников клуба. `Workouts.clubRecentActivities`. |
-| `GET /clubs/{club_id}/discussion` | Десктопный `User-Agent`, `Referer` | Первая страница обсуждений/постов клуба. `Workouts.clubPosts`. |
-| `GET /clubs/{club_id}/post_feed` | Query: `feed_type=club_posts`, `athlete_id`, `club_id`, `before`, `cursor`; `X-Requested-With`, `Accept: application/json,...` | Пагинация постов клуба. `Workouts.clubPosts`. |
-| `POST /api/next/data/clubs/{club_id}/check-admin-status` | JSON `{"clubId":"..."}`; десктопный `User-Agent`, `X-CSRF-Token`, `X-Requested-With`, `Origin`, `Referer` | Проверяет права администратора в клубе (`userCanManageClub`). `Workouts.clubAdminStatus`. |
-| `POST /clubs/{club_id}/posts` | JSON `{title, text, author, photos, default_photo_id, allow_comments, announcement, shared_contents}`; `X-CSRF-Token`, `X-Requested-With`, `Origin`, `Referer: .../posts/new` | Создаёт пост в клубе. `Workouts.createClubPost`. |
-| `GET /clubs/{club_id}/posts/{post_id}` | Десктопный `User-Agent` | Детали поста клуба и комментарии. `Workouts.clubPostDetail`. |
-| `DELETE /posts/{post_id}` | `X-CSRF-Token`, `X-Requested-With`, `Origin`, `Referer` | Удаляет пост клуба. `Workouts.deleteClubPost`. |
-| `POST /feed/post/{post_id}/kudo` | Пустой POST с `X-CSRF-Token`, `X-Requested-With`, `Origin`, `Referer` | Лайк поста в клубе. `Workouts.kudoClubPost`. |
-| `POST /feed/post/{post_id}/comment` | JSON `{"comment":"..."}`; `X-CSRF-Token`, `X-Requested-With`, `Origin`, `Referer` | Комментарий к посту в клубе. `Workouts.commentClubPost`. |
-
-### 7. Челленджи (`Workouts.kt`, `Challenges.kt`)
+### 6. Клубы (`ClubApi.kt`, `ClubState.kt`, `ClubsState.kt`, `Clubs.kt`)
 
 | Метод и URL | Как слать | Что делает и где используется |
 | --- | --- | --- |
-| `GET /challenges` | Десктопный `User-Agent` | Получение `csrf-token` галереи челленджей. `Workouts.challenges` / `challengeLeaderboard`. |
-| `GET /frontend/challenges` | Query: опционально `filters[]=sport_run` и т.д.; `X-CSRF-Token`, `X-Requested-With`, `Referer: /challenges` | JSON со списком челленджей (`promotedChallenge`, `challenges`, `gallerySections`). `Workouts.challenges`. |
-| `GET /challenges/{challenge_slug}` | Десктопный `User-Agent`, `Referer: /challenges` | Страница челленджа (клубы, страна, контекст лидерборда). `Workouts.challengeContext`. |
-| `POST /frontend/challenges/{challenge_id}/join` и `.../leave` | Пустой POST с `X-CSRF-Token`, `X-Requested-With`, `Origin`, `Referer: /challenges` | Присоединение / выход из челленджа. `Workouts.toggleChallenge`. |
-| `GET /frontend/challenges/{challenge_id}/leaderboard` | Query: `category=gender|following|club|country`, `sub_category=...`, `limit=20`, опционально `after_athlete_id`, `after_rank`, `after_value`; `X-CSRF-Token`, `X-Requested-With` | Лидерборд челленджа с курсорной пагинацией. `Workouts.challengeLeaderboard`. |
+| `GET /clubs/search` | Query: `utf8=✓`, `text`, `sport_type`, `page`, опционально `location`, `[country]`, `[state]`, `[city]`, `[lat_lng]`; десктопный `User-Agent` | Мои клубы (без фильтров) и поиск клубов. `ClubApi.myClubs`, `ClubApi.search`. |
+| `GET /api/v3/map-search` | Query: `q`, `limit=1` | Геокодер местоположения для фильтра поиска клубов. `ClubApi.search`. |
+| `GET /clubs/{club_id}` | Десктопный `User-Agent` | Страница клуба, описание, статус участника, `csrf-token`. `ClubApi.detail`. |
+| `POST /clubs/{club_id}/members` | Form: `_method=create`, `authenticity_token`; `Origin`, `Referer: /clubs/{club_id}` | Вступление в клуб (`302`). `ClubApi.join`. |
+| `POST /clubs/{club_id}/members/{member_id}` | Form: `_method=delete`, `authenticity_token`; `Origin`, `Referer: /clubs/{club_id}` | Выход из клуба (`302`). `ClubApi.leave`. |
+| `GET /clubs/{club_id}/leaderboard` | Query: `week_offset=1`, `per_page`, `sort_by`; `X-Requested-With`, `Accept: text/javascript,...`, `Referer: /clubs/{club_id}` | Лидерборд клуба за текущую или прошлую неделю. `ClubApi.leaderboard`. |
+| `GET /clubs/{club_id}/recent_activity` | Десктопный `User-Agent`, `Referer` (далее пагинация через `GET /dashboard/feed?feed_type=club&...`) | Лента тренировок участников клуба. `ClubApi.recentActivities`. |
+| `GET /clubs/{club_id}/discussion` | Десктопный `User-Agent`, `Referer` | Первая страница обсуждений/постов клуба. `ClubApi.posts`. |
+| `GET /clubs/{club_id}/post_feed` | Query: `feed_type=club_posts`, `athlete_id`, `club_id`, `before`, `cursor`; `X-Requested-With`, `Accept: application/json,...` | Пагинация постов клуба. `ClubApi.posts`. |
+| `POST /api/next/data/clubs/{club_id}/check-admin-status` | JSON `{"clubId":"..."}`; десктопный `User-Agent`, `X-CSRF-Token`, `X-Requested-With`, `Origin`, `Referer` | Проверяет права администратора в клубе (`userCanManageClub`). `ClubApi.adminStatus`. |
+| `POST /clubs/{club_id}/posts` | JSON `{title, text, author, photos, default_photo_id, allow_comments, announcement, shared_contents}`; `X-CSRF-Token`, `X-Requested-With`, `Origin`, `Referer: .../posts/new` | Создаёт пост в клубе. `ClubApi.createPost`. |
+| `GET /clubs/{club_id}/posts/{post_id}` | Десктопный `User-Agent` | Детали поста клуба и комментарии. `ClubApi.postDetail`. |
+| `DELETE /posts/{post_id}` | `X-CSRF-Token`, `X-Requested-With`, `Origin`, `Referer` | Удаляет пост клуба. `ClubApi.deletePost`. |
+| `POST /feed/post/{post_id}/kudo` | Пустой POST с `X-CSRF-Token`, `X-Requested-With`, `Origin`, `Referer` | Лайк поста в клубе. `ClubApi.kudoPost`. |
+| `POST /feed/post/{post_id}/comment` | JSON `{"comment":"..."}`; `X-CSRF-Token`, `X-Requested-With`, `Origin`, `Referer` | Комментарий к посту в клубе. `ClubApi.commentPost`. |
 
-### 8. Сегменты, маршруты, карты, Flyby и медиа CDN (`Workouts.kt`, `ActivityApi.kt`, `Explore.kt`, `Segments.kt`, `Flyby.kt`, `VideoPage.kt`)
+### 7. Челленджи (`ChallengeApi.kt`, `ChallengeBoardState.kt`, `Challenges.kt`)
 
 | Метод и URL | Как слать | Что делает и где используется |
 | --- | --- | --- |
-| `GET /maps` | Десктопный `User-Agent`, `Accept: text/html` | Стартовая точка карты и `csrf-token`. `Workouts.maps`. |
-| `POST /api/next/data/maps/suggested-routes-by-source-geo` | JSON `{args: {prefs: {routeTypes, excludeGeneratedRoutes}, source: {boundingBoxWithPoint}}, first: 15}`; `X-CSRF-Token`, `X-Requested-With`, `Origin`, `Referer: /maps` | Поиск рекомендованных маршрутов в области карты. `Workouts.routes`. |
-| `GET /athlete/routes` | Десктопный `User-Agent` | Страница сохранённых маршрутов (`csrf-token`). `Workouts.routeActions`. |
-| `POST /api/next/data/routes/my-routes` | JSON `{after, pageSize, resolutions, searchArgs}`; `X-CSRF-Token`, `X-Requested-With`, `Origin`, `Referer: /athlete/routes` | Список маршрутов атлета с фильтрацией и поиском. `Workouts.savedRoutes`. |
-| `GET /routes/{route_id}/export_gpx` | Десктопный `User-Agent`, `Referer: /routes/{route_id}` | Экспорт GPX-файла маршрута. `Workouts.routeGpx`. |
-| `GET /athlete/segments/{starred\|created\|hidden}` | Query: опционально `page={n}`; десктопный `User-Agent`, `Accept-Language: en-US` | Страницы сохранённых/созданных/скрытых сегментов. `Workouts.savedSegments`. |
-| `GET /segments/{segment_id}` | Десктопный `User-Agent`, `Accept-Language: en-US`, `Accept: text/html` | Страница сегмента: метрики, координаты линии, личный рекорд. `Workouts.segmentOverview`, `Workouts.mapSegment`. |
-| `GET /frontend/segments/{segment_id}/leaderboard` | Query: `filter_type=all|my_results`, `gender=overall|male|female`, `page`, `per_page`; `X-CSRF-Token`, `X-Requested-With`, `Accept: application/json`, `Referer: /segments/{segment_id}` | Таблица лидеров и личных результатов сегмента. `Workouts.leaderboardBody`. |
-| `GET /segments/{segment_id}/leaderboard` | Query: `filter=my_results&gender=all&page={n}&per_page=10&viewer_context=true`; десктопный `User-Agent`, `X-Requested-With`, `X-CSRF-Token` | Fallback личных попыток сегмента для неподписчиков. `Workouts.activityResults`. |
+| `GET /challenges` | Десктопный `User-Agent` | Получение `csrf-token` галереи челленджей. `ChallengeApi.challenges` / `challengeLeaderboard`. |
+| `GET /frontend/challenges` | Query: опционально `filters[]=sport_run` и т.д.; `X-CSRF-Token`, `X-Requested-With`, `Referer: /challenges` | JSON со списком челленджей (`promotedChallenge`, `challenges`, `gallerySections`). `ChallengeApi.challenges`. |
+| `GET /challenges/{challenge_slug}` | Десктопный `User-Agent`, `Referer: /challenges` | Страница челленджа (клубы, страна, контекст лидерборда). `ChallengeApi.context`. |
+| `POST /frontend/challenges/{challenge_id}/join` и `.../leave` | Пустой POST с `X-CSRF-Token`, `X-Requested-With`, `Origin`, `Referer: /challenges` | Присоединение / выход из челленджа. `ChallengeApi.toggle`. |
+| `GET /frontend/challenges/{challenge_id}/leaderboard` | Query: `category=gender|following|club|country`, `sub_category=...`, `limit=20`, опционально `after_athlete_id`, `after_rank`, `after_value`; `X-CSRF-Token`, `X-Requested-With` | Лидерборд челленджа с курсорной пагинацией. `ChallengeApi.leaderboard`. |
+
+### 8. Сегменты, маршруты, карты, Flyby и медиа CDN (`SegmentApi.kt`, `MapApi.kt`, `Images.kt`, `ActivityApi.kt`, `Explore.kt`, `Segments.kt`, `Flyby.kt`, `VideoPage.kt`)
+
+| Метод и URL | Как слать | Что делает и где используется |
+| --- | --- | --- |
+| `GET /maps` | Десктопный `User-Agent`, `Accept: text/html` | Стартовая точка карты и `csrf-token`. `MapApi.home`. |
+| `POST /api/next/data/maps/suggested-routes-by-source-geo` | JSON `{args: {prefs: {routeTypes, excludeGeneratedRoutes}, source: {boundingBoxWithPoint}}, first: 15}`; `X-CSRF-Token`, `X-Requested-With`, `Origin`, `Referer: /maps` | Поиск рекомендованных маршрутов в области карты. `MapApi.routes`. |
+| `GET /athlete/routes` | Десктопный `User-Agent` | Страница сохранённых маршрутов (`csrf-token`). `RouteApi.saved`. |
+| `POST /api/next/data/routes/my-routes` | JSON `{after, pageSize, resolutions, searchArgs}`; `X-CSRF-Token`, `X-Requested-With`, `Origin`, `Referer: /athlete/routes` | Список маршрутов атлета с фильтрацией и поиском. `RouteApi.saved`. |
+| `GET /routes/{route_id}/export_gpx` | Десктопный `User-Agent`, `Referer: /routes/{route_id}` | Экспорт GPX-файла маршрута. `RouteApi.gpx`. |
+| `GET /athlete/segments/{starred\|created\|hidden}` | Query: опционально `page={n}`; десктопный `User-Agent`, `Accept-Language: en-US` | Страницы сохранённых/созданных/скрытых сегментов. `SegmentApi.saved`. |
+| `GET /segments/{segment_id}` | Десктопный `User-Agent`, `Accept-Language: en-US`, `Accept: text/html` | Страница сегмента: метрики, координаты линии, личный рекорд. `SegmentApi.overview`, `SegmentApi.mapSegment`. |
+| `GET /frontend/segments/{segment_id}/leaderboard` | Query: `filter_type=all|my_results`, `gender=overall|male|female`, `page`, `per_page`; `X-CSRF-Token`, `X-Requested-With`, `Accept: application/json`, `Referer: /segments/{segment_id}` | Таблица лидеров и личных результатов сегмента. `SegmentApi.leaderboardBody`. |
+| `GET /segments/{segment_id}/leaderboard` | Query: `filter=my_results&gender=all&page={n}&per_page=10&viewer_context=true`; десктопный `User-Agent`, `X-Requested-With`, `X-CSRF-Token` | Fallback личных попыток сегмента для неподписчиков. `SegmentApi.personalPage`. |
 | `GET /segments/new?id={activity_id}` | Cookie сессии | HTML-страница создания сегмента с начальным диапазоном. `ActivityApi.loadCreateSegment`. |
 | `POST /api/next/data/segments/check-segments` | JSON `{"checkSegmentParams":{"identifier":activityId,"startIndex":s,"endIndex":e,"useActivityId":true}}`; `X-CSRF-Token`, `X-Requested-With`, `Origin`, `Referer` | Проверка существования похожих сегментов. `ActivityApi.checkSegments`. |
 | `POST /api/next/data/segments/create-segment` | JSON `{"newSegmentParams":[{"activityId","name","startIndex","endIndex","restrictedToAthleteId"}]}`; `X-CSRF-Token`, `X-Requested-With`, `Origin`, `Referer` | Создание нового сегмента из трека тренировки. `ActivityApi.createSegment`. |
-| `POST /api/next/data/segments/starred` | Пустой POST (список избранных ID) или JSON `{"segmentId":id,"star":bool}`; `X-CSRF-Token`, `X-Requested-With`, `Origin`, `Referer: /maps` | Получение списка избранных сегментов и переключение звезды. `Workouts.starredSegments`, `Workouts.setStarred`. |
-| `GET https://cdn-1.strava.com/tiles/segments/{owner}/{z}/{x}/{y}` | Query: `overall=true`, `sport_types=Run|Ride`, `top_10=true` и др.; cookie сессии | MVT-тайлы линий сегментов на карте. `Workouts.segmentTile`. |
-| `GET https://content-a.strava.com/identified/globalheat/all/grayscale/{z}/{x}/{y}@2x.png` | Query: `v=20&missing=empty`; cookie сессии | Растровые тайлы глобальной тепловой карты (heatmap). `Workouts.heatTile`. |
-| `GET https://nene.strava.com/flyby/matches/{activity_id}` | `Origin`, `Referer: https://www.strava.com/flyby/`, cookie сессии | Список пересечений (участников Flyby) для тренировки. `Workouts.flybyMatches`. |
-| `GET https://nene.strava.com/flyby/stream_compare/{activity_id}/{other_activity_id}` | `Origin`, `Referer: https://www.strava.com/flyby/`, cookie сессии | Посекундные треки и таблица сопоставления времени Flyby. `Workouts.flybyTrack`. |
-| `GET https://d3o5xota0a1fcr.cloudfront.net/v6/maps/{hash}` | Чистый `GET` без cookies и заголовков Strava | Статические PNG/JPEG превью карт тренировок и маршрутов. `Workouts.map`. |
+| `POST /api/next/data/segments/starred` | Пустой POST (список избранных ID) или JSON `{"segmentId":id,"star":bool}`; `X-CSRF-Token`, `X-Requested-With`, `Origin`, `Referer: /maps` | Получение списка избранных сегментов и переключение звезды. `SegmentApi.starred`, `SegmentApi.setStarred`. |
+| `GET https://cdn-1.strava.com/tiles/segments/{owner}/{z}/{x}/{y}` | Query: `overall=true`, `sport_types=Run|Ride`, `top_10=true` и др.; cookie сессии | MVT-тайлы линий сегментов на карте. `MapApi.segmentTile`. |
+| `GET https://content-a.strava.com/identified/globalheat/all/grayscale/{z}/{x}/{y}@2x.png` | Query: `v=20&missing=empty`; cookie сессии | Растровые тайлы глобальной тепловой карты (heatmap). `MapApi.heatTile`. |
+| `GET https://nene.strava.com/flyby/matches/{activity_id}` | `Origin`, `Referer: https://www.strava.com/flyby/`, cookie сессии | Список пересечений (участников Flyby) для тренировки. `FlybyApi.matches`. |
+| `GET https://nene.strava.com/flyby/stream_compare/{activity_id}/{other_activity_id}` | `Origin`, `Referer: https://www.strava.com/flyby/`, cookie сессии | Посекундные треки и таблица сопоставления времени Flyby. `FlybyApi.track`. |
+| `GET https://d3o5xota0a1fcr.cloudfront.net/v6/maps/{hash}` | Чистый `GET` без cookies и заголовков Strava | Статические PNG/JPEG превью карт тренировок и маршрутов. `Images.map`. |
 | `GET https://d35tn3x5zm6xrc.cloudfront.net/{video_hash}/hls/.../*.m3u8` (+ `.ts`) и `https://stream.mux.com/{id}.m3u8` | Чистый `GET` | HLS-потоки видео в тренировках и постах (`VideoPage.kt`, `Feed.kt`). |
-| `GET https://dgtzuqphqg23d.cloudfront.net/...`, `dgalywyr863hv.cloudfront.net/...`, `d3nn82uaxijpm6.cloudfront.net/...`, `phoots.strava.com/...`, `sport-image.strava.com/...` | Чистый `GET` | Фото тренировок, аватары, бейджи челленджей и иконки (разрешены в `Photo.allowed` / `Workouts.thumbnail`). |
+| `GET https://dgtzuqphqg23d.cloudfront.net/...`, `dgalywyr863hv.cloudfront.net/...`, `d3nn82uaxijpm6.cloudfront.net/...`, `phoots.strava.com/...`, `sport-image.strava.com/...` | Чистый `GET` | Фото тренировок, аватары, бейджи челленджей и иконки (разрешены в `Photo.allowed` / `Images.thumbnail`). |
 
 ### 9. Настройки аккаунта, профиля и снаряжения (`StravaSettings.kt`, `GearApi.kt`)
 

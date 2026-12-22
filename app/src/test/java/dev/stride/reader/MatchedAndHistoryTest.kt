@@ -18,7 +18,7 @@ class MatchedAndHistoryTest {
             val gate = CompletableDeferred<Unit>()
             var calls = 0
             val store = FeedStore(testScope, FeedCache(java.io.File(System.getProperty("java.io.tmpdir"), "stride-test-kudos")))
-            val state = TimelineState(store, demo = false, scope = testScope) { item, _, action ->
+            val state = TimelineState(store, demo = false, scope = testScope) { item, action ->
                 calls++
                 assertEquals(SocialAction.Kudos, action)
                 assertFalse(item.liked)
@@ -49,7 +49,7 @@ class MatchedAndHistoryTest {
             // Failure rolls back optimistic kudos cleanly.
             val failing = workout.copy(id = "502", kudos = 2)
             val failGate = CompletableDeferred<Unit>()
-            val failState = TimelineState(store, demo = false, scope = testScope) { _, _, _ ->
+            val failState = TimelineState(store, demo = false, scope = testScope) { _, _ ->
                 failGate.await()
                 throw HttpFailure(500)
             }
@@ -79,23 +79,23 @@ class MatchedAndHistoryTest {
         assertEquals(60, parseTimeoutSeconds(" 60 "))
         assertEquals(300, parseTimeoutSeconds("300"))
 
-        val previous = Workouts.timeoutSeconds
+        val previous = StravaClient.timeoutSeconds
         try {
-            Workouts.setTimeout(45)
-            assertEquals(45, Workouts.timeoutSeconds)
-            assertEquals(45_000, Workouts.profileHttp.readTimeoutMillis)
-            assertEquals(90_000, Workouts.trophyHttp.readTimeoutMillis)
+            StravaClient.setTimeout(45)
+            assertEquals(45, StravaClient.timeoutSeconds)
+            assertEquals(45_000, StravaClient.profileHttp.readTimeoutMillis)
+            assertEquals(90_000, StravaClient.trophyHttp.readTimeoutMillis)
 
-            Workouts.setTimeout(120)
-            assertEquals(120, Workouts.timeoutSeconds)
-            assertEquals(120_000, Workouts.profileHttp.readTimeoutMillis)
-            assertEquals(120_000, Workouts.trophyHttp.readTimeoutMillis)
+            StravaClient.setTimeout(120)
+            assertEquals(120, StravaClient.timeoutSeconds)
+            assertEquals(120_000, StravaClient.profileHttp.readTimeoutMillis)
+            assertEquals(120_000, StravaClient.trophyHttp.readTimeoutMillis)
 
-            Workouts.setTimeout(1)
-            assertEquals(MIN_TIMEOUT_SECONDS, Workouts.timeoutSeconds)
-            assertEquals(40_000, Workouts.profileHttp.readTimeoutMillis)
+            StravaClient.setTimeout(1)
+            assertEquals(MIN_TIMEOUT_SECONDS, StravaClient.timeoutSeconds)
+            assertEquals(40_000, StravaClient.profileHttp.readTimeoutMillis)
         } finally {
-            Workouts.setTimeout(previous)
+            StravaClient.setTimeout(previous)
         }
     }
 

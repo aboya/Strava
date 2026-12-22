@@ -52,6 +52,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -97,140 +98,20 @@ internal fun StravaSettingsScreen(state: TimelineState, expired: () -> Unit) {
     val snackbar = remember { SnackbarHostState() }
     val colors = MaterialTheme.colorScheme
 
-    var reloadKey by remember { mutableIntStateOf(0) }
-    var loading by remember { mutableStateOf(true) }
-    var saving by remember { mutableStateOf(false) }
-    var loadError by remember { mutableStateOf<String?>(null) }
+    val expiredNow by rememberUpdatedState(expired)
+    val settings = remember { AccountSettingsState(scope, { expiredNow() }, { snackbar.showSnackbar(it) }) }
+    LaunchedEffect(settings.snapshot.version) { if (!state.demo) settings.load() }
 
-    var snapshot by remember { mutableStateOf<StravaSettingsSnapshot?>(null) }
-    var profile by remember { mutableStateOf<ProfileSettingsData?>(null) }
-    var display by remember { mutableStateOf<DisplaySettingsData?>(null) }
-    var privacy by remember { mutableStateOf<PrivacySettingsData?>(null) }
-    var email by remember { mutableStateOf<EmailSettingsData?>(null) }
-
-    var firstName by remember { mutableStateOf("") }
-    var lastName by remember { mutableStateOf("") }
-    var birthDay by remember { mutableStateOf("") }
-    var birthMonth by remember { mutableStateOf("") }
-    var birthYear by remember { mutableStateOf("") }
-    var gender by remember { mutableStateOf("") }
-    var weightText by remember { mutableStateOf("") }
-    var username by remember { mutableStateOf("") }
-    var profileError by remember { mutableStateOf<String?>(null) }
-
+    val saving = settings.saving
+    val loading = settings.snapshot.loading
+    val form = settings.form
     var showLocationDialog by remember { mutableStateOf(false) }
     var showHideAddressDialog by remember { mutableStateOf(false) }
 
-    fun applyProfile(p: ProfileSettingsData) {
-        profile = p
-        firstName = p.firstName
-        lastName = p.lastName
-        birthDay = p.birthDay
-        birthMonth = p.birthMonth
-        birthYear = p.birthYear
-        gender = p.gender
-        weightText = p.weight
-        username = p.username
-        profileError = null
-    }
-
-    LaunchedEffect(reloadKey) {
-        if (state.demo) {
-            loading = false
-            loadError = null
-            return@LaunchedEffect
-        }
-        loading = true
-        loadError = null
-        try {
-            val loaded = StravaSettingsApi.loadAll()
-            snapshot = loaded
-            applyProfile(loaded.profile)
-            display = loaded.display
-            privacy = loaded.privacy
-            email = loaded.email
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: LoginRequired) {
-            expired()
-        } catch (err: Exception) {
-            loadError = settingsError(err, "Не удалось загрузить настройки аккаунта")
-        } finally {
-            loading = false
-        }
-    }
-
-    fun runAction(onErrorRevert: (() -> Unit)? = null, successMessage: String? = null, block: suspend () -> Unit) {
-        if (saving) return
-        saving = true
-        scope.launch {
-            try {
-                block()
-                if (successMessage != null) snackbar.showSnackbar(successMessage)
-            } catch (cancelled: CancellationException) {
-                onErrorRevert?.invoke()
-                throw cancelled
-            } catch (_: LoginRequired) {
-                onErrorRevert?.invoke()
-                expired()
-            } catch (err: Exception) {
-                onErrorRevert?.invoke()
-                snackbar.showSnackbar(settingsError(err, "Не удалось сохранить настройку"))
-            } finally {
-                saving = false
-            }
-        }
-    }
-
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        val p = profile ?: return@rememberLauncherForActivityResult
         if (uri == null) return@rememberLauncherForActivityResult
-        runAction(successMessage = "Фото профиля обновлено") {
-            val updated = StravaSettingsApi.uploadAvatar(context.applicationContext, uri, p.athleteId, p.formToken, p.csrfToken)
-            applyProfile(updated)
-        }
-    }
-
-    fun saveProfile() {
-        val p = profile ?: return
-        val trimmedFirst = firstName.trim()
-        val trimmedLast = lastName.trim()
-        if (trimmedFirst.isEmpty() || trimmedLast.isEmpty()) {
-            profileError = "Укажите имя и фамилию."
-            return
-        }
-        val parsedWeight = weightText.trim().replace(',', '.').toDoubleOrNull()
-        if (weightText.isNotBlank() && (parsedWeight == null || parsedWeight < p.weightMin || parsedWeight > p.weightMax)) {
-            profileError = "Вес должен быть от ${StravaSettingsParser.formatWeight(p.weightMin)} до ${StravaSettingsParser.formatWeight(p.weightMax)} ${p.weightLabel}."
-            return
-        }
-        profileError = null
-        val fields = linkedMapOf<String, Any?>(
-            "firstname" to trimmedFirst,
-            "lastname" to trimmedLast,
-            "dateofbirth(1i)" to birthYear,
-            "dateofbirth(2i)" to birthMonth,
-            "dateofbirth(3i)" to birthDay,
-            "username" to username.trim(),
-            "modified" to ""
-        )
-        if (gender.isNotBlank()) fields["gender"] = gender
-        if (parsedWeight != null) fields["weight"] = parsedWeight
-
-        runAction(successMessage = "Профиль сохранён") {
-            StravaSettingsApi.updateAthlete(p.athleteId, p.csrfToken, "/settings/profile", fields)
-            applyProfile(
-                p.copy(
-                    firstName = trimmedFirst,
-                    lastName = trimmedLast,
-                    birthYear = birthYear,
-                    birthMonth = birthMonth,
-                    birthDay = birthDay,
-                    gender = gender,
-                    weight = parsedWeight?.let(StravaSettingsParser::formatWeight) ?: "",
-                    username = username.trim()
-                )
-            )
+        settings.uploadAvatar { p ->
+            StravaSettingsApi.uploadAvatar(context.applicationContext, uri, p.athleteId, p.formToken, p.csrfToken)
         }
     }
 
@@ -243,7 +124,7 @@ internal fun StravaSettingsScreen(state: TimelineState, expired: () -> Unit) {
         Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
             TopBar("Настройки аккаунта", { if (!saving) state.pop() }) {
                 if (!state.demo) {
-                    IconButton(onClick = { reloadKey++ }, enabled = !loading && !saving) {
+                    IconButton(onClick = { settings.snapshot.reload() }, enabled = !loading && !saving) {
                         Icon(Icons.Default.Refresh, "Обновить", tint = Orange)
                     }
                 }
@@ -254,24 +135,24 @@ internal fun StravaSettingsScreen(state: TimelineState, expired: () -> Unit) {
             Box(Modifier.widthIn(max = 680.dp).fillMaxSize()) {
                 when {
                     state.demo -> ProfileNotice("Войдите в Strava, чтобы просматривать и изменять настройки аккаунта.")
-                    loading && snapshot == null -> Unit
-                    loadError != null && snapshot == null -> Column(
+                    settings.snapshot.value == null && !settings.snapshot.failed -> Unit
+                    settings.snapshot.value == null -> Column(
                         Modifier.fillMaxWidth().padding(20.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text(requireNotNull(loadError), color = colors.error)
+                        Text("Не удалось загрузить настройки аккаунта (${settings.snapshot.failure?.message})", color = colors.error)
                         Button(
-                            onClick = { reloadKey++ },
+                            onClick = { settings.snapshot.reload() },
                             colors = ButtonDefaults.buttonColors(containerColor = Orange, contentColor = Color.White),
                             shape = ButtonShape
                         ) { Text("Повторить") }
                     }
                     else -> {
-                        val p = profile
-                        val d = display
-                        val priv = privacy
-                        val e = email
+                        val p = settings.profile
+                        val d = settings.display
+                        val priv = settings.privacy
+                        val e = settings.email
                         Column(
                             Modifier
                                 .fillMaxSize()
@@ -298,13 +179,7 @@ internal fun StravaSettingsScreen(state: TimelineState, expired: () -> Unit) {
                                         ) { Text("Изменить", fontSize = 13.sp) }
                                         if (!p.avatarUrl.isNullOrBlank()) {
                                             TextButton(
-                                                onClick = {
-                                                    runAction(successMessage = "Фото удалено") {
-                                                        applyProfile(
-                                                            StravaSettingsApi.removeAvatar(p.athleteId, p.formToken, p.csrfToken)
-                                                        )
-                                                    }
-                                                },
+                                                onClick = settings::removeAvatar,
                                                 enabled = !saving,
                                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                                             ) { Text("Удалить", color = colors.error, fontSize = 13.sp) }
@@ -313,16 +188,16 @@ internal fun StravaSettingsScreen(state: TimelineState, expired: () -> Unit) {
 
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         CompactTextField(
-                                            firstName,
-                                            { firstName = it; profileError = null },
+                                            form.firstName,
+                                            { value -> settings.edit { it.copy(firstName = value) } },
                                             "Имя",
                                             modifier = Modifier.weight(1f),
                                             enabled = !saving,
                                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next)
                                         )
                                         CompactTextField(
-                                            lastName,
-                                            { lastName = it; profileError = null },
+                                            form.lastName,
+                                            { value -> settings.edit { it.copy(lastName = value) } },
                                             "Фамилия",
                                             modifier = Modifier.weight(1f),
                                             enabled = !saving,
@@ -332,27 +207,29 @@ internal fun StravaSettingsScreen(state: TimelineState, expired: () -> Unit) {
 
                                     Text("Дата рождения", fontSize = 12.sp, color = colors.onSurfaceVariant, modifier = Modifier.padding(start = 4.dp, top = 2.dp))
                                     BirthdaySelectorRow(
-                                        day = birthDay,
-                                        month = birthMonth,
-                                        year = birthYear,
+                                        day = form.birthDay,
+                                        month = form.birthMonth,
+                                        year = form.birthYear,
                                         enabled = !saving,
-                                        onDay = { birthDay = it },
-                                        onMonth = { birthMonth = it },
-                                        onYear = { birthYear = it }
+                                        onDay = { value -> settings.edit { it.copy(birthDay = value) } },
+                                        onMonth = { value -> settings.edit { it.copy(birthMonth = value) } },
+                                        onYear = { value -> settings.edit { it.copy(birthYear = value) } }
                                     )
 
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                         CompactPillDropdown(
-                                            options = genderOptions.filter { it.first.isNotEmpty() || gender.isEmpty() },
-                                            selected = gender,
+                                            options = genderOptions.filter { it.first.isNotEmpty() || form.gender.isEmpty() },
+                                            selected = form.gender,
                                             prefix = "Пол: ",
                                             enabled = !saving,
                                             modifier = Modifier.weight(1.3f),
-                                            onSelect = { gender = it }
+                                            onSelect = { value -> settings.edit { it.copy(gender = value) } }
                                         )
                                         CompactTextField(
-                                            weightText,
-                                            { weightText = it.filter { ch -> ch.isDigit() || ch == '.' || ch == ',' }; profileError = null },
+                                            form.weight,
+                                            { value ->
+                                                settings.edit { it.copy(weight = value.filter { ch -> ch.isDigit() || ch == '.' || ch == ',' }) }
+                                            },
                                             "Вес (${p.weightLabel})",
                                             modifier = Modifier.weight(0.9f),
                                             enabled = !saving,
@@ -390,15 +267,15 @@ internal fun StravaSettingsScreen(state: TimelineState, expired: () -> Unit) {
                                     }
 
                                     CompactTextField(
-                                        username,
-                                        { username = it; profileError = null },
+                                        form.username,
+                                        { value -> settings.edit { it.copy(username = value) } },
                                         "Ссылка профиля (username)",
                                         enabled = !saving,
                                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done)
                                     )
-                                    if (username.isNotBlank()) {
+                                    if (form.username.isNotBlank()) {
                                         Text(
-                                            "$ORIGIN/athletes/${username.trim()}",
+                                            "$ORIGIN/athletes/${form.username.trim()}",
                                             fontSize = 11.sp,
                                             color = colors.onSurfaceVariant,
                                             maxLines = 1,
@@ -407,12 +284,12 @@ internal fun StravaSettingsScreen(state: TimelineState, expired: () -> Unit) {
                                         )
                                     }
 
-                                    profileError?.let {
+                                    settings.formProblem?.let {
                                         Text(it, color = colors.error, fontSize = 13.sp)
                                     }
 
                                     Button(
-                                        onClick = ::saveProfile,
+                                        onClick = settings::saveProfile,
                                         enabled = !saving,
                                         modifier = Modifier.fillMaxWidth().padding(top = 4.dp).heightIn(min = 42.dp),
                                         colors = ButtonDefaults.buttonColors(containerColor = Orange, contentColor = Color.White),
@@ -433,16 +310,7 @@ internal fun StravaSettingsScreen(state: TimelineState, expired: () -> Unit) {
                                         options = listOf("meters" to "Км / кг", "feet" to "Мили / фунты"),
                                         selected = d.measurementPreference
                                     ) { next ->
-                                        if (saving) return@DisplaySwitchRow
-                                        val prev = d
-                                        display = d.copy(measurementPreference = next)
-                                        runAction(onErrorRevert = { display = prev }, successMessage = "Единицы обновлены") {
-                                            StravaSettingsApi.updateAthlete(
-                                                p.athleteId, d.csrfToken, "/settings/display",
-                                                mapOf("measurement_preference" to next, "modified" to "")
-                                            )
-                                            applyProfile(StravaSettingsApi.loadProfile())
-                                        }
+                                        settings.setDisplay("measurement_preference", next, d.copy(measurementPreference = next), "Единицы обновлены")
                                     }
 
                                     DisplaySwitchRow(
@@ -450,15 +318,7 @@ internal fun StravaSettingsScreen(state: TimelineState, expired: () -> Unit) {
                                         options = listOf(true to "°C (Цельсий)", false to "°F (Фаренгейт)"),
                                         selected = d.temperatureShowMetric
                                     ) { next ->
-                                        if (saving) return@DisplaySwitchRow
-                                        val prev = d
-                                        display = d.copy(temperatureShowMetric = next)
-                                        runAction(onErrorRevert = { display = prev }, successMessage = "Температура обновлена") {
-                                            StravaSettingsApi.updateAthlete(
-                                                p.athleteId, d.csrfToken, "/settings/display",
-                                                mapOf("temperature_show_metric" to next, "modified" to "")
-                                            )
-                                        }
+                                        settings.setDisplay("temperature_show_metric", next, d.copy(temperatureShowMetric = next), "Температура обновлена")
                                     }
 
                                     DisplaySwitchRow(
@@ -466,15 +326,7 @@ internal fun StravaSettingsScreen(state: TimelineState, expired: () -> Unit) {
                                         options = listOf(0 to "Велоспорт", 1 to "Бег"),
                                         selected = d.athleteType
                                     ) { next ->
-                                        if (saving) return@DisplaySwitchRow
-                                        val prev = d
-                                        display = d.copy(athleteType = next)
-                                        runAction(onErrorRevert = { display = prev }, successMessage = "Спорт по умолчанию обновлён") {
-                                            StravaSettingsApi.updateAthlete(
-                                                p.athleteId, d.csrfToken, "/settings/display",
-                                                mapOf("athlete_type" to next, "modified" to "")
-                                            )
-                                        }
+                                        settings.setDisplay("athlete_type", next, d.copy(athleteType = next), "Спорт по умолчанию обновлён")
                                     }
 
                                     DisplaySwitchRow(
@@ -482,15 +334,7 @@ internal fun StravaSettingsScreen(state: TimelineState, expired: () -> Unit) {
                                         options = listOf(true to "Последние", false to "Персональная"),
                                         selected = d.prioritizeRecentFeed
                                     ) { next ->
-                                        if (saving) return@DisplaySwitchRow
-                                        val prev = d
-                                        display = d.copy(prioritizeRecentFeed = next)
-                                        runAction(onErrorRevert = { display = prev }, successMessage = "Сортировка ленты обновлена") {
-                                            StravaSettingsApi.updateAthlete(
-                                                p.athleteId, d.csrfToken, "/settings/display",
-                                                mapOf("prioritize_recent_activities_feed" to next, "modified" to "")
-                                            )
-                                        }
+                                        settings.setDisplay("prioritize_recent_activities_feed", next, d.copy(prioritizeRecentFeed = next), "Сортировка ленты обновлена")
                                     }
                                 }
                             }
@@ -507,26 +351,7 @@ internal fun StravaSettingsScreen(state: TimelineState, expired: () -> Unit) {
                                             label = setting.title,
                                             options = setting.options.map { it.value to it.title },
                                             selected = setting.selectedValue
-                                        ) { next ->
-                                            if (saving) return@DisplaySwitchRow
-                                            val prev = priv
-                                            privacy = priv.copy(
-                                                settings = priv.settings.map {
-                                                    if (it.name == setting.name) it.copy(selectedValue = next) else it
-                                                }
-                                            )
-                                            runAction(
-                                                onErrorRevert = { privacy = prev },
-                                                successMessage = "Настройка приватности обновлена"
-                                            ) {
-                                                StravaSettingsApi.updateAthlete(
-                                                    p.athleteId,
-                                                    priv.csrfToken,
-                                                    "/settings/privacy",
-                                                    mapOf(setting.name to next)
-                                                )
-                                            }
-                                        }
+                                        ) { next -> settings.setPrivacy(setting, next) }
                                     }
 
                                     val mv = priv.mapVisibility
@@ -548,23 +373,7 @@ internal fun StravaSettingsScreen(state: TimelineState, expired: () -> Unit) {
                                                     value = mv.hideAllMaps,
                                                     enabled = !saving,
                                                     role = Role.Switch
-                                                ) { checked ->
-                                                    val prev = priv
-                                                    val nextVisibility = if (checked) "only_me" else "everyone"
-                                                    privacy = priv.copy(
-                                                        mapVisibility = mv.copy(defaultActivityMapVisibility = nextVisibility)
-                                                    )
-                                                    runAction(
-                                                        onErrorRevert = { privacy = prev },
-                                                        successMessage = "Видимость карт обновлена"
-                                                    ) {
-                                                        StravaSettingsApi.updateAthleteSettings(
-                                                            priv.csrfToken,
-                                                            mv.athleteSettingsPath,
-                                                            mapOf("default_activity_map_visibility" to nextVisibility)
-                                                        )
-                                                    }
-                                                }
+                                                ) { checked -> settings.hideAllMaps(checked) }
                                                 .padding(vertical = 4.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
@@ -634,23 +443,7 @@ internal fun StravaSettingsScreen(state: TimelineState, expired: () -> Unit) {
                                                         value = item.checked,
                                                         enabled = !saving,
                                                         role = if (item.isNewsletter) Role.Switch else Role.Checkbox
-                                                    ) { checked ->
-                                                        val prevEmail = e
-                                                        email = e.copy(
-                                                            groups = e.groups.map { g ->
-                                                                g.copy(items = g.items.map {
-                                                                    if (it.key == item.key) it.copy(checked = checked) else it
-                                                                })
-                                                            }
-                                                        )
-                                                        val wireValue: Any = if (item.isNewsletter) (if (checked) 1 else 0) else checked
-                                                        runAction(onErrorRevert = { email = prevEmail }) {
-                                                            StravaSettingsApi.updateAthlete(
-                                                                p.athleteId, e.csrfToken, "/settings/email",
-                                                                mapOf(item.key to wireValue)
-                                                            )
-                                                        }
-                                                    }
+                                                    ) { checked -> settings.setEmail(item, checked) }
                                                     .padding(vertical = 4.dp),
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
@@ -673,23 +466,18 @@ internal fun StravaSettingsScreen(state: TimelineState, expired: () -> Unit) {
         }
     }
 
-    val currentPrivacy = privacy
-    val currentMapVisibility = currentPrivacy?.mapVisibility
+    val currentMapVisibility = settings.privacy?.mapVisibility
     if (showHideAddressDialog && currentMapVisibility != null) {
         HideAddressDialog(
             path = currentMapVisibility.hideAddressPath,
-            metric = (display?.measurementPreference ?: "meters") != "feet",
+            metric = settings.metric,
             expired = expired,
             onDismiss = { showHideAddressDialog = false },
-            onCountChanged = { count ->
-                privacy = privacy?.let { cur ->
-                    cur.copy(mapVisibility = cur.mapVisibility?.copy(numPrivateLocations = count))
-                }
-            }
+            onCountChanged = settings::privateLocations
         )
     }
 
-    val currentProfile = profile
+    val currentProfile = settings.profile
     if (showLocationDialog && currentProfile != null) {
         LocationPickerDialog(
             initialText = currentProfile.locationDisplay,
@@ -697,29 +485,7 @@ internal fun StravaSettingsScreen(state: TimelineState, expired: () -> Unit) {
             onDismiss = { showLocationDialog = false },
             onSelect = { chosen ->
                 showLocationDialog = false
-                val fields = if (chosen == null) {
-                    mapOf("city" to "", "state" to "", "country" to "", "modified" to "")
-                } else {
-                    mapOf(
-                        "city" to chosen.city,
-                        "state" to chosen.state,
-                        "country" to chosen.country,
-                        "lat_lng" to listOf(chosen.lat, chosen.lng),
-                        "is_updating_zone" to true,
-                        "modified" to ""
-                    )
-                }
-                runAction(successMessage = "Местоположение обновлено") {
-                    StravaSettingsApi.updateAthlete(currentProfile.athleteId, currentProfile.csrfToken, "/settings/profile", fields)
-                    applyProfile(
-                        currentProfile.copy(
-                            city = chosen?.city.orEmpty(),
-                            state = chosen?.state.orEmpty(),
-                            country = chosen?.country.orEmpty(),
-                            isUpdatingZone = chosen != null
-                        )
-                    )
-                }
+                settings.setLocation(chosen)
             }
         )
     }
@@ -886,7 +652,7 @@ private fun LocationPickerDialog(
     )
 }
 
-internal fun settingsError(err: Exception, fallback: String): String = when (err) {
+internal fun settingsError(err: Throwable, fallback: String): String = when (err) {
     is HttpFailure -> StravaSettingsParser.parseErrorMessage(err.detail) ?: "$fallback (HTTP ${err.status})"
     else -> err.message?.takeIf { it.isNotBlank() } ?: fallback
 }
@@ -1254,7 +1020,7 @@ private fun PrivateLocationCard(
     val colors = MaterialTheme.colorScheme
     var preview by remember(item.mapUrl) { mutableStateOf<ImageBitmap?>(null) }
     LaunchedEffect(item.mapUrl) {
-        preview = item.mapUrl?.let { url -> runCatching { Workouts.map(url) }.getOrNull() }
+        preview = item.mapUrl?.let { url -> optional("Карта скрытого адреса") { Images.map(url) } }
     }
     Surface(
         shape = RoundedCornerShape(14.dp),

@@ -18,12 +18,12 @@ internal suspend fun flybyLabelsProbe(id: String, clock: LocalTime, viewport: St
     val size = (viewport ?: "400x700").split('x')
     if (size.size != 2) throw BadProbe("viewport")
     val (width, height) = size.map { it.toIntOrNull()?.takeIf { n -> n in 100..4000 } ?: throw BadProbe("viewport") }
-    val entries = Workouts.flybyMatches(id)
+    val entries = FlybyApi.matches(id)
     if (entries.size > 200) throw BadProbe("too_many_participants")
-    val main = Workouts.flybyTrack(id, id)
+    val main = FlybyApi.track(id, id)
     val second = replaySecond(main, clock)
     val tracks = coroutineScope {
-        entries.map { async { if (it.id == id) main else Workouts.flybyTrack(id, it.id) } }.awaitAll()
+        entries.map { async { if (it.id == id) main else FlybyApi.track(id, it.id) } }.awaitAll()
     }
     val metrics = Resources.getSystem().displayMetrics
     fun sp(n: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, n, metrics)

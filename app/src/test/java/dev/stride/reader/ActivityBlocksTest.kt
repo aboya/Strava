@@ -7,7 +7,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ActivityBlocksTest {
-    private val feed = FeedParser.parse("""
+    private val page = """
         <html><head><meta name="csrf" content="synthetic"></head>
         <script id="__NEXT_DATA__">{"props":{"pageProps":{"dashboardData":{
           "feedType":"following","feed":{"entries":[{"entity":"Activity","activity":{
@@ -17,7 +17,8 @@ class ActivityBlocksTest {
               "commentsEnabled":true,"comments":[{"comment_id":55,"athlete":{"name":"A","avatar_url":"a"},
                 "comment":"Bravo","reactions_summary":{"reaction_count":7,"has_reacted":false}}]}
           }}]}}}}}</script></html>
-        """)!!
+        """
+    private val feed = FeedParser.parse(page)!!
     private val item = feed.workouts.single()
 
     @Test fun socialMetadataAndConfirmedReactions() {
@@ -44,7 +45,7 @@ class ActivityBlocksTest {
         val action = SocialAction.Write("Бег \"&\"\n🏃")
         assertEquals("/feed/activity/12/comment", action.path(item))
         val builder = Request.Builder().url(ORIGIN + action.path(item))
-        feed.actions!!.prepare(builder, action)
+        FeedActions.fromPage(page)!!.prepare(builder, action)
         val post = builder.build()
         val out = Buffer()
         post.body!!.writeTo(out)

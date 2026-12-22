@@ -58,12 +58,12 @@ internal fun SegmentHistory(rows: List<SegmentEffort>, selected: String, best: S
 }
 
 @Composable
-internal fun Leaderboards(page: Details, segment: Segment, filter: BoardFilter, change: (BoardFilter) -> Unit,
+internal fun Leaderboards(page: ActivityPage, segment: Segment, filter: BoardFilter, change: (BoardFilter) -> Unit,
                           timeline: TimelineState, expired: () -> Unit, open: (SegmentEffort) -> Unit,
                           viewer: String?, record: SegmentEffort?) {
     Leaderboards(filter, change, timeline, expired, open, segment.id, page.workout.sport, viewer, record) { index ->
         if (timeline.demo) sampleBoard(filter, segment.effort)
-        else Workouts.leaderboard(page, segment, filter, index)
+        else SegmentApi.leaderboard(page, segment, filter, index)
     }
 }
 
@@ -188,14 +188,14 @@ private fun BoardAvatar(person: Person?, size: Int, demo: Boolean, athlete: (Per
     // Most leaderboard rows come without a picture. Look it up only for rows on screen.
     if (person != null && person.avatar == null && !demo) LaunchedEffect(person.id) {
         try {
-            Workouts.athleteAvatar(person)
+            Images.athleteAvatar(person)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
             // Keep the initials. An expired session is reported by the board itself.
         }
     }
-    val url = person?.avatar ?: person?.let { Workouts.avatars[it.id]?.ifEmpty { null } }
+    val url = person?.avatar ?: person?.let { Images.avatars[it.id]?.ifEmpty { null } }
     Avatar(person?.name ?: "?", url, if (person == null) shape else
         shape.combinedClickable(onClick = { athlete(person) }, onLongClick = select))
 }

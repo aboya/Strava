@@ -32,7 +32,7 @@ internal fun parseSegmentList(html: String, tab: SegmentTab): SegmentListPage {
         val cells = tr.select("td")
         val link = tr.selectFirst("a[href^=/segments/]") ?: return@mapNotNull null
         val id = link.attr("href").removePrefix("/segments/").substringBefore('?').trimEnd('/')
-        if (!id.matches(Regex("[1-9][0-9]{0,19}"))) return@mapNotNull null
+        if (!id.matches(StravaIds.pattern)) return@mapNotNull null
         fun cell(index: Int) = cells.getOrNull(index)?.text()?.trim().orEmpty().takeUnless { it in listOf("-", "—") }.orEmpty()
         fun measure(index: Int) = cell(index).replace("km", "км").replace("mi", "ми")
             .replace("ft", "фт").replace("m", "м").replace(Regex("(?<=\\d)\\s*(?=[а-я])"), " ")
@@ -45,7 +45,7 @@ internal fun parseSegmentList(html: String, tab: SegmentTab): SegmentListPage {
 }
 
 internal suspend fun loadSegmentList(tab: SegmentTab, update: (List<SavedSegment>) -> Unit = {},
-                                     fetch: suspend (SegmentTab, Int) -> SegmentListPage = Workouts::savedSegments): List<SavedSegment> {
+                                     fetch: suspend (SegmentTab, Int) -> SegmentListPage = SegmentApi::saved): List<SavedSegment> {
     val all = linkedMapOf<String, SavedSegment>()
     var page = 1
     do {
@@ -60,7 +60,7 @@ internal suspend fun loadSegmentList(tab: SegmentTab, update: (List<SavedSegment
 
 // Segment tables contain no coordinates. Fetch only the requested collection, in bounded batches.
 internal suspend fun loadSegmentTracks(rows: List<SavedSegment>, publish: (SavedSegment, MapSegment?, String?) -> Unit,
-                                       fetch: suspend (String) -> MapSegment = Workouts::mapSegment) {
+                                       fetch: suspend (String) -> MapSegment = SegmentApi::mapSegment) {
     for (batch in rows.chunked(4)) {
         coroutineScope {
             for (row in batch) launch {
@@ -81,16 +81,14 @@ internal suspend fun loadSegmentTracks(rows: List<SavedSegment>, publish: (Saved
     }
 }
 
-internal val routeSports = linkedMapOf(
-    "Ride" to "Велосипед", "Run" to "Бег", "Walk" to "Ходьба", "Hike" to "Поход", "TrailRun" to "Трейл",
-    "GravelRide" to "Гравий", "MountainBikeRide" to "Маунтинбайк", "EMountainBikeRide" to "Электро-МТБ",
-    "EBikeRide" to "Электровелосипед", "Swim" to "Плавание", "Kayak" to "Каяк", "Golf" to "Гольф",
-    "Sail" to "Парусный спорт", "Canoe" to "Каноэ", "AlpineSki" to "Горные лыжи", "BackcountrySki" to "Скитур",
-    "IceSkate" to "Коньки", "InlineSkate" to "Ролики", "Handcycle" to "Хендбайк", "Kitesurf" to "Кайтсёрфинг",
-    "NordicSki" to "Лыжи", "RockClimbing" to "Скалолазание", "RollerSki" to "Лыжероллеры", "Rowing" to "Гребля",
-    "Skateboard" to "Скейтборд", "Snowshoe" to "Снегоступы", "StandUpPaddle" to "Сапборд", "Surfing" to "Сёрфинг",
-    "Velomobile" to "Веломобиль", "Windsurf" to "Виндсёрфинг", "Wheelchair" to "Кресло-коляска"
-)
+// Sports of the route filter, in the order of the website.
+internal val routeSports: Map<String, String> = listOf(
+    Sport.RIDE, Sport.RUN, Sport.WALK, Sport.HIKE, Sport.TRAIL_RUN, Sport.GRAVEL_RIDE, Sport.MOUNTAIN_BIKE_RIDE,
+    Sport.E_MOUNTAIN_BIKE_RIDE, Sport.E_BIKE_RIDE, Sport.SWIM, Sport.KAYAK, Sport.GOLF, Sport.SAIL, Sport.CANOE,
+    Sport.ALPINE_SKI, Sport.BACKCOUNTRY_SKI, Sport.ICE_SKATE, Sport.INLINE_SKATE, Sport.HANDCYCLE, Sport.KITESURF,
+    Sport.NORDIC_SKI, Sport.ROCK_CLIMBING, Sport.ROLLER_SKI, Sport.ROWING, Sport.SKATEBOARD, Sport.SNOWSHOE,
+    Sport.STAND_UP_PADDLE, Sport.SURFING, Sport.VELOMOBILE, Sport.WINDSURF, Sport.WHEELCHAIR
+).associateTo(LinkedHashMap()) { it.code to it.label }
 
 internal data class RouteFilter(val query: String = "", val sport: String? = null) {
     fun body(after: String): String {
@@ -114,7 +112,7 @@ internal fun parseSavedRoutes(body: String): RouteListPage {
     val rows = routes.getAsJsonArray("nodes").map { node ->
         val row = node.asJsonObject
         val id = row.text("id")
-        require(id.matches(Regex("[1-9][0-9]{0,19}")))
+        require(id.matches(StravaIds.pattern))
         val preview = row["themedMapImages"]?.takeIf { it.isJsonArray }?.asJsonArray?.firstNotNullOfOrNull {
             it.takeIf { it.isJsonObject }?.asJsonObject?.text("lightUrl")
                 ?.takeIf { url -> url.startsWith("https://d3o5xota0a1fcr.cloudfront.net/") }
@@ -128,7 +126,7 @@ internal fun parseSavedRoutes(body: String): RouteListPage {
     return RouteListPage(rows, next)
 }
 
-internal class RoutePager(private val filter: RouteFilter, private var actions: FeedActions?) {
+internal class RoutePager(private val filter: RouteFilter) {
     private val seen = mutableSetOf<String>()
     private val ids = mutableSetOf<String>()
     private var cursor: String? = "0"
@@ -136,8 +134,7 @@ internal class RoutePager(private val filter: RouteFilter, private var actions: 
 
     suspend fun next(): List<SavedRoute> {
         val after = requireNotNull(cursor)
-        if (actions == null) actions = Workouts.routeActions()
-        val page = Workouts.savedRoutes(filter, after, actions)
+        val page = RouteApi.saved(filter, after)
         check(page.next == null || page.next != after && page.next !in seen)
         seen += after
         cursor = page.next

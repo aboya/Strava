@@ -56,10 +56,10 @@ private const val FULL_EDGE = 2048
 
 @Composable
 internal fun remotePhoto(url: String, edge: Int): ImageBitmap? {
-    var image by remember(url, edge) { mutableStateOf(Workouts.cachedPhoto(url, edge) ?: Workouts.cachedPhoto(url, TILE_EDGE)) }
+    var image by remember(url, edge) { mutableStateOf(Images.cachedPhoto(url, edge) ?: Images.cachedPhoto(url, TILE_EDGE)) }
     LaunchedEffect(url, edge) {
         try {
-            Workouts.photo(url, edge)?.let { image = it }
+            Images.photo(url, edge)?.let { image = it }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -172,7 +172,7 @@ internal fun PhotoViewer(layer: Layer.Photos, visible: Boolean, state: TimelineS
                         failed = false
                         scope.launch {
                             try {
-                                ActivityApi.caption(current, draft, state.store.actions)
+                                ActivityApi.caption(current, draft)
                                 state.captionSaved(current, draft)
                                 editing = false
                             } catch (e: CancellationException) {

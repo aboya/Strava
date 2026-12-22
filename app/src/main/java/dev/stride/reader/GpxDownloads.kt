@@ -87,13 +87,11 @@ internal fun GpxButton(title: String, failure: String, notify: (String) -> Unit,
     val export = rememberGpxExport({ busy = false; notify(it) }) {
         scope.launch {
             try {
-                notify(context.saveAndOpenGpx(title, build()))
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: LoginRequired) {
-                expired()
-            } catch (_: Exception) {
-                notify(failure)
+                guarded(expired) {
+                    notify(context.saveAndOpenGpx(title, build()))
+                }.onFailure { error ->
+                    if (error !is LoginRequired) notify("$failure (${Failure.of(error).message})")
+                }
             } finally {
                 busy = false
             }

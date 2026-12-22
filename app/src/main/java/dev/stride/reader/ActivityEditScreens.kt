@@ -104,10 +104,10 @@ internal fun CropActivityScreen(
                             saving = true
                             error = null
                             scope.launch {
-                                try {
+                                guarded(expired) {
                                     if (!demo) {
                                         ActivityApi.truncateActivity(
-                                            requireNotNull(item.id),
+                                            item.activityId,
                                             data.token,
                                             data.csrf,
                                             startIndex,
@@ -115,13 +115,11 @@ internal fun CropActivityScreen(
                                         )
                                     }
                                     onDone()
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (_: LoginRequired) {
-                                    expired()
-                                } catch (_: Exception) {
-                                    error = "Не удалось обрезать тренировку."
-                                    saving = false
+                                }.onFailure { failure ->
+                                    if (failure !is LoginRequired) {
+                                        error = "Не удалось обрезать тренировку (${Failure.of(failure).message})"
+                                        saving = false
+                                    }
                                 }
                             }
                         }
@@ -294,14 +292,12 @@ internal fun CreateSegmentScreen(
 
     LaunchedEffect(item.id, reloadKey) {
         error = null
-        try {
+        guarded(expired) {
             loaded = if (demo) demoCreateSegmentData() else ActivityApi.loadCreateSegment(item, existingCsrf)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: LoginRequired) {
-            expired()
-        } catch (_: Exception) {
-            error = "Не удалось загрузить данные для создания сегмента."
+        }.onFailure { failure ->
+            if (failure !is LoginRequired) {
+                error = "Не удалось загрузить данные для создания сегмента (${Failure.of(failure).message})"
+            }
         }
     }
 
@@ -335,7 +331,7 @@ internal fun CreateSegmentScreen(
                                 try {
                                     var createdId: String? = null
                                     if (!demo) {
-                                        val id = requireNotNull(item.id)
+                                        val id = item.activityId
                                         val check = ActivityApi.checkSegments(id, data.csrf, startIndex, endIndex)
                                         if (!check.reason.isNullOrBlank()) {
                                             error = check.reason
@@ -356,8 +352,8 @@ internal fun CreateSegmentScreen(
                                     throw e
                                 } catch (_: LoginRequired) {
                                     expired()
-                                } catch (_: Exception) {
-                                    error = "Не удалось создать сегмент."
+                                } catch (e: Exception) {
+                                    error = "Не удалось создать сегмент (${Failure.of(e).message})."
                                     saving = false
                                 }
                             }
@@ -595,14 +591,12 @@ internal fun EditMapVisibilityScreen(
 
     LaunchedEffect(item.id, reloadKey) {
         error = null
-        try {
-            loaded = if (demo) demoVisibilityData() else ActivityApi.loadMapVisibility(requireNotNull(item.id))
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: LoginRequired) {
-            expired()
-        } catch (_: Exception) {
-            error = "Не удалось загрузить настройки видимости карты."
+        guarded(expired) {
+            loaded = if (demo) demoVisibilityData() else ActivityApi.loadMapVisibility(item.activityId)
+        }.onFailure { failure ->
+            if (failure !is LoginRequired) {
+                error = "Не удалось загрузить настройки видимости карты (${Failure.of(failure).message})"
+            }
         }
     }
 
@@ -642,7 +636,7 @@ internal fun EditMapVisibilityScreen(
                             saving = true
                             error = null
                             scope.launch {
-                                try {
+                                guarded(expired) {
                                     if (!demo) {
                                         val subStreams = buildList {
                                             if (hideAll) {
@@ -652,16 +646,14 @@ internal fun EditMapVisibilityScreen(
                                                 if (visibleEnd < lastIndex) add((visibleEnd + 1)..lastIndex)
                                             }
                                         }
-                                        ActivityApi.saveMapVisibility(requireNotNull(item.id), data.csrf, subStreams, data.length)
+                                        ActivityApi.saveMapVisibility(item.activityId, data.csrf, subStreams, data.length)
                                     }
                                     onDone()
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (_: LoginRequired) {
-                                    expired()
-                                } catch (_: Exception) {
-                                    error = "Не удалось сохранить видимость карты."
-                                    saving = false
+                                }.onFailure { failure ->
+                                    if (failure !is LoginRequired) {
+                                        error = "Не удалось сохранить видимость карты (${Failure.of(failure).message})"
+                                        saving = false
+                                    }
                                 }
                             }
                         }

@@ -47,7 +47,7 @@ internal suspend fun TimelineState.handle(command: DebugCommand, screen: Screen)
                     }
                 } + store.tabs.joinToString("") {
                     "\n${it.type}: ${it.feed?.workouts?.size} тренировок, next=${it.feed?.next}, " +
-                        "csrf=${it.feed?.actions != null}, refreshing=${it.refreshing}, appending=${it.appending}, " +
+                        "csrf=${Csrf.known != null}, refreshing=${it.refreshing}, appending=${it.appending}, " +
                         "failed=${it.failed}, checked=${it.checkedAt != 0L}, savedAt=${it.savedAt}"
                 })
             "feed" -> Debug.log(target.feed?.workouts.orEmpty().joinToString("\n", "${target.type}:\n") { w ->
@@ -88,7 +88,7 @@ internal suspend fun TimelineState.handle(command: DebugCommand, screen: Screen)
                 else -> Debug.log("Открыта лента, закрывать нечего")
             }
             "fetch_likers" -> if (source == null) Debug.log(Debug.USAGE) else {
-                val people = Workouts.likers(source, store.actions)
+                val people = SocialApi.likers(source)
                 Debug.log("${source.path}: ${people.size} чел., подписан=${people.count { it.following == true }}, " +
                     "не подписан=${people.count { it.following == false }}, неизвестно=${people.count { it.following == null }}, " +
                     "закрытых=${people.count { it.private }}, без аватара=${people.count { it.avatar == null }}" +
@@ -138,7 +138,7 @@ internal suspend fun TimelineState.handle(command: DebugCommand, screen: Screen)
                 else checkProfileTabs(Person(id, "Вы", null))
             }
             "probe_athlete" -> if (command.id == null) Debug.log(Debug.USAGE) else {
-                val html = Workouts.athleteHtml(Person(command.id, "?", null))
+                val html = AthleteApi.athleteHtml(Person(command.id, "?", null))
                 Debug.log(withContext(Dispatchers.Default) { Debug.describeAthletePage(html, command.id) })
             }
             "probe_manual" -> {
@@ -162,12 +162,12 @@ private suspend fun checkSegment(feed: Feed) {
         val profile = ActivityApi.profile(page.workout, page.streams, keepStreams = true)
         val line = profile?.streams?.section(segment.effort.range)
         Debug.log("SegmentCheck map=${segment.map != null} trace=${line != null} date=${segment.effort.start != null}")
-        val overview = Workouts.segmentOverview(segment)
+        val overview = SegmentApi.overview(segment)
         Debug.log("SegmentCheck overview route=${overview.route != null} record=${overview.record != null} " +
             "date=${overview.record?.start != null} pagination=${overview.subscriber} viewer=${overview.viewer != null}")
         val history = SegmentBoard()
         history.load(true, { Debug.log("SegmentCheck expired") }) { index ->
-            Workouts.personalPage(page, segment, overview, index)
+            SegmentApi.personalPage(page, segment, overview, index)
         }
         val current = segment.effort.copy(activityId = item.id)
         val rows = personalResults(history.rows, current, true)
@@ -182,12 +182,12 @@ private suspend fun checkSegment(feed: Feed) {
             Debug.log("SegmentCheck comparison=${trace?.elapsed(.5f) != null} gap=${gap.isNotEmpty()}")
         }
         for (filter in boardFilters) {
-            val board = Workouts.leaderboard(page, segment, filter, 1)
+            val board = SegmentApi.leaderboard(page, segment, filter, 1)
             Debug.log("SegmentCheck $filter rows=${board.rows.size} profile=${board.rows.all { it.person != null }} " +
                 "avatar=${board.rows.any { it.person?.avatar != null }} activity=${board.rows.all { it.activityId != null }}")
             Debug.log("SegmentCheck $filter " + avatars(board.rows))
         }
-        Debug.log("SegmentCheck fields " + boardFields(Workouts.leaderboardBody(page, segment, BoardFilter.ALL, 1)))
+        Debug.log("SegmentCheck fields " + boardFields(SegmentApi.leaderboardBody(page, segment, BoardFilter.ALL, 1)))
         return
     }
     Debug.log("SegmentCheck no segments")
@@ -216,13 +216,13 @@ private suspend fun avatars(rows: List<SegmentEffort>): String {
         url?.toHttpUrlOrNull()?.let { "${it.scheme}://${it.host}" } ?: if (url == null) "null" else "relative"
     }.eachCount()
     val loaded = urls.filterNotNull().distinct().take(10).map { url ->
-        runCatching { Workouts.thumbnail(url) != null }.getOrElse { false }
+        runCatching { Images.thumbnail(url) != null }.getOrElse { false }
     }
     // Rows without a picture take it from the athlete page, as the leaderboard screen does.
     val missing = rows.mapNotNull { it.person }.filter { it.avatar == null }.distinctBy { it.id }.take(3)
     val filled = missing.count { person ->
-        runCatching { Workouts.athleteAvatar(person) }
-        Workouts.avatars[person.id]?.let { url -> url.isNotEmpty() && runCatching { Workouts.thumbnail(url) != null }.getOrElse { false } } == true
+        runCatching { Images.athleteAvatar(person) }
+        Images.avatars[person.id]?.let { url -> url.isNotEmpty() && runCatching { Images.thumbnail(url) != null }.getOrElse { false } } == true
     }
     return "rows=${rows.size} person=${rows.count { it.person != null }} hosts=$hosts decoded=${loaded.count { it }}/${loaded.size} " +
         "athletePage=$filled/${missing.size}"
@@ -234,7 +234,7 @@ private suspend fun checkWorkoutResults(person: Person) {
         try {
             val item = load() ?: return Debug.log("WorkoutResults: $source empty")
             val page = ActivityApi.details(item)
-            val map = page.workout.mapUrl?.let { Workouts.map(it) } != null
+            val map = page.workout.mapUrl?.let { Images.map(it) } != null
             Debug.log("WorkoutResults: $source map=$map segments=${page.segments.size} shoes=${page.workout.gear.isNotEmpty()}")
             if (page.editable) {
                 val form = ActivityApi.editor(page.workout)
@@ -256,10 +256,10 @@ private suspend fun checkWorkoutResults(person: Person) {
         }
     }
     check("photo") {
-        Workouts.athlete(person).photoWorkouts.values.firstOrNull { it.usesShoes }
+        AthleteApi.athlete(person).photoWorkouts.values.firstOrNull { it.usesShoes }
     }
     check("stats") {
-        Workouts.stats(person, null).firstOrNull { it.sport == "Бег" }?.sections?.flatMap { it.rows }
+        AthleteApi.stats(person, null).firstOrNull { it.sport == "Бег" }?.sections?.flatMap { it.rows }
             ?.firstNotNullOfOrNull { it.activityId }?.let { Workout(it, "Вы", "", "Бег", "", emptyList(), 0, 0, mine = true) }
     }
     Debug.log("WorkoutResults: done")
@@ -281,18 +281,18 @@ private suspend fun checkProfileTabs(person: Person) {
     }
     var overview: AthleteOverview? = null
     report("overview") {
-        overview = Workouts.athlete(person)
+        overview = AthleteApi.athlete(person)
         overview.graph?.visible?.isNotEmpty() == true
     }
-    report("following") { Workouts.connections(person, Connections.FOLLOWING, 1).items.isNotEmpty() }
-    report("followers") { Workouts.connections(person, Connections.FOLLOWERS, 1).items.isNotEmpty() }
+    report("following") { AthleteApi.connections(person, Connections.FOLLOWING, 1).items.isNotEmpty() }
+    report("followers") { AthleteApi.connections(person, Connections.FOLLOWERS, 1).items.isNotEmpty() }
     report("trophies") {
-        val first = Workouts.trophies(person).firstOrNull() ?: return@report false
-        Workouts.trophyIcon(first.icon) != null
+        val first = AthleteApi.trophies(person).firstOrNull() ?: return@report false
+        Images.trophyIcon(first.icon) != null
     }
-    report("segments") { Workouts.segments(person, false, SegmentSport.ALL, 1).items.isNotEmpty() }
+    report("segments") { AthleteApi.segments(person, false, SegmentSport.ALL, 1).items.isNotEmpty() }
     report("stats") {
-        val sports = Workouts.stats(person, null)
+        val sports = AthleteApi.stats(person, null)
         sports.any { it.sections.isNotEmpty() }
     }
     report("photoDetail") {
@@ -303,7 +303,7 @@ private suspend fun checkProfileTabs(person: Person) {
         val page = overview ?: return@report false
         val graph = page.graph ?: return@report false
         val selected = page.switchSpan(graph.choice, Span.MONTH)
-        Workouts.interval(person, graph, selected).visible.any { it.date == selected.date && it.value > 0 }
+        AthleteApi.interval(person, graph, selected).visible.any { it.date == selected.date && it.value > 0 }
     }
     Debug.log("ProfileTabs: done")
 }

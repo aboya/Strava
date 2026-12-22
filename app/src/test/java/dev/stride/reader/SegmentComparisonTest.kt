@@ -9,7 +9,7 @@ class SegmentComparisonTest {
         val one = SegmentEffort("1", 5.0, "40", range = 0..2)
         val two = SegmentEffort("2", 7.0, "40", date = "Feb 1, 2026", range = 3..5)
         val three = SegmentEffort("3", 9.0, "41")
-        val page = Details(Workout("40", "", "", "", "", emptyList(), 0, 0), false,
+        val page = ActivityPage(Workout("40", "", "", "", "", emptyList(), 0, 0), false,
             segments = listOf(one, two).map { ResultRow("", "", segment = Segment("8", "", "", null, "", "", null, it)) })
         val stream = """{"latlng":[[0,0],[1,1],[2,2],[3,3],[4,4],[5,5]],"time":[100,104,105,250,250.5,257]}"""
         val state = AnalysisState()
@@ -147,7 +147,7 @@ class SegmentComparisonTest {
             val effort = row.copy(id = id, range = start..start + 5)
             return ResultRow("Test", "", segment = sampleSegments().first().segment!!.copy(effort = effort))
         }
-        val page = Details(row.workout("101", "Бег", false), false, segments = listOf(lap("1000000000000000001", 1)))
+        val page = ActivityPage(row.workout("101", "Бег", false), false, segments = listOf(lap("1000000000000000001", 1)))
         assertEquals(1..6, page.matchSegment("1", row)?.effort?.range)
         assertNull(page.matchSegment("2", row))
         assertNull(page.matchSegment("1", row.copy(activityId = "102")))

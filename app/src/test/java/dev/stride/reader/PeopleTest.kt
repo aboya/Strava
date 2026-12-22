@@ -158,10 +158,10 @@ class PeopleTest {
         assertEquals("tok123", overview.csrf)
         assertEquals(FollowStatus.NotFollowing, overview.info.follow)
 
-        val body = JsonParser.parseString(Workouts.followRequestBody("77", "99")).asJsonObject
+        val body = JsonParser.parseString(AthleteApi.followRequestBody(AthleteId("77"), AthleteId("99"))).asJsonObject
         assertEquals(77L, body.getAsJsonObject("follow")["following_id"].asLong)
         assertEquals(99L, body.getAsJsonObject("follow")["follower_id"].asLong)
-        assertEquals(FollowStatus.Following("888"), Workouts.parseFollowResponse("""{"follow_id":888,"approved":true}"""))
-        assertEquals(FollowStatus.Requested("889"), Workouts.parseFollowResponse("""{"follow_id":"889","approved":false}"""))
+        assertEquals(FollowStatus.Following("888"), AthleteApi.parseFollowResponse("""{"follow_id":888,"approved":true}"""))
+        assertEquals(FollowStatus.Requested("889"), AthleteApi.parseFollowResponse("""{"follow_id":"889","approved":false}"""))
     }
 }

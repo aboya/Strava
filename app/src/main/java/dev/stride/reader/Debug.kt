@@ -66,18 +66,18 @@ internal object Debug {
             "$key=" + if (value.isJsonArray) value.asJsonArray.size().toString() else value.javaClass.simpleName
         }
         val profile = runCatching {
-            parseProfile(body, clockSeconds(item.stat("В движении")), clockSeconds(item.stat("Общее время")) ?: item.elapsedSeconds)
+            parseProfile(body, item.stats.movingSeconds, item.stats.elapsedSeconds)
         }
         val parsed = profile.exceptionOrNull()?.let(::failure) ?: profile.getOrNull()?.let { p ->
             "heart=${p.heart.size} pace=${p.pace.size} power=${p.power.size} estimated=${p.estimatedPower} curves=" +
                 (p.curves?.let { "pace=${it.pace.size} high=${it.heartHigh.size} low=${it.heartLow.size} power=${it.power.size}" } ?: "null") +
-                "\nВысота: набор=${p.gain} по км=${p.splits.map { "+${it.climb}/-${it.descent}" }} Strava=${item.stat("Набор высоты")}"
+                "\nВысота: набор=${p.gain} по км=${p.splits.map { "+${it.climb}/-${it.descent}" }} Strava=${item.stat(MetricLabel.ELEVATION)}"
         }
         return "sport=${item.sport} ряды: $keys\nРазбор: $parsed"
     }
 
     // Which power and sport markers an activity page carries. Short fragments around keywords only.
-    fun describeActivityPage(html: String, details: Details): String {
+    fun describeActivityPage(html: String, details: ActivityPage): String {
         val keywords = listOf("watts", "power", "Power", "stryd", "Stryd", "activity_type", "\"type\"", "sport_type",
             "device_watts", "has_power", "showLaps", "streams")
         val found = keywords.joinToString("\n") { key ->

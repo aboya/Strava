@@ -28,7 +28,7 @@ internal fun remoteThumbnail(url: String?): ImageBitmap? {
     LaunchedEffect(url) {
         if (url == null) return@LaunchedEffect
         try {
-            image = Workouts.thumbnail(url)
+            image = Images.thumbnail(url)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {

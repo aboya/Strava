@@ -32,11 +32,11 @@ private class FlybySource(private val demo: Boolean) : ReplaySource<FlybyEntry> 
     override val footnote = "F — встреча в пределах 50 м\nC — время рядом, %   ·   S — сходство маршрутов, %\nD — дистанция в милях"
     private val format = DateTimeFormatter.ofPattern("HH:mm:ss").withZone(ZoneId.systemDefault())
 
-    override fun avatar(track: Runner) = Workouts.avatars[track.item.athleteId]
+    override fun avatar(track: Runner) = Images.avatars[track.item.athleteId]
 
-    override suspend fun load(track: Runner) = Workouts.flybyTrack(main.item.id, track.item.id)
+    override suspend fun load(track: Runner) = FlybyApi.track(main.item.id, track.item.id)
 
-    override suspend fun picture(track: Runner) = Workouts.flybyAvatar(track.item.athleteId)
+    override suspend fun picture(track: Runner) = Images.flybyAvatar(track.item.athleteId)
 
     lateinit var main: Runner
 
@@ -52,7 +52,7 @@ private class FlybySource(private val demo: Boolean) : ReplaySource<FlybyEntry> 
         val other = when {
             demo -> FlybyTrack(own.route, own.times, reference.times.zip(own.times, ::FlybyMatch))
             leader === main -> own
-            else -> Workouts.flybyTrack(leader.item.id, track.item.id)
+            else -> FlybyApi.track(leader.item.id, track.item.id)
         }
         val gaps = withContext(Dispatchers.Default) { FlybyGaps(reference, other) }
         return gaps::ahead
@@ -94,9 +94,9 @@ internal fun FlybyScreen(item: Workout, timeline: TimelineState, back: () -> Uni
                 runners = sampleRunners()
             } else {
                 val id = requireNotNull(item.id)
-                val entries = Workouts.flybyMatches(id)
-                val main = Workouts.flybyTrack(id, id)
-                Workouts.keepAvatar(item)
+                val entries = FlybyApi.matches(id)
+                val main = FlybyApi.track(id, id)
+                Images.keepAvatar(item)
                 runners = entries.mapIndexed { i, entry ->
                     Runner(entry, entry.id, entry.name, replayColors[i % replayColors.size], main.takeIf { i == 0 })
                 }
@@ -130,7 +130,7 @@ internal fun FlybyScreen(item: Workout, timeline: TimelineState, back: () -> Uni
         val me = ownerId ?: main.item.athleteId.takeIf { item.mine }
         if (!demo && me != null) LaunchedEffect(me) {
             try {
-                Workouts.flybyAvatar(me)
+                Images.flybyAvatar(me)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -138,7 +138,7 @@ internal fun FlybyScreen(item: Workout, timeline: TimelineState, back: () -> Uni
             }
         }
         ReplayScreen(source, runners, tiles, demo, me = {
-            Avatar("Я", me?.let { Workouts.avatars[it] } ?: item.avatar.takeIf { item.mine },
+            Avatar("Я", me?.let { Images.avatars[it] } ?: item.avatar.takeIf { item.mine },
                 Modifier.fillMaxSize().border(2.dp, Color.White, CircleShape))
         }, back = back, preview = { preview = it }, drawer = drawer)
         preview?.let { runner ->

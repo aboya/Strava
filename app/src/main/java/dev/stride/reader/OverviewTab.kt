@@ -94,20 +94,18 @@ internal fun OverviewTab(profile: AthleteOverview, layer: Layer.Athlete, state: 
     LaunchedEffect(request) {
         val choice = request ?: return@LaunchedEffect
         failed = null
-        try {
+        guarded(expired) {
             val current = requireNotNull(graph)
-            val result = if (choice == current.choice) current else Workouts.interval(layer.person, current, choice)
+            val result = if (choice == current.choice) current else AthleteApi.interval(layer.person, current, choice)
             layer.graph = result
             profile.missingWindow(result)?.let { missing ->
-                val adjacent = Workouts.interval(layer.person, result, missing)
+                val adjacent = AthleteApi.interval(layer.person, result, missing)
                 layer.graph = layer.graph?.withBarsFrom(adjacent)
             }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: LoginRequired) {
-            expired()
-        } catch (_: Exception) {
-            failed = choice
+        }.onFailure { failure ->
+            if (failure !is LoginRequired) {
+                failed = choice
+            }
         }
         request = null
     }

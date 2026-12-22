@@ -9,7 +9,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
 
-private val numberId = Regex("[1-9][0-9]{0,19}")
+private val numberId = StravaIds.pattern
 private fun JsonObject.value(key: String) = get(key)?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
 private fun JsonObject.id(key: String) = value(key).takeIf(numberId::matches)
 private fun JsonObject.obj(key: String) = get(key)?.takeIf { it.isJsonObject }?.asJsonObject

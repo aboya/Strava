@@ -11,7 +11,7 @@ import java.time.Instant
 
 // Loaded pages of each tab in the app's cache directory, so a restart shows them at once.
 // Entries updated more than a month ago drop out, and so does a file not refreshed for a month.
-// Form tokens never get here: FeedActions stays in memory.
+// Form tokens never get here: Csrf keeps them in memory.
 internal class FeedCache(private val dir: File) {
     data class Snapshot(val schema: Int, val savedAt: Long, val athlete: String?, val workouts: List<Workout>,
                         val next: Cursor?, val athleteStats: AthleteStats?, val week: WeekHistory?)

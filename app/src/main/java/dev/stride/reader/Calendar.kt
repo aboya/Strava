@@ -82,7 +82,7 @@ internal object CalendarParser {
                     fun text(name: String) = activity[name]?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
                     val id = text("id").takeIf { it.matches(numericId) } ?: return@mapNotNull null
                     val type = text("type")
-                    val sport = FeedParser.sports[type] ?: type.ifEmpty { "Тренировка" }
+                    val sport = Sport.labels[type] ?: type.ifEmpty { "Тренировка" }
                     CalendarEntry(id, text("name").ifEmpty { sport }, sport)
                 }
                 if (entries.isNotEmpty()) days[date] = entries

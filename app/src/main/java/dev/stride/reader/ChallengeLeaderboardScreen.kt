@@ -40,152 +40,24 @@ internal fun ChallengeLeaderboardScreen(
     back: () -> Unit,
     expired: () -> Unit
 ) {
-    var filter by remember { mutableStateOf(LeaderboardFilter.OVERALL) }
-    var gender by remember { mutableStateOf(GenderFilter.ALL) }
-    var context by remember { mutableStateOf<ChallengeContext?>(null) }
-    var contextActions by remember { mutableStateOf(state.store.actions) }
-    var selectedClub by remember { mutableStateOf<ChallengeClub?>(null) }
-    var selectedCountry by remember { mutableStateOf<ChallengeCountry?>(null) }
-
-    var entries by remember { mutableStateOf<List<LeaderboardEntry>?>(null) }
-    var totalSize by remember { mutableIntStateOf(0) }
-    var viewerPlace by remember { mutableStateOf<Int?>(null) }
-    var hasMore by remember { mutableStateOf(false) }
-    var loadingMore by remember { mutableStateOf(false) }
-    var failed by remember { mutableStateOf(false) }
-    var refresh by remember { mutableIntStateOf(0) }
+    val countries = remember { ChallengeParser.allCountries() }
+    val board = remember(challenge.id) { ChallengeBoardState(challenge, countries) }
+    val filter = board.filter
+    val gender = board.gender
+    val context = board.context.value
+    val page = board.board.page
+    val failure = board.board.section.failure
 
     var showClubMenu by remember { mutableStateOf(false) }
     var showCountryDialog by remember { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
-    val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
-    val countries = remember { ChallengeParser.allCountries() }
 
-    suspend fun ensureContext(): ChallengeContext {
-        context?.let { return it }
-        val (loaded, acts) = Workouts.challengeContext(challenge)
-        if (acts != null) contextActions = acts
-        context = loaded
-        if (selectedClub == null) selectedClub = loaded.clubs.firstOrNull()
-        if (selectedCountry == null) {
-            selectedCountry = loaded.countryIso3?.let { iso ->
-                countries.firstOrNull { it.iso3 == iso } ?: ChallengeCountry(iso, loaded.countryName ?: iso)
-            }
-        }
-        return loaded
-    }
+    // Optional context; the club and country boards ask for it again when they need it.
+    LaunchedEffect(board) { board.loadContext(expired) }
+    LaunchedEffect(board, board.key, board.board.section.version) { board.load(expired) }
+    NearEnd(listState, enabled = board.board.canLoadMore, margin = 5) { board.board.more(expired) }
 
-    LaunchedEffect(challenge.id) {
-        try {
-            ensureContext()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: LoginRequired) {
-            expired()
-        } catch (_: Exception) {
-            // Optional context; filter taps will retry if needed.
-        }
-    }
-
-    LaunchedEffect(challenge.id, filter, gender, selectedClub?.id, selectedCountry?.iso3, refresh) {
-        if (filter == LeaderboardFilter.CLUB && selectedClub == null) {
-            try {
-                val ctx = ensureContext()
-                if (ctx.clubs.isEmpty()) {
-                    entries = emptyList()
-                    totalSize = 0
-                    viewerPlace = null
-                    hasMore = false
-                    failed = false
-                    return@LaunchedEffect
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: LoginRequired) {
-                expired()
-                return@LaunchedEffect
-            } catch (_: Exception) {
-                failed = true
-                return@LaunchedEffect
-            }
-        }
-        if (filter == LeaderboardFilter.COUNTRY && selectedCountry == null) {
-            try {
-                val ctx = ensureContext()
-                if (selectedCountry == null && ctx.countryIso3 == null) {
-                    selectedCountry = countries.firstOrNull()
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: LoginRequired) {
-                expired()
-                return@LaunchedEffect
-            } catch (_: Exception) {
-                failed = true
-                return@LaunchedEffect
-            }
-        }
-        entries = null
-        failed = false
-        hasMore = false
-        loadingMore = false
-        try {
-            val page = Workouts.challengeLeaderboard(
-                challenge = challenge,
-                filter = filter,
-                gender = gender,
-                clubId = selectedClub?.id,
-                countryIso3 = selectedCountry?.iso3,
-                after = null,
-                actions = contextActions
-            )
-            entries = page.entries
-            totalSize = page.size
-            viewerPlace = page.viewerPlace
-            hasMore = page.hasMore
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: LoginRequired) {
-            expired()
-        } catch (_: Exception) {
-            failed = true
-        }
-    }
-
-    val lastVisibleIndex by remember {
-        derivedStateOf { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
-    }
-    LaunchedEffect(lastVisibleIndex, entries?.size, hasMore, loadingMore) {
-        val current = entries ?: return@LaunchedEffect
-        if (!hasMore || loadingMore || current.isEmpty()) return@LaunchedEffect
-        if (lastVisibleIndex >= current.size - 5) {
-            loadingMore = true
-            try {
-                val next = Workouts.challengeLeaderboard(
-                    challenge = challenge,
-                    filter = filter,
-                    gender = gender,
-                    clubId = selectedClub?.id,
-                    countryIso3 = selectedCountry?.iso3,
-                    after = current.last(),
-                    actions = contextActions
-                )
-                val existingIds = current.mapTo(HashSet()) { it.athleteId }
-                val added = next.entries.filter { it.athleteId !in existingIds }
-                entries = current + added
-                hasMore = next.hasMore && added.isNotEmpty()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: LoginRequired) {
-                expired()
-            } catch (_: Exception) {
-                scope.launch { snackbar.showSnackbar("Не удалось подгрузить участников") }
-            } finally {
-                loadingMore = false
-            }
-        }
-    }
 
     Scaffold(Modifier.fillMaxSize(), snackbarHost = { SnackbarHost(snackbar) }) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
@@ -208,21 +80,23 @@ internal fun ChallengeLeaderboardScreen(
                         overflow = TextOverflow.Ellipsis,
                         lineHeight = 22.sp
                     )
-                    IconButton({ refresh++ }) {
+                    IconButton(board.board::reload) {
                         Icon(Icons.Default.Refresh, "Обновить")
                     }
                 }
 
                 // Rank summary & active sub-filter header
-                if (entries != null && !failed) {
+                if (page != null && failure == null) {
                     Row(
                         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
+                        val viewerPlace = page.viewerPlace
+                        val totalSize = page.size
                         val rankText = when {
                             viewerPlace != null && totalSize > 0 ->
-                                "Ваше место ${formatCount(viewerPlace!!)} из ${formatCount(totalSize)}"
+                                "Ваше место ${formatCount(viewerPlace)} из ${formatCount(totalSize)}"
                             totalSize > 0 -> "Участников: ${formatCount(totalSize)}"
                             else -> "Нет участников"
                         }
@@ -234,7 +108,7 @@ internal fun ChallengeLeaderboardScreen(
                         )
 
                         when (filter) {
-                            LeaderboardFilter.CLUB -> selectedClub?.let { club ->
+                            LeaderboardFilter.CLUB -> board.club?.let { club ->
                                 Box {
                                     SubFilterChip(club.name) {
                                         if ((context?.clubs?.size ?: 0) > 1) showClubMenu = true
@@ -244,7 +118,7 @@ internal fun ChallengeLeaderboardScreen(
                                             DropdownMenuItem(
                                                 text = { Text(c.name) },
                                                 onClick = {
-                                                    selectedClub = c
+                                                    board.club = c
                                                     showClubMenu = false
                                                 }
                                             )
@@ -252,7 +126,7 @@ internal fun ChallengeLeaderboardScreen(
                                     }
                                 }
                             }
-                            LeaderboardFilter.COUNTRY -> selectedCountry?.let { country ->
+                            LeaderboardFilter.COUNTRY -> board.country?.let { country ->
                                 SubFilterChip(country.name) { showCountryDialog = true }
                             }
                             LeaderboardFilter.OVERALL -> if (gender != GenderFilter.ALL) {
@@ -275,13 +149,12 @@ internal fun ChallengeLeaderboardScreen(
                 }
 
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    val list = entries
+                    val list = page?.entries
                     when {
-                        failed -> TextButton({ refresh++ }) { Text("Не удалось загрузить. Повторить") }
+                        failure != null -> RetryButton("Не удалось загрузить", failure) { board.board.section.reload() }
                         list == null -> CircularProgressIndicator(color = Orange)
                         list.isEmpty() -> Text(
-                            if (filter == LeaderboardFilter.CLUB && (context?.clubs?.isEmpty() == true))
-                                "Вы не состоите ни в одном клубе"
+                            if (board.noClubsJoined) "Вы не состоите ни в одном клубе"
                             else "Нет участников"
                         )
                         else -> LazyColumn(
@@ -304,15 +177,8 @@ internal fun ChallengeLeaderboardScreen(
                                     state.openAthlete(Person(entry.athleteId, entry.name, entry.avatar))
                                 }
                             }
-                            if (loadingMore) {
-                                item(key = "loading_more") {
-                                    Box(
-                                        Modifier.fillMaxWidth().padding(16.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        CircularProgressIndicator(Modifier.size(24.dp), color = Orange, strokeWidth = 2.dp)
-                                    }
-                                }
+                            if (board.board.loadingMore || board.board.moreFailure != null) {
+                                item(key = "loading_more") { PagerEnd(board.board) }
                             }
                         }
                     }
@@ -326,25 +192,25 @@ internal fun ChallengeLeaderboardScreen(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(bottom = 14.dp, start = 16.dp, end = 16.dp),
-                onOverall = { filter = LeaderboardFilter.OVERALL },
-                onFollowing = { filter = LeaderboardFilter.FOLLOWING },
+                onOverall = { board.filter = LeaderboardFilter.OVERALL },
+                onFollowing = { board.filter = LeaderboardFilter.FOLLOWING },
                 onClubs = {
                     if (filter == LeaderboardFilter.CLUB && (context?.clubs?.size ?: 0) > 1) {
                         showClubMenu = true
                     } else {
-                        filter = LeaderboardFilter.CLUB
+                        board.filter = LeaderboardFilter.CLUB
                     }
                 },
                 onCountry = {
                     if (filter == LeaderboardFilter.COUNTRY) {
                         showCountryDialog = true
                     } else {
-                        filter = LeaderboardFilter.COUNTRY
+                        board.filter = LeaderboardFilter.COUNTRY
                     }
                 },
                 onGender = {
-                    gender = gender.next()
-                    filter = LeaderboardFilter.OVERALL
+                    board.gender = gender.next()
+                    board.filter = LeaderboardFilter.OVERALL
                 }
             )
         }
@@ -353,10 +219,10 @@ internal fun ChallengeLeaderboardScreen(
     if (showCountryDialog) {
         CountryPickerDialog(
             countries = countries,
-            selected = selectedCountry,
+            selected = board.country,
             onSelect = {
-                selectedCountry = it
-                filter = LeaderboardFilter.COUNTRY
+                board.country = it
+                board.filter = LeaderboardFilter.COUNTRY
                 showCountryDialog = false
             },
             onDismiss = { showCountryDialog = false }

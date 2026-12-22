@@ -31,6 +31,14 @@ internal class FeedTab(val type: FeedType) {
     // Which request failed. A failed continuation waits for a tap instead of retrying in a loop.
     var failed by mutableStateOf<Request?>(null)
         internal set
+    // Why it failed, shown next to the retry button.
+    var failure by mutableStateOf<Failure?>(null)
+        internal set
+
+    internal fun fail(request: Request, cause: Throwable) {
+        failed = request
+        failure = Failure.of(cause)
+    }
     val view = FeedView()
     var week by mutableStateOf<WeekHistory?>(null)
     var weekFailed by mutableStateOf(false)
@@ -73,8 +81,6 @@ internal class FeedStore(
     // The calendar is the tab after the feeds. The feed tab chosen before stays selected under it.
     val calendar = CalendarState(cache == null)
     var calendarOpen by mutableStateOf(false)
-    // Form metadata comes with the HTML first page of either tab.
-    val actions get() = tabs.firstNotNullOfOrNull { it.feed?.actions }
     val ownerId get() = tabs.firstNotNullOfOrNull { it.feed?.athlete }
 
     fun statsFor(id: String): AthleteStats? = tabs
@@ -123,7 +129,7 @@ internal class FeedStore(
                 ensureMineCoverage(tab, mineCutoffSeconds(clock()))
             }
         } catch (failure: Exception) {
-            if (failure !is CancellationException) tab.failed = FeedTab.Request.REFRESH
+            if (failure !is CancellationException) tab.fail(FeedTab.Request.REFRESH, failure)
             throw failure
         } finally {
             // A newer request that cancelled this one owns the flags now.
@@ -172,7 +178,7 @@ internal class FeedStore(
         } catch (e: LoginRequired) {
             throw e
         } catch (e: Exception) {
-            tab.failed = FeedTab.Request.MORE
+            tab.fail(FeedTab.Request.MORE, e)
             Debug.log("Лента 7д: ${Debug.failure(e)}")
         }
     }
@@ -223,7 +229,7 @@ internal class FeedStore(
                     tab.feed = (tab.feed ?: before).append(page)
                     save(tab)
                 } catch (failure: Exception) {
-                    if (failure !is CancellationException) tab.failed = FeedTab.Request.MORE
+                    if (failure !is CancellationException) tab.fail(FeedTab.Request.MORE, failure)
                     throw failure
                 } finally {
                     if (tab.job == coroutineContext[Job]) {

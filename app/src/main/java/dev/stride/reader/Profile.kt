@@ -58,7 +58,7 @@ internal fun clockSeconds(value: String?): Int? {
 internal fun Workout.stat(label: String) = metrics.firstOrNull { it.label == label }?.value
 
 internal fun summaryMetrics(item: Workout, profile: Profile?): List<Metric> {
-    if (item.sport !in listOf("Бег", "Трейл", "Ходьба", "Поход", "VirtualRun")) return item.metrics
+    if (item.kind?.onFoot != true) return item.metrics
     val moving = profile?.takeIf { it.moving > 0 }
     val gap = moving?.adjusted?.let { duration(moving.moving * 1000 / it) + " /км" }
     // Keep a pair of cells per row even before the streams arrive or when a sensor is absent.
@@ -66,12 +66,12 @@ internal fun summaryMetrics(item: Workout, profile: Profile?): List<Metric> {
         fun metric(label: String, value: String?) {
             add(Metric(label, value?.takeIf { it.isNotBlank() } ?: "—"))
         }
-        metric("Дистанция", item.stat("Дистанция") ?: profile?.let { String.format(Locale.ROOT, "%.2f км", it.distance / 1000) })
-        metric("Набор высоты", item.stat("Набор высоты") ?: profile?.gain?.let { "$it м" })
-        metric("В движении", item.stat("В движении") ?: moving?.let { duration(it.moving) } ?: item.stat("Время"))
-        metric("Средний темп", item.stat("Темп") ?: moving?.let { duration(it.averagePace) + " /км" })
-        metric("Средний GAP", item.stat("GAP") ?: gap)
-        metric("Калории", item.stat("Калории")?.let { if (it.any(Char::isLetter)) it else "$it ккал" })
+        metric(MetricLabel.DISTANCE, item.stat(MetricLabel.DISTANCE) ?: profile?.let { String.format(Locale.ROOT, "%.2f км", it.distance / 1000) })
+        metric(MetricLabel.ELEVATION, item.stat(MetricLabel.ELEVATION) ?: profile?.gain?.let { "$it м" })
+        metric(MetricLabel.MOVING, item.stat(MetricLabel.MOVING) ?: moving?.let { duration(it.moving) } ?: item.stat(MetricLabel.TIME))
+        metric("Средний темп", item.stat(MetricLabel.PACE) ?: moving?.let { duration(it.averagePace) + " /км" })
+        metric("Средний GAP", item.stat(MetricLabel.GAP) ?: gap)
+        metric(MetricLabel.CALORIES, item.stat(MetricLabel.CALORIES)?.let { if (it.any(Char::isLetter)) it else "$it ккал" })
     }
 }
 

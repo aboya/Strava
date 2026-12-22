@@ -150,7 +150,7 @@ internal fun Discussion(
                     Text(listOf(item.author, item.date).filter(String::isNotBlank).joinToString(" • "),
                         Modifier.weight(1f, fill = false), color = colors.onSurfaceVariant, fontSize = 15.sp,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    item.stat("Дистанция")?.let { distance ->
+                    item.stat(MetricLabel.DISTANCE)?.let { distance ->
                         Text(" • ", color = colors.onSurfaceVariant, fontSize = 15.sp)
                         Icon(painterResource(sportIcon(item.sport)), item.sport, Modifier.size(16.dp), colors.onSurfaceVariant)
                         Text(" $distance", color = colors.onSurfaceVariant, fontSize = 15.sp, maxLines = 1)
@@ -281,7 +281,7 @@ internal fun MentionCommentBox(
     LaunchedEffect(activeQuery != null, demo, parentType, parentId) {
         if (activeQuery == null || demo || entities != null) return@LaunchedEffect
         try {
-            entities = Workouts.mentionableEntities(parentType, parentId)
+            entities = ClubApi.mentionableEntities(parentType, parentId)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -480,27 +480,21 @@ internal fun DeleteCommentDialog(
 internal fun LikersScreen(title: String, load: suspend () -> List<Person>, expired: () -> Unit,
                           back: () -> Unit, open: (Person) -> Unit) {
     var people by remember { mutableStateOf<List<Person>?>(null) }
-    var failed by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf<Failure?>(null) }
     var attempt by remember { mutableIntStateOf(0) }
     LaunchedEffect(attempt) {
-        failed = false
-        try {
+        failed = null
+        guarded(expired) {
             people = load()
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: LoginRequired) {
-            expired()
-        } catch (_: Exception) {
-            failed = true
+        }.onFailure { failure ->
+            if (failure !is LoginRequired) failed = Failure.of(failure)
         }
     }
     Overlay {
         TopBar(title, back)
         val list = people
-        if (list == null && !failed) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
-        if (failed) TextButton(onClick = { attempt++ }, modifier = Modifier.fillMaxWidth()) {
-            Text("Не удалось загрузить список. Повторить")
-        }
+        if (list == null && failed == null) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
+        if (failed != null) RetryButton("Не удалось загрузить список", failed, Modifier.fillMaxWidth()) { attempt++ }
         if (list == null) return@Overlay
         val (followed, others) = list.partition { it.following == true }
         LazyColumn(Modifier.widthIn(max = 680.dp).fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {

@@ -159,7 +159,7 @@ internal object AthleteParser {
         }?.distinctBy { it.url }.orEmpty()
         val context = feedContext(page, id)
         val viewerId = context?.get("currentAthleteId")?.takeIf { it.isJsonPrimitive }?.asString
-            ?.takeIf { it.matches(Regex("[1-9][0-9]{0,19}")) }
+            ?.takeIf { it.matches(StravaIds.pattern) }
             ?: currentAthleteRegex.find(html)?.groupValues?.get(1)
         val csrf = page.selectFirst("meta[name=csrf-token][content], meta[name=csrf][content]")
             ?.attr("content")?.trim()?.ifBlank { null }
@@ -181,7 +181,7 @@ internal object AthleteParser {
     private fun photoWorkout(item: JsonObject, id: String, info: AthletePage): Workout? {
         val activity = item["activity"]?.takeIf { it.isJsonObject }?.asJsonObject
         fun JsonObject?.field(key: String) = this?.get(key)?.takeIf { it.isJsonPrimitive }?.asString
-        fun JsonObject?.number(key: String) = field(key)?.takeIf { it.matches(Regex("[1-9][0-9]{0,19}")) }
+        fun JsonObject?.number(key: String) = field(key)?.takeIf { it.matches(StravaIds.pattern) }
         val key = item.number("activity_id_str") ?: item.number("activity_id")
             ?: activity.number("id_str") ?: activity.number("id") ?: return null
         val owner = activity.number("athlete_id_str") ?: activity.number("athlete_id") ?: id
@@ -190,7 +190,7 @@ internal object AthleteParser {
             runCatching { calendarDate(java.time.Instant.parse(it).atZone(java.time.ZoneId.systemDefault()).toLocalDate()) }.getOrNull()
         }
         return Workout(key, info.name.takeIf { owner == id } ?: "Спортсмен",
-            activity.field("name") ?: "Тренировка", FeedParser.sports[sport] ?: sport.ifBlank { "Тренировка" },
+            activity.field("name") ?: "Тренировка", Sport.labels[sport] ?: sport.ifBlank { "Тренировка" },
             date.orEmpty(), emptyList(), 0, 0, avatar = info.avatar.takeIf { owner == id }, athleteId = owner,
             elapsedSeconds = activity.field("elapsed_time")?.toIntOrNull())
     }

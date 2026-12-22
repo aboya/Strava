@@ -62,12 +62,39 @@ internal sealed interface Layer {
     data class Photos(val photos: List<Photo>, val start: Int, val workouts: Map<String, Workout>) : Layer
 }
 
+/**
+ * The card in the list after its activity page loaded. [opened] is the card as it was when the page was
+ * asked for; a kudo or comment made since then stays, everything else comes from the page when it has it.
+ */
+internal fun Workout.withPage(opened: Workout, page: Workout): Workout {
+    val liked = liked || page.liked
+    val localThreadChanged = thread != opened.thread
+    return copy(
+        mine = page.mine,
+        author = page.author.ifBlank { author },
+        title = page.title,
+        description = page.description.ifBlank { description },
+        gear = page.gear.ifBlank { gear },
+        device = page.device.ifBlank { device },
+        mapUrl = page.mapUrl ?: mapUrl,
+        photos = if (page.mine) page.photos else photos,
+        metrics = page.metrics.ifEmpty { metrics },
+        athleteId = page.athleteId ?: athleteId,
+        avatar = page.avatar ?: avatar,
+        race = page.race ?: race,
+        liked = liked,
+        canLike = if (liked) false else page.canLike,
+        kudos = if (this.liked && !opened.liked) maxOf(kudos, page.kudos) else page.kudos,
+        commentsEnabled = page.commentsEnabled,
+        comments = if (localThreadChanged) comments else page.comments,
+        thread = if (localThreadChanged) thread else page.thread
+    )
+}
+
 // What is open above the feed and the social actions on it. The feed itself lives in FeedStore.
 internal class TimelineState(
     val store: FeedStore, val demo: Boolean, private val scope: CoroutineScope,
-    private val send: suspend (Workout, FeedActions?, SocialAction) -> Workout = { item, actions, action ->
-        Workouts.submit(item, requireNotNull(actions), action)
-    }
+    private val send: suspend (Workout, SocialAction) -> Workout = SocialApi::submit
 ) {
     val snackbar = SnackbarHostState()
     val captions = mutableStateMapOf<String, String>()
@@ -84,38 +111,13 @@ internal class TimelineState(
     }
 
     fun applyPageDetails(opened: Workout, page: Workout) {
-        replace(opened) { existing ->
-            val liked = existing.liked || page.liked
-            val canLike = if (liked) false else page.canLike
-            val kudos = if (existing.liked && !opened.liked) maxOf(existing.kudos, page.kudos) else page.kudos
-            val localThreadChanged = existing.thread != opened.thread
-            existing.copy(
-                mine = page.mine,
-                author = page.author.ifBlank { existing.author },
-                title = page.title,
-                description = page.description.ifBlank { existing.description },
-                gear = page.gear.ifBlank { existing.gear },
-                device = page.device.ifBlank { existing.device },
-                mapUrl = page.mapUrl ?: existing.mapUrl,
-                photos = if (page.mine) page.photos else existing.photos,
-                metrics = page.metrics.ifEmpty { existing.metrics },
-                athleteId = page.athleteId ?: existing.athleteId,
-                avatar = page.avatar ?: existing.avatar,
-                race = page.race ?: existing.race,
-                liked = liked,
-                canLike = canLike,
-                kudos = kudos,
-                commentsEnabled = page.commentsEnabled,
-                comments = if (localThreadChanged) existing.comments else page.comments,
-                thread = if (localThreadChanged) existing.thread else page.thread
-            )
-        }
+        replace(opened) { existing -> existing.withPage(opened, page) }
     }
 
     fun captionSaved(photo: Photo, value: String) {
         captions[requireNotNull(photo.mediaId)] = value
         val id = photo.activityId ?: return
-        val item = Workout(id, "", "", "", "", emptyList(), 0, 0)
+        val item = Workout.ref(id)
         replace(item) { workout ->
             workout.copy(photos = workout.photos.map {
                 if (it.mediaId == photo.mediaId) it.copy(caption = value) else it
@@ -141,15 +143,10 @@ internal class TimelineState(
 
     suspend fun refreshNotifications(expired: () -> Unit) {
         if (demo) return
-        try {
-            val list = Workouts.notifications(store.actions)
+        guarded(expired) {
+            val list = SocialApi.notifications()
             notificationsChecked = true
             hasUnreadNotifications = list.any { it.unread }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: LoginRequired) {
-            expired()
-        } catch (_: Exception) {
         }
     }
     val discussion get() = layers.filterIsInstance<Layer.Discussion>().lastOrNull()?.workout
@@ -234,7 +231,7 @@ internal class TimelineState(
                     openCreatedActivity(
                         result.activityId,
                         label,
-                        result.activityType?.let { FeedParser.sports[it] ?: it } ?: "Тренировка"
+                        result.activityType?.let { Sport.labels[it] ?: it } ?: "Тренировка"
                     )
                 }
             } catch (cancelled: CancellationException) {
@@ -275,7 +272,7 @@ internal class TimelineState(
     }
 
     suspend fun people(source: LikeSource?): List<Person> =
-        if (source == null) demoPeople else Workouts.likers(source, store.actions)
+        if (source == null) demoPeople else SocialApi.likers(source)
 
     fun pop() {
         if (layers.isNotEmpty()) layers.removeAt(layers.lastIndex)
@@ -315,10 +312,9 @@ internal class TimelineState(
             liking.remove(key)
             return
         }
-        val actions = store.actions
         scope.launch {
             try {
-                send(item, actions, SocialAction.Kudos)
+                send(item, SocialAction.Kudos)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -350,11 +346,10 @@ internal class TimelineState(
         pending = item
         val thread = (layers.lastOrNull() as? Layer.Discussion)?.takeIf { it.workout.same(item) }
         thread?.error = null
-        val actions = store.actions
         scope.launch {
             try {
                 val result = when {
-                    !demo -> send(item, actions, action)
+                    !demo -> send(item, action)
                     action is SocialAction.Write -> item.withComment(Comment(System.nanoTime().toString(),
                         "Вы", null, action.text.trim(), java.time.Instant.now(), 0, false, demoPeople.last(), deletable = true))
                     action is SocialAction.Delete -> action.removeFrom(item)

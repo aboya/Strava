@@ -95,14 +95,6 @@ internal fun WorkoutCard(workout: Workout, demo: Boolean, busy: Boolean, like: (
     }
 }
 
-internal fun sportIcon(sport: String) = when (sport) {
-    "Бег", "Трейл" -> R.drawable.ic_run
-    "Велосипед", "Велотренажёр" -> R.drawable.ic_ride
-    "Ходьба", "Поход" -> R.drawable.ic_walk
-    "Плавание" -> R.drawable.ic_swim
-    else -> R.drawable.ic_sport
-}
-
 private val units = Regex("""[\p{L}/%]+""")
 
 @OptIn(ExperimentalLayoutApi::class)

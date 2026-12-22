@@ -1,6 +1,7 @@
 package dev.stride.reader
 
 import androidx.activity.compose.BackHandler
+import dev.stride.reader.activity.ActivityApi
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -70,7 +71,7 @@ internal fun CompanionList(
 ) {
     var loaded by remember(activityId) { mutableStateOf<List<CompanionAthlete>?>(null) }
     var loading by remember(activityId) { mutableStateOf(!demo && activityId != null) }
-    var failed by remember(activityId) { mutableStateOf(false) }
+    var failed by remember(activityId) { mutableStateOf<Failure?>(null) }
     var retry by remember(activityId) { mutableIntStateOf(0) }
 
     LaunchedEffect(activityId, demo, retry) {
@@ -79,16 +80,14 @@ internal fun CompanionList(
             return@LaunchedEffect
         }
         loading = true
-        failed = false
+        failed = null
         try {
-            val result = Workouts.groupAthletes(activityId, headers)
-            if (result.isNotEmpty()) loaded = result
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: LoginRequired) {
-            expired()
-        } catch (_: Exception) {
-            failed = true
+            guarded(expired) {
+                val result = ActivityApi.groupAthletes(ActivityId(activityId), headers)
+                if (result.isNotEmpty()) loaded = result
+            }.onFailure { failure ->
+                if (failure !is LoginRequired) failed = Failure.of(failure)
+            }
         } finally {
             loading = false
         }
@@ -100,11 +99,7 @@ internal fun CompanionList(
         Overlay {
             TopBar("Вместе с вами · ${list.size}", close)
             if (loading) LinearProgressIndicator(Modifier.widthIn(max = 680.dp).fillMaxWidth(), color = Orange)
-            if (failed) {
-                TextButton(onClick = { retry++ }) {
-                    Text("Не удалось загрузить названия тренировок · Повторить")
-                }
-            }
+            if (failed != null) RetryButton("Не удалось загрузить названия тренировок", failed) { retry++ }
             LazyColumn(Modifier.widthIn(max = 680.dp).fillMaxSize()) {
                 items(list, key = { it.activityId ?: it.id ?: it.name }) { person ->
                     val avatarClick = person.id?.let { id ->

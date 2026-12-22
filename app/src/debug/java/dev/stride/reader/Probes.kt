@@ -45,20 +45,21 @@ internal suspend fun probe(arg: (String) -> String?): Map<String, Any?> {
         val query = arg("query")?.let { hex ->
             String(hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray())
         }
-        return if (query != null) {
-            val sport = arg("sports")?.let { code ->
-                ClubSport.entries.firstOrNull { it.code.equals(code, ignoreCase = true) }
-                    ?: throw BadProbe("sports")
-            } ?: ClubSport.ALL
-            val page = Workouts.searchClubs(query, "", sport, page = 1)
-            mapOf("query" to query, "sport" to sport.code, "count" to page.clubs.size,
-                "hasMore" to (page.nextPage != null), "ids" to page.clubs.map { it.id })
-        } else {
-            val clubs = Workouts.myClubs()
-            mapOf("count" to clubs.size, "ids" to clubs.map { it.id })
-        }
+        val sport = arg("sports")?.let { code ->
+            ClubSport.entries.firstOrNull { it.code.equals(code, ignoreCase = true) }
+                ?: throw BadProbe("sports")
+        } ?: ClubSport.ALL
+        return clubsProbe(query, sport)
     }
     if (arg("cmd") == "notifications") return notificationsProbe(offset())
+    if (arg("cmd") == "feed") {
+        val type = when (arg("source")) {
+            null, "following" -> FeedType.FOLLOWING
+            "mine" -> FeedType.MINE
+            else -> throw BadProbe("source")
+        }
+        return feedProbe(type, offset())
+    }
     if (arg("cmd") == "mentions") {
         val parentId = arg("id")?.let {
             it.takeIf(flybyId::matches) ?: throw BadProbe("id")
@@ -67,20 +68,20 @@ internal suspend fun probe(arg: (String) -> String?): Map<String, Any?> {
         val query = arg("query")?.let { hex ->
             String(hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray(), Charsets.UTF_8)
         }
-        return mentionsReport(Workouts.mentionableEntities(parentType, parentId), parentType, parentId, query, offset())
+        return mentionsReport(ClubApi.mentionableEntities(parentType, parentId), parentType, parentId, query, offset())
     }
     if (arg("cmd") == "record") return recordProbe(requireNotNull(probeAppContext))
     if (arg("cmd") == "recordlog") return recordLogProbe(requireNotNull(probeAppContext), offset())
-    if (arg("cmd") == "recordreplay") return recordReplayProbe(requireNotNull(probeAppContext), offset(), arg("source"))
+    if (arg("cmd") == "imucheck") return imuCheckProbe(requireNotNull(probeAppContext))
+    if (arg("cmd") == "recordreplay") {
+        val peer = arg("peer") ?: return recordReplayProbe(requireNotNull(probeAppContext), offset(), arg("source"))
+        if (!flybyId.matches(peer)) throw BadProbe("peer")
+        return trackCompareProbe(requireNotNull(probeAppContext), offset(), peer)
+    }
+    if (arg("cmd") == "tracksmooth") return trackSmoothProbe(requireNotNull(probeAppContext), offset(), arg("source") == "send")
     if (arg("cmd") == "uploadtrack") return uploadTrackProbe(requireNotNull(probeAppContext), offset(), arg("source"))
     if (arg("cmd") == "manual") return manualProbe(arg("sports"), arg("source"))
-    if (arg("cmd") == "profilesettings") {
-        val snap = StravaSettingsApi.loadAll()
-        val hideAddress = snap.privacy.mapVisibility?.let {
-            StravaSettingsApi.loadHideAddress(it.hideAddressPath)
-        }
-        return profileSettingsReport(snap, hideAddress)
-    }
+    if (arg("cmd") == "profilesettings") return if (arg("source") == "send") settingsRoundTrip() else profileSettingsProbe()
     if (arg("cmd") == "gear") {
         val data = GearApi.load()
         return mapOf(
@@ -113,7 +114,8 @@ internal suspend fun probe(arg: (String) -> String?): Map<String, Any?> {
     val id = id("id")
     return when (arg("cmd")) {
         "mapsegment" -> mapSegmentProbe(id, arg("sports"), arg("source"))
-        "star" -> starProbe(id, arg("peer")?.let { id("peer") })
+        "star" -> if (arg("source") == "send") starRoundTrip(id) else starProbe(id, arg("peer")?.let { id("peer") })
+        "mappopup" -> mapPopupProbe(id)
         "media" -> mediaProbe(id)
         "effortgpx" -> effortGpxProbe(id, id("peer"), offset())
         "activitygpx" -> activityGpxProbe(id)
@@ -121,7 +123,7 @@ internal suspend fun probe(arg: (String) -> String?): Map<String, Any?> {
         "challenge" -> challengeProbe(id)
         "attempts" -> attemptsProbe(id, id("peer"), arg("time")?.let { probeClock(it) }, offset())
         "routegpx" -> {
-            val file = Workouts.routeGpx(id)
+            val file = RouteApi.gpx(id)
             mapOf("points" to file.points, "bytes" to file.xml.toByteArray().size)
         }
         "calendar" -> {
@@ -143,8 +145,8 @@ internal suspend fun probe(arg: (String) -> String?): Map<String, Any?> {
             val before = ActivityStore.get(id)
             when (arg("source")) {
                 null -> Unit
-                "page" -> ActivityApi.details(Workout(id, "", "", "", "", emptyList(), 0, 0))
-                "edit" -> ActivityApi.editor(Workout(id, "", "", "", "", emptyList(), 0, 0, mine = true))
+                "page" -> ActivityApi.details(Workout.ref(id))
+                "edit" -> ActivityApi.editor(Workout.ref(id, mine = true))
                 else -> throw BadProbe("source")
             }
             val after = ActivityStore.get(id)
@@ -165,37 +167,21 @@ internal suspend fun probe(arg: (String) -> String?): Map<String, Any?> {
             val sport = arg("sports")?.let { probeSport(it) ?: throw BadProbe("sports") }
             chartsProbe(Workout(id, "", "", sport.orEmpty(), "", emptyList(), 0, 0), offset())
         }
-        "splits" -> splitsProbe(Workout(id, "", "", "", "", emptyList(), 0, 0), offset())
+        "splits" -> splitsProbe(Workout.ref(id), offset())
         "matched" -> matchedProbe(id)
         "comments" -> commentsProbe(id)
         "activity", "streams" -> {
             val streams = arg("cmd") == "streams"
             val start = offset()
-            val page = ActivityApi.details(Workout(id, "", "", "", "", emptyList(), 0, 0))
+            val page = ActivityApi.details(Workout.ref(id))
             if (streams) {
                 val body = ActivityApi.streams(page.workout, page.streams, probeStreams)
                 streamPage(body, start)
             } else activityReport(page)
         }
-        "club" -> {
-            val detail = Workouts.clubDetail(id)
-            val isAdmin = runCatching { Workouts.clubAdminStatus(detail.id, null) }.getOrDefault(false)
-            val coverLoaded = detail.coverUrl?.let { Workouts.photo(it, 1200) != null } ?: false
-            val thisWeek = Workouts.clubLeaderboard(detail.id, lastWeek = false)
-            val lastWeek = Workouts.clubLeaderboard(detail.id, lastWeek = true)
-            val recent = Workouts.clubRecentActivities(detail.id)
-            val posts = Workouts.clubPosts(detail.id)
-            mapOf("id" to detail.id, "hasCover" to (detail.coverUrl != null),
-                "coverLoaded" to coverLoaded, "isAdmin" to isAdmin,
-                "hasAvatar" to (detail.avatarUrl != null),
-                "hasDescription" to detail.description.isNotBlank(),
-                "joined" to detail.joined, "canJoin" to detail.canJoin,
-                "thisWeekCount" to thisWeek.size, "lastWeekCount" to lastWeek.size,
-                "recentCount" to recent.workouts.size, "recentHasMore" to (recent.next != null),
-                "postsCount" to posts.posts.size, "postsHasMore" to (posts.next != null))
-        }
+        "club" -> clubProbe(id)
         "athlete" -> {
-            val data = Workouts.athlete(Person(id, "", null))
+            val data = AthleteApi.athlete(Person(id, "", null))
             val followStatus = when (val f = data.info.follow) {
                 is FollowStatus.Following -> "following"
                 is FollowStatus.Requested -> "requested"
@@ -216,16 +202,16 @@ internal suspend fun probe(arg: (String) -> String?): Map<String, Any?> {
                 "photoWorkouts" to data.photoWorkouts.size, "trophies" to data.recentTrophies.size,
                 "graphBars" to data.graph?.bars?.size)
         }
-        "report" -> reportProbeSummary(ActivityApi.reportQuestions(id))
+        "report" -> reportProbeSummary(ActivityApi.reportQuestions(ActivityId(id)))
         "companions" -> {
-            val page = ActivityApi.details(Workout(id, "", "", "", "", emptyList(), 0, 0))
-            val group = Workouts.groupAthletes(id, page.streams)
+            val page = ActivityApi.details(Workout.ref(id))
+            val group = ActivityApi.groupAthletes(ActivityId(id), page.streams)
             companionsProbeSummary(page, group)
         }
         "labels" -> flybyLabelsProbe(id, probeClock(arg("time")), arg("viewport"))
         "flyby" -> if (arg("peer") == null && arg("time") == null) {
             val start = offset()
-            val entries = Workouts.flybyMatches(id)
+            val entries = FlybyApi.matches(id)
             val rows = entries.drop(start).take(PAGE_SIZE).map {
                 mapOf("activity" to it.id, "meters" to it.meters, "elapsed" to it.elapsed,
                     "spatial" to it.spatial, "correlation" to it.correlation, "crossing" to it.crossing)
@@ -235,8 +221,8 @@ internal suspend fun probe(arg: (String) -> String?): Map<String, Any?> {
             val peer = id("peer")
             val clock = probeClock(arg("time"))
             coroutineScope {
-                val reference = async { Workouts.flybyTrack(id, id) }
-                val participant = if (id == peer) reference else async { Workouts.flybyTrack(id, peer) }
+                val reference = async { FlybyApi.track(id, id) }
+                val participant = if (id == peer) reference else async { FlybyApi.track(id, peer) }
                 flybyReport(reference.await(), participant.await(), clock)
             }
         }
@@ -341,9 +327,9 @@ internal suspend fun layoutProbe(input: Workout, api: DetailRequests = ActivityA
         override suspend fun details(item: Workout) = timed("page") { api.details(item) }
         override suspend fun profile(item: Workout, headers: StreamHeaders?, keepStreams: Boolean) =
             timed("streams") { api.profile(item, headers, keepStreams) }
-        override suspend fun lapData(details: Details) = timed("laps") { api.lapData(details) }
+        override suspend fun lapData(details: ActivityPage) = timed("laps") { api.lapData(details) }
         override suspend fun route(item: Workout, headers: StreamHeaders?) = timed("route") { api.route(item, headers) }
-        override suspend fun bestEfforts(details: Details) = timed("best") { api.bestEfforts(details) }
+        override suspend fun bestEfforts(details: ActivityPage) = timed("best") { api.bestEfforts(details) }
     })
     load.load(input, knownRoute = knownRoute)
     val page = load.page
@@ -425,15 +411,15 @@ internal suspend fun splitsProbe(input: Workout, offset: Int, api: DetailRequest
         })
 }
 
-// Keep the response schema explicit. Details, Workout and raw stream JSON contain private fields.
-internal fun activityReport(page: Details): Map<String, Any?> = with(page.workout) {
+// Keep the response schema explicit. ActivityPage, Workout and raw stream JSON contain private fields.
+internal fun activityReport(page: ActivityPage): Map<String, Any?> = with(page.workout) {
     mapOf("metrics" to metrics, "mine" to mine, "editable" to page.editable,
         "hasDevice" to device.isNotBlank(), "hasGear" to gear.isNotBlank(), "hasRoute" to page.hasRoute,
         "hasMap" to (mapUrl != null), "hasAvatar" to (avatar != null), "hasStreams" to (page.streams != null),
         "showLaps" to page.showLaps, "segments" to page.segments.size, "companions" to page.companions.size,
         "photos" to photos.size, "videos" to photos.count { it.video }, "comments" to comments,
         "commentsEnabled" to commentsEnabled, "thread" to thread.size, "kudos" to kudos,
-        "matchedCount" to page.matched?.count, "elevationSource" to page.elevationSource, "timeoutSeconds" to Workouts.timeoutSeconds)
+        "matchedCount" to page.matched?.count, "elevationSource" to page.elevationSource, "timeoutSeconds" to StravaClient.timeoutSeconds)
 }
 
 internal fun streamPage(body: String, offset: Int): Map<String, Any?> {
@@ -467,7 +453,7 @@ internal fun matchedReport(html: String): Map<String, Any?> {
         "count" to matched?.count,
         "trendDirection" to matched?.trendDirection,
         "trendSpeeds" to matched?.trendSpeeds?.size,
-        "timeoutSeconds" to Workouts.timeoutSeconds,
+        "timeoutSeconds" to StravaClient.timeoutSeconds,
         "efforts" to matched?.efforts?.take(PAGE_SIZE)?.map { e ->
             mapOf("id" to e.activityId, "epoch" to e.startEpoch, "seconds" to e.movingTime,
                 "paceSeconds" to e.paceSeconds, "relativeEffort" to e.relativeEffort)
@@ -484,7 +470,7 @@ internal suspend fun matchedProbe(id: String): Map<String, Any?> {
 private suspend fun probeMatchedMobileApi(id: String): List<Map<String, Any?>> =
     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         val cookies = android.webkit.CookieManager.getInstance()
-        val client = Workouts.profileHttp
+        val client = StravaClient.profileHttp
         val targets = listOf(
             "cdn-1/api/v3/matches" to "https://cdn-1.strava.com/api/v3/activities/$id/matches?hl=en-US",
             "www/api/v3/matches" to "https://www.strava.com/api/v3/activities/$id/matches?hl=en-US",
@@ -546,8 +532,8 @@ private suspend fun probeMatchedMobileApi(id: String): List<Map<String, Any?>> =
     }
 
 private suspend fun editActionsProbe(id: String): Map<String, Any?> {
-    val item = Workout(id, "", "", "", "", emptyList(), 0, 0, mine = true)
-    val vis = runCatching { ActivityApi.loadMapVisibility(id) }
+    val item = Workout.ref(id, mine = true)
+    val vis = runCatching { ActivityApi.loadMapVisibility(ActivityId(id)) }
     val trunc = runCatching { ActivityApi.loadTruncate(item) }
     val seg = runCatching { ActivityApi.loadCreateSegment(item) }
     return mapOf(
@@ -577,59 +563,58 @@ private suspend fun editActionsProbe(id: String): Map<String, Any?> {
     )
 }
 
-private suspend fun challengeProbe(id: String): Map<String, Any?> {
+// The challenge board through the same ChallengeBoardState as the screen, for every filter.
+internal suspend fun challengeProbe(
+    id: String,
+    api: ChallengeRequests = ChallengeApi,
+    gallery: suspend () -> List<GalleryChallenge> = { ChallengeApi.challenges(ChallengeSport.ALL) }
+): Map<String, Any?> {
     val challengeId = id.toLongOrNull() ?: throw BadProbe("id")
-    val gallery = runCatching { Workouts.challenges(ChallengeSport.ALL, null) }
-    val challenge = gallery.getOrNull()?.firstOrNull { it.id == challengeId }
+    val expired = { throw LoginRequired() }
+    val cards = guarded(expired) { gallery() }
+    val challenge = cards.getOrNull()?.firstOrNull { it.id == challengeId }
         ?: GalleryChallenge(challengeId, "", "", "", "", "", false)
-    val (ctx, acts) = Workouts.challengeContext(challenge)
-    val overall = Workouts.challengeLeaderboard(challenge, LeaderboardFilter.OVERALL, GenderFilter.ALL, null, null, null, acts)
-    val page2 = overall.entries.lastOrNull()?.let {
-        Workouts.challengeLeaderboard(challenge, LeaderboardFilter.OVERALL, GenderFilter.ALL, null, null, it, acts)
+    val board = ChallengeBoardState(challenge, api = api)
+    board.loadContext(expired)
+    val ctx = board.context.value
+    suspend fun summary(filter: LeaderboardFilter, gender: GenderFilter = GenderFilter.ALL): Map<String, Any?> {
+        board.filter = filter
+        board.gender = gender
+        board.load(expired)
+        val page = board.board.page
+        val failure = board.board.section.failure
+        return if (page == null || failure != null) mapOf("ok" to false, "error" to failure?.report())
+        else mapOf("ok" to true, "size" to page.size, "viewerPlace" to page.viewerPlace, "count" to page.entries.size,
+            "hasMore" to page.hasMore)
     }
-    val men = runCatching {
-        Workouts.challengeLeaderboard(challenge, LeaderboardFilter.OVERALL, GenderFilter.MEN, null, null, null, acts)
-    }
-    val women = runCatching {
-        Workouts.challengeLeaderboard(challenge, LeaderboardFilter.OVERALL, GenderFilter.WOMEN, null, null, null, acts)
-    }
-    val following = runCatching {
-        Workouts.challengeLeaderboard(challenge, LeaderboardFilter.FOLLOWING, GenderFilter.ALL, null, null, null, acts)
-    }
-    val club = ctx.clubs.firstOrNull()?.let { c ->
-        runCatching {
-            Workouts.challengeLeaderboard(challenge, LeaderboardFilter.CLUB, GenderFilter.ALL, c.id, null, null, acts)
-        }
-    }
-    val country = ctx.countryIso3?.let { iso ->
-        runCatching {
-            Workouts.challengeLeaderboard(challenge, LeaderboardFilter.COUNTRY, GenderFilter.ALL, null, iso, null, acts)
-        }
-    }
-    fun summary(res: Result<ChallengeLeaderboardPage>?) = res?.fold(
-        onSuccess = { mapOf("ok" to true, "size" to it.size, "viewerPlace" to it.viewerPlace, "count" to it.entries.size, "hasMore" to it.hasMore) },
-        onFailure = { mapOf("ok" to false, "error" to it.javaClass.simpleName, "status" to (it as? HttpFailure)?.status) }
-    )
+    board.load(expired)
+    val overall = board.board.page
+    val first = overall?.entries?.size ?: 0
+    board.board.more(expired)
+    val page2 = board.board.page?.entries?.drop(first).orEmpty()
     return mapOf(
         "id" to challengeId,
-        "galleryCount" to gallery.getOrNull()?.size,
-        "galleryError" to gallery.exceptionOrNull()?.javaClass?.simpleName,
-        "clubsCount" to ctx.clubs.size,
-        "hasCountryIso3" to (ctx.countryIso3 != null),
-        "countryIso3" to ctx.countryIso3,
+        "galleryCount" to cards.getOrNull()?.size,
+        "galleryIds" to cards.getOrNull()?.take(5)?.map { it.id },
+        "galleryError" to cards.exceptionOrNull()?.let { Failure.of(it).report() },
+        "contextError" to board.context.failure?.report(),
+        "clubsCount" to ctx?.clubs?.size,
+        "hasCountryIso3" to (ctx?.countryIso3 != null),
+        "countryIso3" to ctx?.countryIso3,
         "overall" to mapOf(
-            "size" to overall.size,
-            "viewerPlace" to overall.viewerPlace,
-            "count" to overall.entries.size,
-            "hasMore" to overall.hasMore,
-            "page2Count" to (page2?.entries?.size ?: 0),
-            "page2FirstPlace" to page2?.entries?.firstOrNull()?.place
+            "size" to overall?.size,
+            "viewerPlace" to overall?.viewerPlace,
+            "count" to first,
+            "hasMore" to overall?.hasMore,
+            "page2Count" to page2.size,
+            "page2FirstPlace" to page2.firstOrNull()?.place,
+            "error" to (board.board.section.failure ?: board.board.moreFailure)?.report()
         ),
-        "men" to summary(men),
-        "women" to summary(women),
-        "following" to summary(following),
-        "club" to summary(club),
-        "country" to summary(country)
+        "men" to summary(LeaderboardFilter.OVERALL, GenderFilter.MEN),
+        "women" to summary(LeaderboardFilter.OVERALL, GenderFilter.WOMEN),
+        "following" to summary(LeaderboardFilter.FOLLOWING),
+        "club" to ctx?.clubs?.firstOrNull()?.let { summary(LeaderboardFilter.CLUB) },
+        "country" to ctx?.countryIso3?.let { summary(LeaderboardFilter.COUNTRY) }
     )
 }
 
@@ -743,7 +728,7 @@ internal fun reportProbeSummary(prompt: ReportPrompt): Map<String, Any?> {
     )
 }
 
-internal fun companionsProbeSummary(page: Details, group: List<CompanionAthlete>): Map<String, Any?> = mapOf(
+internal fun companionsProbeSummary(page: ActivityPage, group: List<CompanionAthlete>): Map<String, Any?> = mapOf(
     "htmlCount" to page.companions.size,
     "groupCount" to group.size,
     "rows" to group.take(PAGE_SIZE).map {
@@ -777,10 +762,102 @@ internal fun notificationsReport(items: List<FeedNotification>, offset: Int): Ma
     }
 )
 
-private suspend fun notificationsProbe(offset: Int): Map<String, Any?> =
-    notificationsReport(Workouts.notifications(null), offset)
+// The first page and, with an offset N, N continuation pages of the same loader as the feed screen.
+// Entries the parser skipped are counted by reason; a failure names its kind and parser.
+internal fun feedReport(type: FeedType, feed: Feed?, pages: Int, failure: Throwable?): Map<String, Any?> = mapOf(
+    "type" to type.wire,
+    "pages" to pages,
+    "count" to feed?.workouts?.size,
+    "withId" to feed?.workouts?.count { it.id != null },
+    "mine" to feed?.workouts?.count { it.mine },
+    "hasMore" to feed?.hasMore,
+    "athleteKnown" to (feed?.athlete != null),
+    "skippedCount" to feed?.skipped?.size,
+    "skipped" to feed?.skipped?.report(),
+    "error" to failure?.let { Failure.of(it).report() }
+)
 
-internal fun commentsReport(id: String, details: Details, offset: Int = 0): Map<String, Any?> = with(details.workout) {
+private suspend fun feedProbe(type: FeedType, extraPages: Int): Map<String, Any?> {
+    var feed: Feed? = null
+    var pages = 0
+    val failure = try {
+        feed = ActivityApi.feed(type).also { pages = 1 }
+        repeat(extraPages.coerceAtMost(10)) {
+            val next = feed?.next ?: return@repeat
+            feed = feed!!.append(ActivityApi.feed(type, next))
+            pages++
+        }
+        null
+    } catch (e: LoginRequired) {
+        throw e
+    } catch (e: Exception) {
+        e
+    }
+    return feedReport(type, feed, pages, failure)
+}
+
+// The club page through the same ClubState as the screen: detail, both leaderboard weeks,
+// the first page and one continuation of recent activities and posts, with the reason of each failure.
+internal suspend fun clubProbe(id: String, api: ClubRequests = ClubApi): Map<String, Any?> {
+    val club = ClubState(ClubSummary(id, id, "", null), null, api)
+    val expired = { throw LoginRequired() }
+    club.loadDetail(expired)
+    val detail = club.detail.value
+    val coverLoaded = detail?.coverUrl?.let { Images.photo(it, 1200) != null } ?: false
+    club.loadLeaderboard(expired)
+    val thisWeek = club.leaderboard.value?.size
+    val thisWeekError = club.leaderboard.failure
+    club.toggleWeek()
+    club.loadLeaderboard(expired)
+    club.recent.refresh(expired)
+    val recentFirst = club.recent.page?.workouts?.size
+    val recentHasMore = club.recent.hasMore
+    club.recent.more(expired)
+    club.posts.refresh(expired)
+    val postsFirst = club.posts.page?.posts?.size
+    val postsHasMore = club.posts.hasMore
+    club.posts.more(expired)
+    return mapOf("id" to club.clubId, "hasCover" to (detail?.coverUrl != null),
+        "coverLoaded" to coverLoaded, "isAdmin" to club.isAdmin,
+        "hasAvatar" to (detail?.avatarUrl != null),
+        "hasDescription" to (detail?.description?.isNotBlank() == true),
+        "joined" to detail?.joined, "canJoin" to detail?.canJoin,
+        "detailError" to club.detail.failure?.report(),
+        "thisWeekCount" to thisWeek, "thisWeekError" to thisWeekError?.report(),
+        "lastWeekCount" to club.leaderboard.value?.size, "lastWeekError" to club.leaderboard.failure?.report(),
+        "recentCount" to recentFirst, "recentHasMore" to recentHasMore,
+        "recentAfterMore" to club.recent.page?.workouts?.size, "recentSkipped" to club.recent.page?.skipped?.report(),
+        "recentError" to (club.recent.section.failure ?: club.recent.moreFailure)?.report(),
+        "postsCount" to postsFirst, "postsHasMore" to postsHasMore,
+        "postsAfterMore" to club.posts.page?.posts?.size,
+        "postsError" to (club.posts.section.failure ?: club.posts.moreFailure)?.report())
+}
+
+// My clubs or a club search through the same ClubsState as the screen, with one continuation page.
+internal suspend fun clubsProbe(query: String?, sport: ClubSport, api: ClubsRequests = ClubApi): Map<String, Any?> {
+    val clubs = ClubsState({ null }, api)
+    val expired = { throw LoginRequired() }
+    if (query == null) {
+        clubs.loadMine(expired)
+        val mine = clubs.mine.value
+        return mapOf("count" to mine?.size, "ids" to mine?.map { it.id }, "error" to clubs.mine.failure?.report())
+    }
+    clubs.text = query
+    clubs.sport = sport
+    clubs.search()
+    clubs.results.refresh(expired)
+    val first = clubs.results.page?.clubs
+    val hasMore = clubs.results.hasMore
+    clubs.results.more(expired)
+    return mapOf("query" to query, "sport" to sport.code, "count" to first?.size, "hasMore" to hasMore,
+        "ids" to first?.map { it.id }, "afterMore" to clubs.results.page?.clubs?.size,
+        "error" to (clubs.results.section.failure ?: clubs.results.moreFailure)?.report())
+}
+
+private suspend fun notificationsProbe(offset: Int): Map<String, Any?> =
+    notificationsReport(SocialApi.notifications(), offset)
+
+internal fun commentsReport(id: String, details: ActivityPage, offset: Int = 0): Map<String, Any?> = with(details.workout) {
     mapOf(
         "id" to id,
         "commentsCount" to comments,
@@ -805,7 +882,75 @@ internal fun commentsReport(id: String, details: Details, offset: Int = 0): Map<
 }
 
 private suspend fun commentsProbe(id: String): Map<String, Any?> =
-    commentsReport(id, ActivityApi.details(Workout(id, "", "", "", "", emptyList(), 0, 0)))
+    commentsReport(id, ActivityApi.details(Workout.ref(id)))
+
+// The map card of segment S through the same MapPopupState as the screen. The GPX stays in memory.
+internal suspend fun mapPopupProbe(id: String, api: MapPopupRequests = MapPopupApi): Map<String, Any?> = coroutineScope {
+    val expired = { throw LoginRequired() }
+    val browser = MapBrowser(FeedStore(this, null) { _, _ -> error("offline") }, MapViewState(mode = ExploreMode.SEGMENTS), expired)
+    val tapped = ExploreLine(id, "", "", 0.0, null, null, "", emptyList(), segment = true)
+    browser.select(listOf(tapped))
+    val first = MapPopupState(this, browser, tapped, null, api)
+    first.loadSegment()
+    val loaded = browser.details ?: return@coroutineScope mapOf("error" to first.segmentFailure?.report())
+    // The map tile gives length and sport; the card of the probe takes them from the segment page.
+    val item = tapped.copy(meters = loaded.meters ?: 0.0, sport = loaded.sport.orEmpty())
+    val popup = MapPopupState(this, browser, item, null, api)
+    popup.loadRecord()
+    val details = requireNotNull(browser.details)
+    var opened: Workout? = null
+    var gpxPoints: Int? = null
+    // Each card launches its request; coroutineScope returns when it has finished.
+    val opener = coroutineScope {
+        MapPopupState(this, browser, item, null, api).also { card -> details.leader?.let { card.open(it) { workout -> opened = workout } } }
+    }
+    val exporter = coroutineScope {
+        MapPopupState(this, browser, item, null, api).also { card -> card.export { _, track -> gpxPoints = track.lines.sumOf { it.size }; "" } }
+    }
+    mapOf(
+        "hasRoute" to (details.route != null), "elevations" to details.elevations.size,
+        "athletes" to details.athletes, "attempts" to details.attempts, "starred" to details.starred,
+        "hasLeader" to (details.leader != null), "hasPersonalResult" to details.hasPersonalResult,
+        "recordOnPage" to (loaded.record != null), "recordFromBoard" to (loaded.record == null && details.record != null),
+        "hasViewer" to (details.viewer != null), "sport" to details.sport,
+        "comparison" to withPersonalResult(details.record, listOfNotNull(details.leader)).size,
+        "leaderActivity" to opened?.id, "leaderOpenedMine" to opened?.mine, "openMessage" to opener.message.ifEmpty { null },
+        "gpxPoints" to gpxPoints, "gpxMessage" to exporter.message.ifEmpty { null }
+    )
+}
+
+// Sends a change and its undo through AccountSettingsState, as the temperature switch does.
+// Only the temperature unit changes, and it is set back; each step reads the settings again.
+private suspend fun settingsRoundTrip(): Map<String, Any?> {
+    val messages = mutableListOf<String>()
+    suspend fun settings(change: (AccountSettingsState) -> Unit = {}) = coroutineScope {
+        AccountSettingsState(this, { throw LoginRequired() }, { messages += it }).also { it.load(); change(it) }
+    }
+    fun AccountSettingsState.temperature(metric: Boolean, message: String) {
+        val display = requireNotNull(display)
+        setDisplay("temperature_show_metric", metric, display.copy(temperatureShowMetric = metric), message)
+    }
+    val before = requireNotNull(settings().display).temperatureShowMetric
+    settings { it.temperature(!before, "sent") }
+    val flipped = settings().display?.temperatureShowMetric
+    settings { it.temperature(before, "restored") }
+    val restored = settings().display?.temperatureShowMetric
+    return mapOf("flipped" to (flipped == !before), "restored" to (restored == before), "messages" to messages)
+}
+
+// The same AccountSettingsState as the settings screen; nothing is sent.
+private suspend fun profileSettingsProbe(): Map<String, Any?> = coroutineScope {
+    val settings = AccountSettingsState(this, { throw LoginRequired() }, {})
+    settings.load()
+    val snap = settings.snapshot.value ?: return@coroutineScope mapOf("error" to settings.snapshot.failure?.report())
+    val hideAddress = snap.privacy.mapVisibility?.let { StravaSettingsApi.loadHideAddress(it.hideAddressPath) }
+    val profile = requireNotNull(settings.profile)
+    profileSettingsReport(snap, hideAddress) + mapOf(
+        "formProblem" to (settings.form.problem(profile) != null),
+        "formFields" to settings.form.fields().keys.sorted(),
+        "metric" to settings.metric
+    )
+}
 
 internal fun profileSettingsReport(snap: StravaSettingsSnapshot, hideAddress: HideAddressData?): Map<String, Any?> {
     val emailItems = snap.email.groups.flatMap { it.items }

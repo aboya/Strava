@@ -32,7 +32,6 @@ internal class MapBrowser(val store: FeedStore, initial: MapViewState = MapViewS
     private val world = Camera(.5, .5, 2.0)
     var home by mutableStateOf(world)
     val position = mutableStateOf(initial.camera)
-    var actions by mutableStateOf<FeedActions?>(null)
     var library by mutableStateOf<Layer.SegmentMap?>(null)
     val savedLines by derivedStateOf {
         library?.let { map -> map.rows.mapNotNull { row -> map.collection.tracks[row.id]?.let(row::line) } }
@@ -129,7 +128,6 @@ internal fun BoxScope.ExploreLayers(browser: MapBrowser, camera: Camera, width: 
     val mode = browser.mode
     val sport = browser.sport
     val owner = browser.store.ownerId
-    val actions = browser.actions ?: browser.store.actions
     var retry by remember { mutableIntStateOf(0) }
     val saved = browser.savedLines
     val tooFar = saved == null && camera.zoom < 8
@@ -139,19 +137,19 @@ internal fun BoxScope.ExploreLayers(browser: MapBrowser, camera: Camera, width: 
         density, overlayZoom(camera.zoom, maxZoom))
     val heat = if (browser.heat) boxes(14).map { box ->
         box to key(box.tile) {
-            loadOverlay(box.tile, retry, 180, browser.expired) { Workouts.heatTile(box.tile) }
+            loadOverlay(box.tile, retry, 180, browser.expired) { MapApi.heatTile(box.tile) }
         }
     } else emptyList()
     val results = when {
         saved != null -> emptyList()
         tooFar || mode == ExploreMode.NONE -> emptyList()
-        mode == ExploreMode.ROUTES -> listOf(loadOverlay(Triple(viewport, sport, actions), retry, 400, browser.expired) {
-            Workouts.routes(viewport, sport, actions)
+        mode == ExploreMode.ROUTES -> listOf(loadOverlay(viewport to sport, retry, 400, browser.expired) {
+            MapApi.routes(viewport, sport)
         })
         else -> boxes(16).map { box ->
             key(box.tile) {
                 loadOverlay(Triple(box.tile, owner, sport), retry, 220, browser.expired) {
-                    Workouts.segmentTile(box.tile, requireNotNull(owner), sport)
+                    MapApi.segmentTile(box.tile, requireNotNull(owner), sport)
                 }
             }
         }

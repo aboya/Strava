@@ -158,7 +158,7 @@ internal fun SavedRoutesScreen(state: TimelineState, expired: () -> Unit) {
         val route = pending ?: return@rememberGpxExport
         scope.launch {
             try {
-                val file = Workouts.routeGpx(route.id)
+                val file = RouteApi.gpx(route.id)
                 val uri = context.downloadGpx(route.name) { it.write(file.xml) }
                 try {
                     context.openGpx(uri)
@@ -202,7 +202,7 @@ internal fun SavedRoutesScreen(state: TimelineState, expired: () -> Unit) {
             }
         }
         key(filter) {
-            RouteTiles(filter, state.store.actions, expired, pending?.id) {
+            RouteTiles(filter, expired, pending?.id) {
                 if (pending == null) {
                     pending = it
                     export()
@@ -213,10 +213,10 @@ internal fun SavedRoutesScreen(state: TimelineState, expired: () -> Unit) {
 }
 
 @Composable
-private fun RouteTiles(filter: RouteFilter, actions: FeedActions?, expired: () -> Unit,
+private fun RouteTiles(filter: RouteFilter, expired: () -> Unit,
                        exporting: String?, export: (SavedRoute) -> Unit) {
     val scroll = remember { LazyListState() }
-    val pager = remember { RoutePager(filter, actions) }
+    val pager = remember { RoutePager(filter) }
     val rows = remember { mutableStateListOf<SavedRoute>() }
     var error by remember { mutableStateOf<String?>(null) }
     var retry by remember { mutableIntStateOf(0) }
@@ -280,12 +280,12 @@ private fun RouteTiles(filter: RouteFilter, actions: FeedActions?, expired: () -
 @Composable
 private fun RoutePreview(url: String?, modifier: Modifier) {
     var retry by remember { mutableIntStateOf(0) }
-    var image by remember(url) { mutableStateOf<ImageBitmap?>(url?.let(Workouts::cachedMap)) }
+    var image by remember(url) { mutableStateOf<ImageBitmap?>(url?.let(Images::cachedMap)) }
     var failed by remember(url, retry) { mutableStateOf(false) }
     LaunchedEffect(url, retry) {
         if (url == null || image != null) return@LaunchedEffect
         try {
-            image = Workouts.map(url)
+            image = Images.map(url)
             failed = image == null
         } catch (e: CancellationException) {
             throw e

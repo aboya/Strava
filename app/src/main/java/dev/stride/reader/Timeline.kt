@@ -71,8 +71,8 @@ private fun TimelineContent(session: Session, settings: () -> Unit) {
     val current = state.selected
     val stars = remember(state, store.ownerId) {
         SegmentStars(scope,
-            read = { if (state.demo) emptySet() else Workouts.starredSegments(store.actions) },
-            write = { id, star -> if (!state.demo) Workouts.setStarred(id, star, store.actions) },
+            read = { if (state.demo) emptySet() else SegmentApi.starred() },
+            write = { id, star -> if (!state.demo) SegmentApi.setStarred(SegmentId(id), star) },
             failure = { error ->
                 if (error is LoginRequired) session.expired()
                 else scope.launch { state.snackbar.showSnackbar("Не удалось обновить любимые сегменты") }
@@ -321,7 +321,7 @@ internal fun mediaMaxHeight(screenHeight: Dp, screenWidth: Dp): Dp =
 private fun FeedStore.ownerProfile(): Pair<String, String?> {
     val ownWorkout = this[FeedType.MINE].feed?.workouts?.firstOrNull { !it.avatar.isNullOrBlank() || it.author.isNotBlank() }
         ?: this[FeedType.FOLLOWING].feed?.workouts?.firstOrNull { it.mine || (ownerId != null && it.athleteId == ownerId) }
-    val avatar = ownWorkout?.avatar?.takeIf { it.isNotBlank() } ?: ownerId?.let { Workouts.avatars[it] }
+    val avatar = ownWorkout?.avatar?.takeIf { it.isNotBlank() } ?: ownerId?.let { Images.avatars[it] }
     val name = ownWorkout?.author?.takeIf { it.isNotBlank() } ?: "Я"
     return name to avatar
 }
@@ -500,7 +500,9 @@ private fun FeedList(session: Session, state: TimelineState, bottomBar: Boolean 
     if (state.pending != null) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
     if (tab.failed == FeedTab.Request.REFRESH) {
         TextButton(onClick = { store.retry(tab, session::expired) }, modifier = Modifier.fillMaxWidth()) {
-            Text(if (feed == null) "Не удалось загрузить тренировки. Повторить" else "Не удалось обновить ленту. Повторить")
+            val reason = tab.failure?.message?.let { " ($it)" }.orEmpty()
+            Text(if (feed == null) "Не удалось загрузить тренировки$reason. Повторить" else "Не удалось обновить ленту$reason. Повторить",
+                textAlign = TextAlign.Center)
         }
     }
     // The resting indicator waits above the list. Without the clip it shows over the tabs.
@@ -576,15 +578,20 @@ private fun FeedView.search(text: String, scope: CoroutineScope) {
     scope.launch { list.scrollToItem(0) }
 }
 
+// Entries the parser could not read are not silently missing from the feed.
+internal fun skippedNote(skipped: List<MarkupIssue>) =
+    if (skipped.isEmpty()) "" else "\nНе удалось разобрать записей: ${skipped.size}"
+
 @Composable
 private fun FeedEnd(tab: FeedTab, retry: () -> Unit) {
     Box(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(16.dp), contentAlignment = Alignment.Center) {
         when {
             tab.failed == FeedTab.Request.MORE -> TextButton(onClick = retry) {
-                Text("Не удалось загрузить продолжение. Повторить")
+                val reason = tab.failure?.message?.let { " ($it)" }.orEmpty()
+                Text("Не удалось загрузить продолжение$reason. Повторить", textAlign = TextAlign.Center)
             }
             tab.feed?.next != null -> CircularProgressIndicator(Modifier.size(28.dp), color = Orange, strokeWidth = 3.dp)
-            tab.feed?.workouts?.isNotEmpty() == true -> Text("На этом всё",
+            tab.feed?.workouts?.isNotEmpty() == true -> Text("На этом всё" + skippedNote(tab.feed?.skipped.orEmpty()),
                 color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center, fontSize = 14.sp)
         }
     }

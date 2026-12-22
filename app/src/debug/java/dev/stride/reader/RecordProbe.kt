@@ -8,22 +8,31 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import dev.stride.reader.activity.ActivityApi
 import dev.stride.reader.record.ClimbCounter
+import dev.stride.reader.record.FitFileHandle
+import dev.stride.reader.record.FitFileRef
 import dev.stride.reader.record.FitReader
 import dev.stride.reader.record.FitStorage
+import dev.stride.reader.record.RecordingNotification
 import dev.stride.reader.record.GeoMath
-import dev.stride.reader.record.GpsSample
-import dev.stride.reader.record.MslAltitude
+import dev.stride.reader.record.ImuLog
+import dev.stride.reader.record.ImuLogger
+import dev.stride.reader.record.LocationFix
+import dev.stride.reader.record.RecordingPipeline
 import dev.stride.reader.record.RecordingPhase
 import dev.stride.reader.record.SensorSnapshot
-import dev.stride.reader.record.TrackFilter
 import dev.stride.reader.record.TrackLogWriter
 import dev.stride.reader.record.TrackSourceSelector
 import dev.stride.reader.record.WorkoutSport
 import dev.stride.reader.record.recordsTimerMs
+import dev.stride.reader.record.summarizeImuLog
 import dev.stride.reader.record.SensorStore
 import dev.stride.reader.record.TrackRecorder
 import dev.stride.reader.record.TrackRecorderService
 import dev.stride.reader.record.TrackUploadParser
+import kotlinx.coroutines.delay
+import java.io.File
+import java.io.InputStream
+import java.io.RandomAccessFile
 import kotlin.math.roundToInt
 
 internal fun recordProbe(context: Context): Map<String, Any?> {
@@ -41,7 +50,7 @@ internal fun recordProbe(context: Context): Map<String, Any?> {
     val configuredSensors = sensorStore.all().map { it.role.name }
     val notificationActive = context.getSystemService(NotificationManager::class.java)
         ?.activeNotifications
-        ?.any { it.id == TrackRecorderService.NOTIF_ID } == true
+        ?.any { it.id == RecordingNotification.NOTIF_ID } == true
     val recs = latestSummary?.records.orEmpty()
     val hrs = recs.mapNotNull { it.heartRate }
     val intervalsSec = recs.zipWithNext { a, b -> (b.timestampMs - a.timestampMs).coerceAtLeast(0L) / 1000.0 }
@@ -82,11 +91,13 @@ internal fun recordProbe(context: Context): Map<String, Any?> {
                 "otherLocFixes" to it.otherLocFixes,
                 "filterAccepted" to it.filterAccepted,
                 "filterRejected" to it.filterRejected,
-                "sensorEvents" to it.sensorEvents,
                 "blePackets" to it.blePackets,
                 "gnssUpdates" to it.gnssUpdates,
                 "lastError" to it.lastError
             )
+        },
+        "activeImu" to TrackRecorder.activeImuLog?.let {
+            mapOf("fileName" to it.fileName, "samples" to it.samples, "bytesWritten" to it.bytesWritten, "lastError" to it.lastError)
         },
         "latestLogFile" to logFiles.firstOrNull()?.let { ref ->
             mapOf(
@@ -151,7 +162,7 @@ internal suspend fun uploadTrackProbe(context: Context, offset: Int, source: Str
     }
 }
 
-internal fun summarizeTrackLogLines(lines: List<String>, fileName: String, sizeBytes: Long, index: Int, fileCount: Int): Map<String, Any?> {
+internal fun summarizeTrackLogLines(lines: Sequence<String>, fileName: String, sizeBytes: Long, index: Int, fileCount: Int): Map<String, Any?> {
     val eventCounts = LinkedHashMap<String, Int>()
     val sourceCounts = LinkedHashMap<String, Int>()
     val sourceAccSum = LinkedHashMap<String, Double>()
@@ -176,13 +187,16 @@ internal fun summarizeTrackLogLines(lines: List<String>, fileName: String, sizeB
     var bleConnections = 0
     var bleStale = 0
     val bleRoles = LinkedHashSet<String>()
+    var lineCount = 0
     var parseErrors = 0
     var trackSourceSwitches = 0
+    var imuStart: Map<String, Any?>? = null
     var firstTsMs: Long? = null
     var sessionMeta: Map<String, Any?>? = null
     val recentFilter = ArrayDeque<Map<String, Any?>>(12)
 
     for (line in lines) {
+        lineCount++
         val obj = runCatching { JsonParser.parseString(line).asJsonObject }.getOrNull()
         if (obj == null) {
             parseErrors++
@@ -306,6 +320,12 @@ internal fun summarizeTrackLogLines(lines: List<String>, fileName: String, sizeB
             }
             "ble_stale" -> bleStale++
             "track_source" -> trackSourceSwitches++
+            "imu_start" -> imuStart = mapOf(
+                "started" to obj.getAsJsonObject("sensors")?.entrySet()?.associate { (k, v) ->
+                    k to (v.asJsonObject.get("started")?.asBoolean == true)
+                },
+                "available" to obj.getAsJsonArray("available")?.map { it.asString }
+            )
         }
     }
 
@@ -318,9 +338,10 @@ internal fun summarizeTrackLogLines(lines: List<String>, fileName: String, sizeB
         "fileCount" to fileCount,
         "fileName" to fileName,
         "sizeBytes" to sizeBytes,
-        "lineCount" to lines.size,
+        "lineCount" to lineCount,
         "parseErrors" to parseErrors,
         "session" to sessionMeta,
+        "imuStart" to imuStart,
         "eventCounts" to eventCounts,
         "gpsSources" to mapOf(
             "fixCounts" to sourceCounts,
@@ -360,18 +381,59 @@ internal fun summarizeTrackLogLines(lines: List<String>, fileName: String, sizeB
 }
 
 internal fun recordLogProbe(context: Context, offset: Int): Map<String, Any?> {
+    TrackRecorder.activeImuLog?.flush()
     TrackRecorder.activeLogWriter?.requestFlush()
     val files = FitStorage.listLogFiles(context, limit = (offset + 1).coerceAtLeast(10))
     val ref = files.getOrNull(offset) ?: throw BadProbe("offset")
-    val lines = FitStorage.readLogLines(context, ref)
-    return summarizeTrackLogLines(
-        lines = lines,
-        fileName = ref.displayName,
-        sizeBytes = ref.sizeBytes,
-        index = offset,
-        fileCount = files.size
-    )
+    val summary = FitStorage.useLogLines(context, ref) { lines ->
+        summarizeTrackLogLines(
+            lines = lines,
+            fileName = ref.displayName,
+            sizeBytes = ref.sizeBytes,
+            index = offset,
+            fileCount = files.size
+        )
+    }
+    val imu = FitStorage.findImuForLog(context, ref.displayName)?.let {
+        mapOf("fileName" to it.displayName, "sizeBytes" to it.sizeBytes) + imuReport { FitStorage.openStream(context, it) }
+    }
+    return summary + ("imu" to imu)
 }
+
+private fun imuReport(open: () -> InputStream): Map<String, Any?> = try {
+    open().buffered(1 shl 16).use(::summarizeImuLog)
+} catch (e: Exception) {
+    mapOf("error" to (e.message ?: e.javaClass.simpleName))
+}
+
+/** Runs the sensor logger of a recording for a few seconds into a temporary file and reads the file back. */
+internal suspend fun imuCheckProbe(context: Context): Map<String, Any?> {
+    val file = File.createTempFile("imu_check", FitStorage.IMU_EXT, context.cacheDir)
+    try {
+        val raf = RandomAccessFile(file, "rw")
+        val log = ImuLog(FitFileHandle(FitFileRef(file.name, null, file, 0L, 0L), raf.channel, raf))
+        val logger = ImuLogger(context) { log }
+        val started = logger.start()
+        try {
+            delay(IMU_CHECK_MS)
+        } finally {
+            logger.stop()
+            log.close()
+        }
+        return mapOf(
+            "registered" to started["sensors"],
+            "samples" to log.samples,
+            "sizeBytes" to file.length(),
+            "mbPerHour" to (file.length() * (3_600_000.0 / IMU_CHECK_MS) / 1e6).roundToInt(),
+            "writeError" to log.lastError,
+            "imu" to imuReport { file.inputStream() }
+        )
+    } finally {
+        file.delete()
+    }
+}
+
+private const val IMU_CHECK_MS = 5_000L
 
 private class FixPoint(val timestampMs: Long, val lat: Double, val lon: Double)
 
@@ -400,11 +462,20 @@ private fun ascentMeters(altitudes: List<Double?>): Int =
 private fun JsonObject?.num(key: String): Double? = this?.get(key)?.takeIf { !it.isJsonNull }?.asDouble
 
 /**
- * Replays a raw track log through the app's [TrackSourceSelector], [MslAltitude] and [TrackFilter].
+ * Replays a raw track log through the [RecordingPipeline] of the recording service: source choice, sea-level
+ * altitude and the track filter, in the same order and with the same inputs.
  * [mode] is `auto` (the service's source choice), `gps` or `fused`. Accelerometer state and footpod speed
  * come from the logged filter rows. Returns counters and deviations from the fused feed, never coordinates.
  */
-internal fun replayTrackLog(lines: Sequence<String>, mode: String): Map<String, Any?> {
+internal fun replayTrackLog(lines: Sequence<String>, mode: String): Map<String, Any?> = replayLog(lines, mode).summary
+
+// A recording-phase fix of the log with the accuracy of its Doppler speed and bearing, for the smoother.
+internal class LoggedFix(val fix: LocationFix, val speedAccMps: Double?, val bearingAccDeg: Double?)
+
+internal class LogReplay(val summary: Map<String, Any?>, val records: List<dev.stride.reader.record.FitRecord>, val fixes: List<LoggedFix>)
+
+internal fun replayLog(lines: Sequence<String>, mode: String): LogReplay {
+    val logged = mutableListOf<LoggedFix>()
     var sport = WorkoutSport.RUN
     var pollMs = 1_000L
     var sdkInt = 0
@@ -414,9 +485,8 @@ internal fun replayTrackLog(lines: Sequence<String>, mode: String): Map<String, 
     val original = mutableListOf<FixPoint>()
     val originalAltitudes = mutableListOf<Double?>()
     val fused = mutableListOf<FixPoint>()
-    val selector = TrackSourceSelector()
-    val seaLevel = MslAltitude()
-    val filter = TrackFilter()
+    // Created at the first fix, when the log has told which Android version recorded it.
+    var pipeline: RecordingPipeline? = null
     val fixCounts = LinkedHashMap<String, Int>()
     val takenCounts = LinkedHashMap<String, Int>()
     val reasons = LinkedHashMap<String, Int>()
@@ -451,51 +521,51 @@ internal fun replayTrackLog(lines: Sequence<String>, mode: String): Map<String, 
                 }
             }
             "loc" -> {
-                if (obj.get("phase")?.asString != RecordingPhase.RECORDING.name) continue
                 val source = obj.get("source")?.asString ?: continue
-                val lat = obj.num("lat") ?: continue
-                val lon = obj.num("lon") ?: continue
-                val ageMs = obj.num("locMonoAgeMs")?.toLong()?.coerceIn(0L, 10_000L) ?: 0L
-                val fixMs = (obj.num("tsMs")?.toLong() ?: continue) - ageMs
-                val fixMonoMs = (obj.num("monoMs")?.toLong() ?: continue) - ageMs
-                val accuracy = obj.num("accM")?.toFloat() ?: 999f
-                fixCounts[source] = (fixCounts[source] ?: 0) + 1
-                if (TrackSourceSelector.isFused(source)) fused.add(FixPoint(fixMs, lat, lon))
-                val altitude = obj.num("altM")
-                val msl = obj.num("mslAltM")
-                seaLevel.observe(altitude, msl)
-                val take = when (mode) {
-                    "gps" -> source == TrackLogWriter.SOURCE_GPS
-                    "fused" -> TrackSourceSelector.isFused(source)
-                    else -> {
-                        val previous = selector.current
-                        selector.accept(source, fixMonoMs, accuracy).also { taken ->
-                            if (taken && previous != null && previous != source) switches++
-                        }
-                    }
-                }
-                if (!take) continue
-                takenCounts[source] = (takenCounts[source] ?: 0) + 1
-                val sample = GpsSample(
-                    timestampMs = fixMs,
-                    lat = lat,
-                    lon = lon,
-                    altitudeMeters = if (sdkInt in 1 until 34) altitude else seaLevel.resolve(altitude, msl),
-                    accuracyMeters = accuracy,
-                    gpsSpeedMps = obj.num("speedMps"),
-                    bearingDeg = obj.num("bearingDeg")?.toFloat(),
-                    source = source
+                val fix = LocationFix(
+                    source = source,
+                    lat = obj.num("lat") ?: continue,
+                    lon = obj.num("lon") ?: continue,
+                    accuracyMeters = obj.num("accM")?.toFloat() ?: LocationFix.UNKNOWN_ACCURACY,
+                    wallMs = obj.num("tsMs")?.toLong() ?: continue,
+                    monoMs = obj.num("monoMs")?.toLong() ?: continue,
+                    ageMs = LocationFix.clampAge(obj.num("locMonoAgeMs")?.toLong()),
+                    altitudeMeters = obj.num("altM"),
+                    mslAltitudeMeters = obj.num("mslAltM"),
+                    speedMps = obj.num("speedMps"),
+                    bearingDeg = obj.num("bearingDeg")?.toFloat()
                 )
-                val trace = filter.offerWithTrace(sample, sport, SensorSnapshot(runSpeedMps = runSpeed), accelMoving, pollMs)
+                val replay = pipeline ?: RecordingPipeline(RecordingPipeline.mslSupported(sdkInt)).also { pipeline = it }
+                // The service chooses the source before it looks at the phase, so paused fixes move the selector too.
+                val force: ((String) -> Boolean)? = when (mode) {
+                    "gps" -> { s -> s == TrackLogWriter.SOURCE_GPS }
+                    "fused" -> TrackSourceSelector::isFused
+                    else -> null
+                }
+                if (obj.get("phase")?.asString != RecordingPhase.RECORDING.name) {
+                    replay.select(fix, force)
+                    continue
+                }
+                fixCounts[source] = (fixCounts[source] ?: 0) + 1
+                logged.add(LoggedFix(fix, obj.num("speedAccMps"), obj.num("bearingAccDeg")))
+                if (TrackSourceSelector.isFused(source)) fused.add(FixPoint(fix.fixWallMs, fix.lat, fix.lon))
+                val decision = replay.select(fix, force)
+                if (force == null && decision.previous != null && decision.switched(source)) switches++
+                if (!decision.taken) continue
+                takenCounts[source] = (takenCounts[source] ?: 0) + 1
+                // The log has no geoid model output, so a fix without sea-level altitude keeps it empty, as on Android 13.
+                val trace = replay.offer(replay.sample(fix), sport, SensorSnapshot(runSpeedMps = runSpeed), accelMoving, pollMs)
                 reasons[trace.reason] = (reasons[trace.reason] ?: 0) + 1
                 splinePoints += trace.splineAdjustments.size
             }
         }
     }
 
+    val filter = (pipeline ?: RecordingPipeline(RecordingPipeline.mslSupported(sdkInt))).filter
+    val seaLevel = pipeline?.seaLevel
     val replayed = filter.currentPoints()
     val fusedSorted = fused.sortedBy { it.timestampMs }
-    return mapOf(
+    val summary = mapOf(
         "mode" to mode,
         "sport" to sport.name,
         "parseErrors" to parseErrors,
@@ -509,7 +579,7 @@ internal fun replayTrackLog(lines: Sequence<String>, mode: String): Map<String, 
         "timerSeconds" to recordsTimerMs(replayed) / 1000L,
         "ascentM" to ascentMeters(replayed.map { it.altitudeMeters }),
         "altitudeRecords" to replayed.count { it.altitudeMeters != null },
-        "geoidSeparationM" to seaLevel.geoidSeparationM?.roundToInt(),
+        "geoidSeparationM" to seaLevel?.geoidSeparationM?.roundToInt(),
         "deviationFromFusedM" to deviationFromFused(replayed.map { FixPoint(it.timestampMs, it.lat, it.lon) }, fusedSorted),
         "original" to mapOf(
             "records" to original.size,
@@ -518,6 +588,7 @@ internal fun replayTrackLog(lines: Sequence<String>, mode: String): Map<String, 
             "deviationFromFusedM" to deviationFromFused(original, fusedSorted)
         )
     )
+    return LogReplay(summary, replayed, logged)
 }
 
 internal fun recordReplayProbe(context: Context, offset: Int, source: String?): Map<String, Any?> {

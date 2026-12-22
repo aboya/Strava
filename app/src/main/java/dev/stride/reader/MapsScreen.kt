@@ -123,16 +123,12 @@ internal fun MapsScreen(state: TimelineState, expired: () -> Unit, library: Laye
     var board by remember { mutableStateOf<ExploreLine?>(null) }
     LaunchedEffect(browser) {
         if (library != null) return@LaunchedEffect
-        try {
-            val (home, actions) = Workouts.maps()
-            browser.home = home
-            browser.actions = actions
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: LoginRequired) {
-            expired()
-        } catch (_: Exception) {
-            if (browser.position.value == null) snackbar.showSnackbar("Начальная область недоступна. Выберите место на карте.")
+        guarded(expired) {
+            browser.home = MapApi.home()
+        }.onFailure { failure ->
+            if (failure !is LoginRequired) {
+                if (browser.position.value == null) snackbar.showSnackbar("Начальная область недоступна. Выберите место на карте.")
+            }
         }
     }
     val selected = browser.selected
@@ -208,7 +204,7 @@ private fun RowScope.SegmentMapStatus(map: Layer.SegmentMap, browser: MapBrowser
     var failure by remember(retry) { mutableStateOf<String?>(null) }
     var loading by remember(retry) { mutableStateOf(true) }
     LaunchedEffect(map, retry) {
-        try {
+        guarded(browser.expired) {
             snapshotFlow { map.rows }.collect { rows ->
                 loading = true
                 loadSegmentTracks(rows.filter { it.id !in collection.tracks }, { row, data, error ->
@@ -221,13 +217,11 @@ private fun RowScope.SegmentMapStatus(map: Layer.SegmentMap, browser: MapBrowser
                     if (lines.isNotEmpty()) browser.select(lines)
                 }
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: LoginRequired) {
-            browser.expired()
-        } catch (e: Exception) {
-            failure = detailError(e)
-            loading = false
+        }.onFailure {
+            if (it !is LoginRequired) {
+                failure = detailError(it)
+                loading = false
+            }
         }
     }
     val lines = browser.savedLines.orEmpty()
@@ -288,19 +282,15 @@ private fun MapBoard(item: ExploreLine, browser: MapBrowser, state: TimelineStat
                 if (!opening) scope.launch {
                     opening = true
                     try {
-                        state.openMapEffort(item, row)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: LoginRequired) {
-                        browser.expired()
-                    } catch (_: Exception) {
-                        state.snackbar.showSnackbar("Не удалось открыть тренировку")
+                        action(browser.expired, "Не удалось открыть тренировку", { scope.launch { state.snackbar.showSnackbar(it) } }) {
+                            MapPopupApi.effortWorkout(item, row, state.store.ownerId)
+                        }?.let(state::openLinkedWorkout)
                     } finally {
                         opening = false
                     }
                 }
             }, item.id, item.sportName, browser.details?.viewer ?: state.store.ownerId, browser.details?.record) { page ->
-                val result = Workouts.mapBoard(item, filter, page, browser.actions ?: state.store.actions)
+                val result = SegmentApi.mapBoard(item, filter, page)
                 if (result.personalRank != null || result.record != null) {
                     browser.details?.let { details ->
                         if (!details.hasPersonalResult || details.record == null && result.record != null) {
@@ -314,94 +304,21 @@ private fun MapBoard(item: ExploreLine, browser: MapBrowser, state: TimelineStat
     }
 }
 
-private val ExploreLine.sportName get() = FeedParser.sports[sport] ?: "Тренировка"
-
-private suspend fun TimelineState.openMapEffort(item: ExploreLine, row: SegmentEffort, personal: Boolean = false) {
-    val id = Workouts.segmentActivity(row)
-    val mine = personal || row.person?.id?.let { it == store.ownerId } == true
-    openLinkedWorkout(row.workout(id, item.sportName, mine))
-}
-
 @Composable
 private fun MapPopup(browser: MapBrowser, item: ExploreLine, state: TimelineState, sheet: Modifier,
                      leaders: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var message by remember { mutableStateOf("") }
-    var failed by remember { mutableStateOf(false) }
-    var retry by remember { mutableIntStateOf(0) }
-    var opening by remember { mutableStateOf(false) }
-    val details = browser.details
+    val popup = remember(item) { MapPopupState(scope, browser, item, state.store.ownerId) }
+    val details = popup.details
     val leader = details?.leader
     val record = details?.record
     val comparison = withPersonalResult(record, listOfNotNull(leader))
-    val busy = browser.exporting || opening
-    LaunchedEffect(details?.hasPersonalResult, record) {
-        if (details?.hasPersonalResult != true || record != null) return@LaunchedEffect
-        try {
-            val personal = Workouts.mapBoard(item, BoardFilter.MINE, 1, browser.actions ?: state.store.actions)
-            val best = personal.bestForViewer(details.viewer ?: state.store.ownerId) ?: return@LaunchedEffect
-            if (browser.details === details) browser.details = details.copy(record = best)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: LoginRequired) {
-            browser.expired()
-        } catch (_: Exception) {
-            // Some accounts cannot load the personal board. Keep the public segment available.
-        }
-    }
-    fun openEffort(row: SegmentEffort) {
-        if (busy) return
-        scope.launch {
-            opening = true
-            try {
-                state.openMapEffort(item, row, row == record)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: LoginRequired) {
-                browser.expired()
-            } catch (_: Exception) {
-                message = "Не удалось открыть тренировку"
-            } finally {
-                opening = false
-            }
-        }
-    }
-    LaunchedEffect(retry) {
-        if (!item.segment || details != null) return@LaunchedEffect
-        failed = false
-        try {
-            val result = Workouts.mapSegment(item.id)
-            if (browser.selected?.id == item.id) browser.details = result
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: LoginRequired) {
-            browser.expired()
-        } catch (_: Exception) {
-            failed = true
-        }
-    }
-    fun saveAndOpen() {
-        if (browser.exporting) return
-        browser.exporting = true
-        message = ""
-        scope.launch {
-            try {
-                val track = if (item.segment) ActivityApi.effortGpx(item.id, requireNotNull(leader)) else GpxTrack(item.lines)
-                message = context.saveAndOpenGpx(item.name, track)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: LoginRequired) {
-                browser.expired()
-            } catch (_: Exception) {
-                message = if (item.segment) "Не удалось получить полный трек лидера с отметками времени"
-                    else "Не удалось подготовить GPX"
-            } finally {
-                browser.exporting = false
-            }
-        }
-    }
-    val export = rememberGpxExport({ message = it }, ::saveAndOpen)
+    val busy = popup.busy
+    LaunchedEffect(details?.hasPersonalResult, record) { popup.loadRecord() }
+    LaunchedEffect(popup.attempt) { popup.loadSegment() }
+    fun openEffort(row: SegmentEffort) = popup.open(row, state::openLinkedWorkout)
+    val export = rememberGpxExport({ popup.message = it }) { popup.export(context::saveAndOpenGpx) }
     @Composable fun card(modifier: Modifier) {
         Surface(modifier, shape = RoundedCornerShape(22.dp), shadowElevation = 8.dp) {
             Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp),
@@ -414,14 +331,14 @@ private fun MapPopup(browser: MapBrowser, item: ExploreLine, state: TimelineStat
                         Icon(Icons.Default.Close, "Закрыть")
                     }
                 }
-                if (!item.segment) item.photo?.let { remotePhoto(it, 1024) ?: Workouts.cachedPhoto(it, 256) }?.let {
+                if (!item.segment) item.photo?.let { remotePhoto(it, 1024) ?: Images.cachedPhoto(it, 256) }?.let {
                     Image(it, item.name, Modifier.fillMaxWidth().height(154.dp).clip(RoundedCornerShape(14.dp)),
                         contentScale = ContentScale.Crop)
                 }
                 MapMetrics(item, details)
                 if (item.segment) {
-                    if (details == null && !failed) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
-                    if (failed) TextButton({ retry++ }) { Text("Не удалось загрузить сегмент · Повторить") }
+                    if (popup.loadingSegment) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
+                    popup.segmentFailure?.let { RetryButton("Не удалось загрузить сегмент", it, retry = popup::retrySegment) }
                     if (record != null) {
                         Row(Modifier.fillMaxWidth().clickable(enabled = !busy, onClickLabel = "Открыть мою тренировку") {
                             openEffort(record)
@@ -457,7 +374,7 @@ private fun MapPopup(browser: MapBrowser, item: ExploreLine, state: TimelineStat
                     }
                 }
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
-                if (message.isNotEmpty()) Text(message, fontSize = 14.sp, lineHeight = 17.sp)
+                if (popup.message.isNotEmpty()) Text(popup.message, fontSize = 14.sp, lineHeight = 17.sp)
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (item.segment) Button(leaders, Modifier.weight(1f), enabled = !busy,
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFBE4300), contentColor = Color.White),
@@ -486,7 +403,7 @@ private fun MapMetrics(item: ExploreLine, details: MapSegment?) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         val sport = ExploreSport.entries.find { it.wire == item.sport && it != ExploreSport.ALL }
-        Icon(painterResource(sportIcon(FeedParser.sports[item.sport].orEmpty())), sport?.label, Modifier.size(25.dp))
+        Icon(painterResource(sportIcon(Sport.labels[item.sport].orEmpty())), sport?.label, Modifier.size(25.dp))
         val stats = listOfNotNull(
             String.format(Locale.getDefault(), "%.2f км", (details?.meters ?: item.meters) / 1000),
             (details?.grade ?: item.grade)?.let { String.format(Locale.getDefault(), "%.1f%%", it) },

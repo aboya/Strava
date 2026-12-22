@@ -37,7 +37,8 @@ internal class SegmentBoard {
     var rows by mutableStateOf(emptyList<SegmentEffort>())
     var more by mutableStateOf(true)
     var loading by mutableStateOf(false)
-    var failed by mutableStateOf(false)
+    var failure by mutableStateOf<Failure?>(null)
+    val failed get() = failure != null
     var total by mutableStateOf<Int?>(null)
     var personalRank by mutableStateOf<Int?>(null)
     var record by mutableStateOf<SegmentEffort?>(null)
@@ -47,26 +48,24 @@ internal class SegmentBoard {
 
     suspend fun load(all: Boolean, expired: () -> Unit, fetch: suspend (Int) -> SegmentPage) {
         loading = true
-        failed = false
+        failure = null
         try {
-            while (more) {
-                val next = fetch(page)
-                val combined = (rows + next.rows).distinctBy { it.id }
-                total = next.total ?: total
-                personalRank = next.personalRank ?: personalRank
-                record = next.record ?: record
-                val added = combined.size > rows.size
-                rows = combined
-                more = next.more && added && combined.size < (total ?: Int.MAX_VALUE)
-                page++
-                if (!all) break
+            guarded(expired) {
+                while (more) {
+                    val next = fetch(page)
+                    val combined = (rows + next.rows).distinctBy { it.id }
+                    total = next.total ?: total
+                    personalRank = next.personalRank ?: personalRank
+                    record = next.record ?: record
+                    val added = combined.size > rows.size
+                    rows = combined
+                    more = next.more && added && combined.size < (total ?: Int.MAX_VALUE)
+                    page++
+                    if (!all) break
+                }
+            }.onFailure { error ->
+                if (error !is LoginRequired) failure = Failure.of(error)
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: LoginRequired) {
-            expired()
-        } catch (_: Exception) {
-            failed = true
         } finally {
             loading = false
         }
@@ -77,8 +76,8 @@ internal class SegmentBoard {
 internal fun BoardStatus(board: SegmentBoard, empty: Boolean, shown: Int = board.rows.size) {
     when {
         board.loading -> LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
-        board.failed -> TextButton({ board.request++ }, Modifier.fillMaxWidth()) {
-            Text("Не удалось загрузить все результаты. Повторить")
+        board.failed -> RetryButton("Не удалось загрузить все результаты", board.failure, Modifier.fillMaxWidth()) {
+            board.request++
         }
         board.incomplete && shown < (board.total ?: 0) ->
             Text("Strava предоставила $shown из ${board.total} результатов.", Modifier.padding(16.dp),
@@ -88,7 +87,7 @@ internal fun BoardStatus(board: SegmentBoard, empty: Boolean, shown: Int = board
 }
 
 @Composable
-internal fun SegmentScreens(segment: Segment, page: Details, profile: Profile?, route: Route?, timeline: TimelineState,
+internal fun SegmentScreens(segment: Segment, page: ActivityPage, profile: Profile?, route: Route?, timeline: TimelineState,
                             expired: () -> Unit, comparison: Layer.Comparison? = null, close: () -> Unit) {
     val demo = timeline.demo
     var screen by remember { mutableStateOf(if (comparison == null) SegmentView.DETAIL else SegmentView.ANALYSIS) }
@@ -110,7 +109,7 @@ internal fun SegmentScreens(segment: Segment, page: Details, profile: Profile?, 
     LaunchedEffect(history.request, needHistory) {
         if (!demo && overview == null) {
             try {
-                overview = Workouts.segmentOverview(segment)
+                overview = SegmentApi.overview(segment)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: LoginRequired) {
@@ -123,7 +122,7 @@ internal fun SegmentScreens(segment: Segment, page: Details, profile: Profile?, 
         if (!needHistory) return@LaunchedEffect
         history.load(true, expired) { index ->
             if (demo) sampleBoard(BoardFilter.MINE, attempt)
-            else Workouts.personalPage(page, segment, overview, index)
+            else SegmentApi.personalPage(page, segment, overview, index)
         }
     }
     val rows = remember(history.rows, attempt, overview) {
@@ -170,7 +169,7 @@ internal fun SegmentScreens(segment: Segment, page: Details, profile: Profile?, 
         val record = mine && (row.id == comparison?.personalId ||
             row.id == best?.id && (overview?.record != null || !history.more))
         // Leaderboards usually omit the picture. The athlete or workout page fills it in.
-        val picture = avatar ?: person?.let { Workouts.avatars[it.id]?.ifEmpty { null } } ?: loaded?.avatar
+        val picture = avatar ?: person?.let { Images.avatars[it.id]?.ifEmpty { null } } ?: loaded?.avatar
         return Attempt(row, label, name, picture, mine, record)
     }
     fun pick(row: SegmentEffort) {
@@ -190,20 +189,20 @@ internal fun SegmentScreens(segment: Segment, page: Details, profile: Profile?, 
         scope.launch {
             opening = true
             try {
-                val id = Workouts.segmentActivity(row)
-                val target = row.workout(id, activity.sport, personal)
-                timeline.openLinkedWorkout(when {
-                    id == activity.id || demo && id == selected.activityId -> activity
-                    demo -> target.copy(title = "Круг по парку", metrics = listOf(Metric("Время", row.time),
-                        Metric("Темп", row.pace), Metric("Дистанция", segment.distance)))
-                    else -> target
-                })
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: LoginRequired) {
-                expired()
-            } catch (_: Exception) {
-                snackbar.showSnackbar("Не удалось открыть тренировку")
+                guarded(expired) {
+                    val id = SegmentApi.effortActivity(row)
+                    val target = row.workout(id, activity.sport, personal)
+                    timeline.openLinkedWorkout(when {
+                        id == activity.id || demo && id == selected.activityId -> activity
+                        demo -> target.copy(title = "Круг по парку", metrics = listOf(Metric("Время", row.time),
+                            Metric("Темп", row.pace), Metric("Дистанция", segment.distance)))
+                        else -> target
+                    })
+                }.onFailure { failure ->
+                    if (failure !is LoginRequired) {
+                        snackbar.showSnackbar("Не удалось открыть тренировку (${Failure.of(failure).message})")
+                    }
+                }
             } finally {
                 opening = false
             }
@@ -376,7 +375,7 @@ internal fun SegmentScreens(segment: Segment, page: Details, profile: Profile?, 
 }
 
 @Composable
-private fun EffortExportButton(segment: Segment, slots: List<SegmentEffort>, page: Details, analysis: AnalysisState,
+private fun EffortExportButton(segment: Segment, slots: List<SegmentEffort>, page: ActivityPage, analysis: AnalysisState,
                                snackbar: SnackbarHostState, expired: () -> Unit) {
     val scope = rememberCoroutineScope()
     GpxButton(segment.name, "Не удалось получить полный трек первой попытки с отметками времени",
@@ -390,12 +389,12 @@ private fun EffortExportButton(segment: Segment, slots: List<SegmentEffort>, pag
 private fun SegmentMap(url: String?, modifier: Modifier) {
     var attempt by remember { mutableIntStateOf(0) }
     var failed by remember(url) { mutableStateOf(false) }
-    var image by remember(url) { mutableStateOf(url?.let(Workouts::cachedMap)) }
+    var image by remember(url) { mutableStateOf(url?.let(Images::cachedMap)) }
     LaunchedEffect(url, attempt) {
         if (url == null || image != null) return@LaunchedEffect
         failed = false
         try {
-            image = Workouts.map(url)
+            image = Images.map(url)
             failed = image == null
         } catch (e: CancellationException) {
             throw e

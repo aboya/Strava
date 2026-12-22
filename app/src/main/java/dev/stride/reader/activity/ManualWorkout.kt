@@ -1,6 +1,7 @@
 package dev.stride.reader.activity
 
 import dev.stride.reader.FeedParser
+import dev.stride.reader.Sport
 import okhttp3.FormBody
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
@@ -135,7 +136,7 @@ internal object ManualWorkoutParser {
         "TrailRun" -> "Трейл"
         "Swim" -> "Плавание"
         "VirtualRide" -> "Велотренажёр"
-        else -> FeedParser.sports[sport] ?: "Тренировка"
+        else -> Sport.fromCode(sport)?.label ?: "Тренировка"
     }
 
     fun parseForm(html: String): ManualWorkoutForm {

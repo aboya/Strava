@@ -168,8 +168,8 @@ internal fun ManualWorkoutScreen(state: TimelineState, expired: () -> Unit) {
 
     val dateFormatter = remember { DateTimeFormatter.ofPattern("dd.MM.yyyy") }
     val timeFormatter = remember { DateTimeFormatter.ofPattern("HH:mm") }
-    val sportOptions = form?.sports ?: FeedParser.sports.keys.toList()
-    val sportNames = remember(form) { form?.sportLabels.orEmpty() + FeedParser.sports }
+    val sportOptions = form?.sports ?: Sport.common.keys.toList()
+    val sportNames = remember(form) { form?.sportLabels.orEmpty() + Sport.labels }
     val audienceOptions = form?.audiences.orEmpty()
     val defaultTitle = ManualWorkoutParser.defaultTitleForSport(sport)
 
@@ -219,7 +219,7 @@ internal fun ManualWorkoutScreen(state: TimelineState, expired: () -> Unit) {
                                         state.openCreatedActivity(
                                             activityId,
                                             resolvedTitle,
-                                            FeedParser.sports[sport] ?: sport
+                                            Sport.labels[sport] ?: sport
                                         )
                                     }
                                 } catch (cancelled: CancellationException) {

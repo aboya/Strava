@@ -49,7 +49,7 @@ private fun tileImage(tile: MapTile, source: TileSource, retry: Int): TileImage 
         state = TileImage()
         delay(100) // Skip tiles that only flash into view during a gesture.
         state = try {
-            val bitmap = Workouts.tile(tile, source)
+            val bitmap = MapApi.tile(tile, source)
             TileImage(bitmap, bitmap == null)
         } catch (e: CancellationException) {
             throw e

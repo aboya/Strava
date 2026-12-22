@@ -12,11 +12,11 @@ class ProbesTest {
         val item = Workout("7", "private", "private", "Бег", "", listOf(Metric("Дистанция", "5 км")), 0, 0,
             gear = "private", description = "private")
         val data = layoutProbe(item, object : DetailRequests {
-            override suspend fun details(item: Workout) = Details(item, false, hasRoute = true)
+            override suspend fun details(item: Workout) = ActivityPage(item, false, hasRoute = true)
             override suspend fun profile(item: Workout, headers: StreamHeaders?, keepStreams: Boolean) = sampleProfile()
-            override suspend fun lapData(details: Details) = error("unexpected")
+            override suspend fun lapData(details: ActivityPage) = error("unexpected")
             override suspend fun route(item: Workout, headers: StreamHeaders?) = throw java.io.IOException("private")
-            override suspend fun bestEfforts(details: Details) = listOf(ResultRow("private", "private"))
+            override suspend fun bestEfforts(details: ActivityPage) = listOf(ResultRow("private", "private"))
         })
         assertEquals(3, (data["initialCells"] as List<*>).size)
         assertEquals(data["initialCells"], data["loadedCells"])
@@ -35,13 +35,13 @@ class ProbesTest {
         val item = Workout("7", "private", "private", "Велосипед", "", emptyList(), 0, 0, description = "private")
         val profile = sampleProfile()!!
         val data = chartsProbe(item, 1, object : DetailRequests {
-            override suspend fun details(item: Workout) = Details(item, false, showLaps = true)
+            override suspend fun details(item: Workout) = ActivityPage(item, false, showLaps = true)
             override suspend fun profile(item: Workout, headers: StreamHeaders?, keepStreams: Boolean) = profile
-            override suspend fun lapData(details: Details) =
+            override suspend fun lapData(details: ActivityPage) =
                 """[{"start_index":0,"end_index":250,"distance":4965,"moving_time":1100},
                    {"start_index":251,"end_index":500,"distance":4965,"moving_time":1000}]"""
             override suspend fun route(item: Workout, headers: StreamHeaders?) = error("unexpected")
-            override suspend fun bestEfforts(details: Details) = error("unexpected")
+            override suspend fun bestEfforts(details: ActivityPage) = error("unexpected")
         })
         val charts = Gson().toJsonTree(data["charts"]).asJsonObject
         // A ride has no pace chart.
@@ -119,11 +119,11 @@ class ProbesTest {
     @Test fun activityReportOnlyContainsDiagnosticFields() {
         val w = Workout("1", "private", "private", "Run", "", listOf(Metric("distance", "2 km")), 3, 5,
             description = "private", avatar = "private", gear = "private", device = "private")
-        val data = activityReport(Details(w, true, streams = StreamHeaders("private")))
+        val data = activityReport(ActivityPage(w, true, streams = StreamHeaders("private")))
         assertEquals(3, data["kudos"])
         assertEquals(true, data["hasDevice"])
         assertEquals(w.metrics, data["metrics"])
-        assertEquals(Workouts.timeoutSeconds, data["timeoutSeconds"])
+        assertEquals(StravaClient.timeoutSeconds, data["timeoutSeconds"])
         assertFalse(Gson().toJson(data).contains("private"))
     }
 
@@ -143,7 +143,7 @@ class ProbesTest {
         assertEquals(true, data["hasData"])
         assertEquals(2, data["count"])
         assertEquals(1, data["trendDirection"])
-        assertEquals(Workouts.timeoutSeconds, data["timeoutSeconds"])
+        assertEquals(StravaClient.timeoutSeconds, data["timeoutSeconds"])
         assertFalse(Gson().toJson(data).contains("private"))
     }
 
@@ -274,7 +274,7 @@ class ProbesTest {
         assertEquals(true, report["hasConfirmation"])
 
         val companions = companionsProbeSummary(
-            Details(Workout("10", "private_owner", "private_title", "Бег", "", emptyList(), 0, 0), false,
+            ActivityPage(Workout("10", "private_owner", "private_title", "Бег", "", emptyList(), 0, 0), false,
                 companions = listOf(CompanionAthlete("private_name", null, "22"))),
             listOf(CompanionAthlete("private_name", "https://example.org/a.jpg", "22", "33", "private_workout", "private_city", true, false))
         )
@@ -305,7 +305,7 @@ class ProbesTest {
 
         val comment = Comment("44", "Secret Author", null, "Secret comment text", null, 2, true,
             Person("555", "Secret Author", null), listOf(0..5), deletable = false)
-        val details = Details(Workout("999", "Secret Owner", "Secret Run", "Бег", "", emptyList(), 5, 1,
+        val details = ActivityPage(Workout("999", "Secret Owner", "Secret Run", "Бег", "", emptyList(), 5, 1,
             commentsEnabled = true, canLike = true, thread = listOf(comment)), false)
         val commReport = commentsReport("999", details)
         val commJson = Gson().toJson(commReport)

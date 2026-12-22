@@ -1,5 +1,6 @@
 package dev.stride.reader.activity
 
+import dev.stride.reader.StravaIds
 import com.google.gson.JsonArray
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
@@ -31,7 +32,7 @@ internal data class ReportPrompt(
 internal data class ReportAnswer(val questionKey: String, val choiceKey: String)
 
 internal object ActivityReportParser {
-    private val numericId = Regex("[1-9][0-9]{0,19}")
+    private val numericId = StravaIds.pattern
 
     private fun JsonObject.str(key: String): String? =
         get(key)?.takeIf { it.isJsonPrimitive }?.asString?.trim()?.takeIf { it.isNotEmpty() }

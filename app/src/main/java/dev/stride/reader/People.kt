@@ -119,9 +119,11 @@ internal fun ago(time: Instant, now: Instant = Instant.now()): String {
 }
 
 internal sealed interface FollowStatus {
+    // The relationship to delete when the follow or the request is withdrawn.
+    val followId: String? get() = null
     data object NotFollowing : FollowStatus
-    data class Following(val followId: String?) : FollowStatus
-    data class Requested(val followId: String?) : FollowStatus
+    data class Following(override val followId: String?) : FollowStatus
+    data class Requested(override val followId: String?) : FollowStatus
 }
 
 internal data class AthletePage(

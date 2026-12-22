@@ -14,6 +14,7 @@ import java.io.Closeable
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.MappedByteBuffer
@@ -86,14 +87,15 @@ internal object FitStorage {
     private const val SUBFOLDER = "Stride"
     private const val FIT_MIME = "application/octet-stream"
     private const val LOG_EXT = ".jsonl"
+    const val IMU_EXT = ".imu"
 
-    fun logFileNameFor(fitDisplayName: String): String {
+    fun logFileNameFor(fitDisplayName: String, ext: String = LOG_EXT): String {
         val base = if (fitDisplayName.endsWith(".fit", ignoreCase = true)) {
             fitDisplayName.dropLast(4)
         } else {
             fitDisplayName
         }
-        return "$base$LOG_EXT"
+        return "$base$ext"
     }
 
     private fun buildFileName(sport: WorkoutSport, timeMs: Long): String {
@@ -238,8 +240,8 @@ internal object FitStorage {
         context.startActivity(chooser)
     }
 
-    fun createOrOpenLog(context: Context, fitDisplayName: String, startTimeMs: Long): FitFileHandle {
-        val name = logFileNameFor(fitDisplayName)
+    fun createOrOpenLog(context: Context, fitDisplayName: String, startTimeMs: Long, ext: String = LOG_EXT): FitFileHandle {
+        val name = logFileNameFor(fitDisplayName, ext)
         val existing = findLogByName(context, name)
         if (existing != null) {
             val handle = openForAppend(context, existing)
@@ -273,6 +275,10 @@ internal object FitStorage {
 
     fun findLogForFit(context: Context, fitDisplayName: String): FitFileRef? =
         findLogByName(context, logFileNameFor(fitDisplayName))
+
+    /** The sensor file of a .jsonl log; runs recorded before it existed have none. */
+    fun findImuForLog(context: Context, logDisplayName: String): FitFileRef? =
+        findLogByName(context, logDisplayName.removeSuffix(LOG_EXT) + IMU_EXT)
 
     private fun findLogByName(context: Context, logName: String): FitFileRef? {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -344,18 +350,14 @@ internal object FitStorage {
 
     /** Streams a log line by line; a 90-minute run writes ~50 MB, too much to hold as one string. */
     fun <T> useLogLines(context: Context, ref: FitFileRef, block: (Sequence<String>) -> T): T {
-        val stream = if (ref.file != null) {
-            ref.file.inputStream()
-        } else {
-            val uri = requireNotNull(ref.uri) { "Лог недоступен" }
-            context.contentResolver.openInputStream(uri) ?: error("Не удалось прочитать лог")
-        }
-        return stream.bufferedReader(Charsets.UTF_8).use { reader ->
+        return openStream(context, ref).bufferedReader(Charsets.UTF_8).use { reader ->
             block(reader.lineSequence().filter { it.isNotBlank() })
         }
     }
 
-    fun readLogLines(context: Context, ref: FitFileRef): List<String> {
-        return readBytes(context, ref).toString(Charsets.UTF_8).lineSequence().filter { it.isNotBlank() }.toList()
+    fun openStream(context: Context, ref: FitFileRef): InputStream {
+        if (ref.file != null) return ref.file.inputStream()
+        val uri = requireNotNull(ref.uri) { "Лог недоступен" }
+        return context.contentResolver.openInputStream(uri) ?: error("Не удалось прочитать лог")
     }
 }

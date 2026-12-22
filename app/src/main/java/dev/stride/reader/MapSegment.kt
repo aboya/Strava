@@ -17,7 +17,7 @@ internal data class MapSegment(
 ) {
     companion object {
         private fun JsonObject.text(name: String) = get(name)?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
-        private fun JsonObject.id(name: String) = text(name).takeIf { it.matches(Regex("[1-9][0-9]{0,19}")) }
+        private fun JsonObject.id(name: String) = text(name).takeIf { it.matches(StravaIds.pattern) }
         private fun JsonObject.obj(name: String) = get(name)?.takeIf { it.isJsonObject }?.asJsonObject
         private fun JsonObject.array(name: String) = get(name)?.takeIf { it.isJsonArray }?.asJsonArray
         private fun JsonObject.number(name: String) = text(name).toDoubleOrNull()?.takeIf(Double::isFinite)

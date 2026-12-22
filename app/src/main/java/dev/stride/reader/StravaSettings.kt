@@ -566,7 +566,8 @@ internal object StravaSettingsParser {
             .joinToString(", ")
     }
 
-    fun parseMapSearchList(json: String): List<LocationSuggestion> = runCatching {
+    // Broken JSON is an error for the search field, not "nothing found".
+    fun parseMapSearchList(json: String): List<LocationSuggestion> = markup("location.search") {
         val entries = JsonParser.parseString(json).asJsonObject.getAsJsonArray("entries") ?: return emptyList()
         entries.mapNotNull { item ->
             val obj = item.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapNotNull null
@@ -591,7 +592,7 @@ internal object StravaSettingsParser {
                 formattedAddress = formatted
             )
         }
-    }.getOrDefault(emptyList())
+    }
 
     fun parsePictureEdit(html: String, pageUrl: String): PictureEditForm {
         val doc = Jsoup.parse(html)
@@ -679,18 +680,18 @@ internal object StravaSettingsParser {
     }
 }
 
-internal object StravaSettingsApi {
+internal object StravaSettingsApi : AccountSettingsRequests {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val jpegMediaType = "image/jpeg".toMediaType()
 
     private suspend fun getSettingsHtml(path: String): String =
-        Workouts.request("$ORIGIN$path", client = Workouts.profileHttp) {
-            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
-            header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+        StravaClient.request("$ORIGIN$path", client = StravaClient.profileHttp) {
+            desktop()
             header("Accept-Language", "en-US,en;q=0.9")
+            header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
         }
 
-    suspend fun loadAll(): StravaSettingsSnapshot = coroutineScope {
+    override suspend fun loadAll(): StravaSettingsSnapshot = coroutineScope {
         val profileHtml = async { getSettingsHtml("/settings/profile") }
         val displayHtml = async { getSettingsHtml("/settings/display") }
         val privacyHtml = async { getSettingsHtml("/settings/privacy") }
@@ -708,7 +709,7 @@ internal object StravaSettingsApi {
         }
     }
 
-    suspend fun loadProfile(): ProfileSettingsData {
+    override suspend fun loadProfile(): ProfileSettingsData {
         val html = getSettingsHtml("/settings/profile")
         return withContext(Dispatchers.Default) { StravaSettingsParser.parseProfile(html) }
     }
@@ -718,21 +719,16 @@ internal object StravaSettingsApi {
         return withContext(Dispatchers.Default) { StravaSettingsParser.parseHideAddress(html) }
     }
 
-    suspend fun updateAthlete(
+    override suspend fun updateAthlete(
         athleteId: String,
         csrfToken: String,
         refererPath: String,
         fields: Map<String, Any?>
     ) {
         val payload = StravaSettingsParser.buildUpdateAthleteBody(fields)
-        val body = Workouts.request("$ORIGIN/athletes/$athleteId", client = Workouts.profileHttp) {
-            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
-            header("Accept", "text/javascript, application/javascript, application/ecmascript, application/x-ecmascript")
+        val body = StravaClient.request("$ORIGIN/athletes/$athleteId", client = StravaClient.profileHttp) {
+            desktop().xhr(JS_ACCEPT).from("$ORIGIN$refererPath", origin = true).csrf(csrfToken)
             header("Accept-Language", "en-US,en;q=0.9")
-            header("X-Requested-With", "XMLHttpRequest")
-            header("X-CSRF-Token", csrfToken)
-            header("Origin", ORIGIN)
-            header("Referer", "$ORIGIN$refererPath")
             put(payload.toRequestBody(jsonMediaType))
         }
         val ok = runCatching {
@@ -741,20 +737,15 @@ internal object StravaSettingsApi {
         check(ok) { "Strava rejected athlete update" }
     }
 
-    suspend fun updateAthleteSettings(
+    override suspend fun updateAthleteSettings(
         csrfToken: String,
-        path: String = "/athlete_settings",
+        path: String,
         settings: Map<String, Any?>
     ) {
         val payload = StravaSettingsParser.buildUpdateAthleteSettingsBody(settings)
-        val body = Workouts.request("$ORIGIN$path", client = Workouts.profileHttp) {
-            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
-            header("Accept", "application/json, text/plain, */*")
+        val body = StravaClient.request("$ORIGIN$path", client = StravaClient.profileHttp) {
+            desktop().xhr().from("$ORIGIN/settings/privacy", origin = true).csrf(csrfToken)
             header("Accept-Language", "en-US,en;q=0.9")
-            header("X-Requested-With", "XMLHttpRequest")
-            header("X-CSRF-Token", csrfToken)
-            header("Origin", ORIGIN)
-            header("Referer", "$ORIGIN/settings/privacy")
             put(payload.toRequestBody(jsonMediaType))
         }
         checkOptionalSuccess(body, "Strava rejected map visibility update")
@@ -769,42 +760,27 @@ internal object StravaSettingsApi {
         address: String
     ) {
         val payload = StravaSettingsParser.buildCreatePrivateLocationBody(radiusMeters, lat, lng, address)
-        val body = Workouts.request("$ORIGIN$path", client = Workouts.profileHttp) {
-            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
-            header("Accept", "application/json, text/plain, */*")
+        val body = StravaClient.request("$ORIGIN$path", client = StravaClient.profileHttp) {
+            desktop().xhr().from("$ORIGIN/settings/privacy/hide-address", origin = true).csrf(csrfToken)
             header("Accept-Language", "en-US,en;q=0.9")
-            header("X-Requested-With", "XMLHttpRequest")
-            header("X-CSRF-Token", csrfToken)
-            header("Origin", ORIGIN)
-            header("Referer", "$ORIGIN/settings/privacy/hide-address")
             post(payload.toRequestBody(jsonMediaType))
         }
         checkOptionalSuccess(body, "Strava rejected address")
     }
 
     suspend fun deletePrivateLocation(csrfToken: String, deletePath: String) {
-        val body = Workouts.request("$ORIGIN$deletePath", client = Workouts.profileHttp) {
-            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
-            header("Accept", "application/json, text/plain, */*")
+        val body = StravaClient.request("$ORIGIN$deletePath", client = StravaClient.profileHttp) {
+            desktop().xhr().from("$ORIGIN/settings/privacy/hide-address", origin = true).csrf(csrfToken)
             header("Accept-Language", "en-US,en;q=0.9")
-            header("X-Requested-With", "XMLHttpRequest")
-            header("X-CSRF-Token", csrfToken)
-            header("Origin", ORIGIN)
-            header("Referer", "$ORIGIN/settings/privacy/hide-address")
             delete()
         }
         checkOptionalSuccess(body, "Strava rejected address deletion")
     }
 
     suspend fun regeneratePrivateLocation(csrfToken: String, regeneratePath: String) {
-        val body = Workouts.request("$ORIGIN$regeneratePath", client = Workouts.profileHttp) {
-            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
-            header("Accept", "application/json, text/plain, */*")
+        val body = StravaClient.request("$ORIGIN$regeneratePath", client = StravaClient.profileHttp) {
+            desktop().xhr().from("$ORIGIN/settings/privacy/hide-address", origin = true).csrf(csrfToken)
             header("Accept-Language", "en-US,en;q=0.9")
-            header("X-Requested-With", "XMLHttpRequest")
-            header("X-CSRF-Token", csrfToken)
-            header("Origin", ORIGIN)
-            header("Referer", "$ORIGIN/settings/privacy/hide-address")
             put("{}".toRequestBody(jsonMediaType))
         }
         checkOptionalSuccess(body, "Strava rejected address reposition")
@@ -835,10 +811,9 @@ internal object StravaSettingsApi {
         if (nearLat != null && nearLng != null) {
             urlBuilder.addQueryParameter("location", String.format(Locale.ROOT, "%s,%s", nearLat, nearLng))
         }
-        val json = Workouts.request(urlBuilder.build().toString(), client = Workouts.profileHttp) {
-            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
+        val json = StravaClient.request(urlBuilder.build().toString(), client = StravaClient.profileHttp) {
+            desktop().from("$ORIGIN$refererPath")
             header("Accept", "application/json, text/plain, */*")
-            header("Referer", "$ORIGIN$refererPath")
         }
         return withContext(Dispatchers.Default) { StravaSettingsParser.parseMapSearchList(json) }
     }
@@ -861,29 +836,25 @@ internal object StravaSettingsApi {
             .addFormDataPart("from", "new_settings")
             .build()
 
-        val cropLocation = Workouts.requestRedirectLocation(
+        val cropLocation = StravaClient.requestRedirectLocation(
             "$ORIGIN/athletes/$athleteId",
             client = HttpTransport.uploadHttp
         ) {
-            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
-            header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            desktop().from("$ORIGIN/settings/profile", origin = true)
             header("Accept-Language", "en-US,en;q=0.9")
-            header("Origin", ORIGIN)
-            header("Referer", "$ORIGIN/settings/profile")
+            header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
             post(multipart)
         } ?: error("Missing crop redirect after avatar upload")
 
-        val cropHtml = Workouts.request(cropLocation, client = Workouts.profileHttp) {
-            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
+        val cropHtml = StravaClient.request(cropLocation, client = StravaClient.profileHttp) {
+            desktop().from("$ORIGIN/settings/profile")
             header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-            header("Referer", "$ORIGIN/settings/profile")
         }
         val cropForm = withContext(Dispatchers.Default) {
             StravaSettingsParser.parsePictureEdit(cropHtml, cropLocation)
         }
-        val rawImage = Workouts.requestBytes(cropForm.imageUrl, client = Workouts.profileHttp) {
-            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
-            header("Referer", cropLocation)
+        val rawImage = StravaClient.requestBytes(cropForm.imageUrl, client = StravaClient.profileHttp) {
+            desktop().from(cropLocation)
         }
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(rawImage, 0, rawImage.size, bounds)
@@ -905,34 +876,29 @@ internal object StravaSettingsApi {
             .add("commit", "Save")
             .build()
 
-        Workouts.requestRedirectLocation("$ORIGIN${cropForm.actionPath}", client = Workouts.profileHttp) {
-            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
+        StravaClient.requestRedirectLocation("$ORIGIN${cropForm.actionPath}", client = StravaClient.profileHttp) {
+            desktop().from(cropLocation, origin = true)
             header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-            header("Origin", ORIGIN)
-            header("Referer", cropLocation)
             post(cropBody)
         }
         val refreshed = loadProfile()
-        refreshed.avatarUrl?.let { Workouts.avatars[athleteId] = it }
+        refreshed.avatarUrl?.let { Images.avatars[athleteId] = it }
         return refreshed
     }
 
-    suspend fun removeAvatar(athleteId: String, formToken: String?, csrfToken: String): ProfileSettingsData {
+    override suspend fun removeAvatar(athleteId: String, formToken: String?, csrfToken: String): ProfileSettingsData {
         val body = FormBody.Builder()
             .add("utf8", "✓")
             .add("_method", "delete")
             .add("authenticity_token", formToken ?: csrfToken)
             .build()
-        Workouts.requestRedirectLocation("$ORIGIN/settings/remove_picture", client = Workouts.profileHttp) {
-            header("User-Agent", RecaptchaMinter.DESKTOP_UA)
+        StravaClient.requestRedirectLocation("$ORIGIN/settings/remove_picture", client = StravaClient.profileHttp) {
+            desktop().from("$ORIGIN/settings/profile", origin = true).csrf(csrfToken)
             header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-            header("X-CSRF-Token", csrfToken)
-            header("Origin", ORIGIN)
-            header("Referer", "$ORIGIN/settings/profile")
             post(body)
         }
         val refreshed = loadProfile()
-        Workouts.avatars.remove(athleteId)
+        Images.avatars.remove(athleteId)
         return refreshed
     }
 

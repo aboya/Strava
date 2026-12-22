@@ -74,7 +74,7 @@ internal fun attemptGap(leader: AttemptPath, other: AttemptPath): (Double) -> In
     other.fraction(at)?.let { share -> leader.reached(share)?.let { (it - at).roundToInt() } }
 }
 
-private class AttemptSource(private val segmentId: String, private val page: Details,
+private class AttemptSource(private val segmentId: String, private val page: ActivityPage,
                             private val analysis: AnalysisState) : ReplaySource<Attempt> {
     override val title = "Analyze Effort"
     override val listTitle = "Мои попытки"
@@ -130,12 +130,12 @@ private class AttemptSource(private val segmentId: String, private val page: Det
 // The Analyze Effort map full screen, with the Flyby controls. The side list holds the athlete's own attempts:
 // the compared ones first and selected, then the rest of the history.
 @Composable
-internal fun AttemptReplay(segmentId: String, page: Details, sport: String, analysis: AnalysisState,
+internal fun AttemptReplay(segmentId: String, page: ActivityPage, sport: String, analysis: AnalysisState,
                            compared: List<Attempt>, history: List<Attempt>, tiles: TileSource?,
                            expired: () -> Unit, back: () -> Unit, open: (Attempt) -> Unit) {
     val drawer = remember { mutableStateOf(false) }
     var details by remember { mutableStateOf<Attempt?>(null) }
-    var failed by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf<Failure?>(null) }
     var retry by remember { mutableIntStateOf(0) }
     val source = remember(segmentId, page) { AttemptSource(segmentId, page, analysis) }
     val rows = compared + history.filter { row -> compared.none { it.effort.id == row.effort.id } }
@@ -154,15 +154,11 @@ internal fun AttemptReplay(segmentId: String, page: Details, sport: String, anal
     source.reference = main.item.effort
     LaunchedEffect(main.key, retry) {
         if (main.track != null) return@LaunchedEffect
-        failed = false
-        try {
+        failed = null
+        guarded(expired) {
             main.track = source.load(main)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: LoginRequired) {
-            expired()
-        } catch (_: Exception) {
-            failed = true
+        }.onFailure { failure ->
+            if (failure !is LoginRequired) failed = Failure.of(failure)
         }
     }
     BackHandler { if (drawer.value) drawer.value = false else back() }
@@ -170,7 +166,7 @@ internal fun AttemptReplay(segmentId: String, page: Details, sport: String, anal
         if (main.track == null || tiles == null) {
             TopBar("Analyze Effort", back)
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                if (failed) TextButton({ retry++ }) { Text("Не удалось загрузить трек попытки · Повторить") }
+                if (failed != null) RetryButton("Не удалось загрузить трек попытки", failed) { retry++ }
                 else CircularProgressIndicator(color = Orange)
             }
             return@Overlay

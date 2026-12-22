@@ -8,7 +8,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.round
 
-internal val flybyId = Regex("[1-9][0-9]{0,19}")
+internal val flybyId = StravaIds.pattern
 
 internal data class FlybyEntry(
     val id: String, val athleteId: String, val name: String, val meters: Double?,
@@ -21,8 +21,8 @@ internal data class FlybyEntry(
             calendarDate(local.toLocalDate()) + " · " + local.format(DateTimeFormatter.ofPattern("HH:mm"))
         }.orEmpty()
         val metrics = buildList {
-            if (meters != null) add(Metric("Дистанция", String.format(Locale.getDefault(), "%.2f км", meters / 1000)))
-            if (elapsed != null) add(Metric("Общее время", duration(elapsed.toDouble())))
+            if (meters != null) add(Metric(MetricLabel.DISTANCE, String.format(Locale.getDefault(), "%.2f км", meters / 1000)))
+            if (elapsed != null) add(Metric(MetricLabel.ELAPSED, duration(elapsed.toDouble())))
         }
         return Workout(id, name, title.ifBlank { "Тренировка" }, sport, date, metrics, 0, 0,
             mine = athleteId == ownerId, avatar = avatar, athleteId = athleteId, elapsedSeconds = elapsed)
@@ -46,7 +46,7 @@ internal fun parseFlybyMatches(body: String, reference: String): List<FlybyEntry
         val type = activity.field("activityType").orEmpty()
         return FlybyEntry(id, athlete, name, activity.number("distance")?.takeIf { it >= 0 },
             if (id == reference) 1.0 else c, if (id == reference) 1.0 else s, id != reference && crossing,
-            activity.field("name").orEmpty(), FeedParser.sports[type] ?: type,
+            activity.field("name").orEmpty(), Sport.labels[type] ?: type,
             activity.field("startTime")?.toLongOrNull()?.takeIf { it in 0..253402300799L },
             activity.field("elapsedTime")?.toIntOrNull()?.takeIf { it > 0 })
     }

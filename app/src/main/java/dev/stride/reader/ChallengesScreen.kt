@@ -35,19 +35,15 @@ internal fun ChallengesScreen(
     var sport by remember { mutableStateOf(ChallengeSport.ALL) }
     var refresh by remember { mutableIntStateOf(0) }
     var cards by remember(sport, refresh) { mutableStateOf<List<GalleryChallenge>?>(null) }
-    var failed by remember(sport, refresh) { mutableStateOf(false) }
+    var failed by remember(sport, refresh) { mutableStateOf<Failure?>(null) }
     var pending by remember { mutableStateOf<Long?>(null) }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     LaunchedEffect(sport, refresh) {
-        try {
-            cards = Workouts.challenges(sport, store.actions)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: LoginRequired) {
-            expired()
-        } catch (_: Exception) {
-            failed = true
+        guarded(expired) {
+            cards = ChallengeApi.challenges(sport)
+        }.onFailure { failure ->
+            if (failure !is LoginRequired) failed = Failure.of(failure)
         }
     }
     fun toggle(card: GalleryChallenge) {
@@ -55,14 +51,14 @@ internal fun ChallengesScreen(
         pending = card.id
         scope.launch {
             try {
-                Workouts.toggleChallenge(card, store.actions)
-                cards = cards?.map { if (it.id == card.id) it.copy(joined = !card.joined) else it }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: LoginRequired) {
-                expired()
-            } catch (_: Exception) {
-                scope.launch { snackbar.showSnackbar("Strava не подтвердила изменение. Обновите список.") }
+                guarded(expired) {
+                    ChallengeApi.toggle(card)
+                    cards = cards?.map { if (it.id == card.id) it.copy(joined = !card.joined) else it }
+                }.onFailure { failure ->
+                    if (failure !is LoginRequired) {
+                        scope.launch { snackbar.showSnackbar("Strava не подтвердила изменение. Обновите список (${Failure.of(failure).message})") }
+                    }
+                }
             } finally {
                 pending = null
             }
@@ -86,7 +82,7 @@ internal fun ChallengesScreen(
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 val list = cards
                 when {
-                    failed -> TextButton({ refresh++ }) { Text("Не удалось загрузить. Повторить") }
+                    failed != null -> RetryButton("Не удалось загрузить", failed) { refresh++ }
                     list == null -> CircularProgressIndicator(color = Orange)
                     list.isEmpty() -> Text("Нет доступных челленджей")
                     else -> key(sport) {
@@ -108,7 +104,7 @@ internal fun ChallengesScreen(
 private fun ChallengeTile(card: GalleryChallenge, pending: Long?, open: () -> Unit, toggle: () -> Unit) {
     val bitmap by produceState<ImageBitmap?>(null, card.image) {
         try {
-            value = Workouts.trophyIcon(card.image)
+            value = Images.trophyIcon(card.image)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {

@@ -40,7 +40,7 @@ internal sealed interface SocialAction {
     data class React(val id: String) : SocialAction
 
     data class Delete(val id: String) : SocialAction {
-        init { require(id.matches(Regex("[1-9][0-9]{0,19}"))) }
+        init { require(id.matches(StravaIds.pattern)) }
 
         fun removeFrom(item: Workout): Workout {
             require(item.thread.any { it.id == id && it.deletable })

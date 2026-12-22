@@ -53,13 +53,8 @@ internal fun NotificationBell(state: TimelineState, expired: () -> Unit) {
         NotificationDialog(state.store, expired, onLoaded = { list ->
             state.hasUnreadNotifications = false
             if (list.any { it.unread }) {
-                try {
-                    Workouts.markNotificationsRead(state.store.actions)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: LoginRequired) {
-                    expired()
-                } catch (_: Exception) {
+                guarded(expired) {
+                    SocialApi.markNotificationsRead()
                 }
             }
         }, close = { visible = false }, openProfile = { person ->
@@ -68,7 +63,7 @@ internal fun NotificationBell(state: TimelineState, expired: () -> Unit) {
         }) { item ->
             val id = item.activityId ?: return@NotificationDialog
             visible = false
-            state.openLinkedWorkout(Workout(id, "", "Тренировка", "", "", emptyList(), 0, 0),
+            state.openLinkedWorkout(Workout.ref(id, title = "Тренировка"),
                 openComments = item.opensComments)
         }
     }
@@ -82,7 +77,7 @@ private fun NotificationDialog(store: FeedStore, expired: () -> Unit, onLoaded: 
     var failed by remember(attempt) { mutableStateOf(false) }
     LaunchedEffect(attempt) {
         try {
-            val list = Workouts.notifications(store.actions)
+            val list = SocialApi.notifications()
             notifications = list
             onLoaded(list)
         } catch (e: CancellationException) {
