@@ -1,9 +1,14 @@
 package dev.stride.reader
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.keyframes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -25,6 +30,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.SpanStyle
@@ -35,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 private val CommentDeleteRed = Color(0xFFE5534B)
 private val CommentDeleteButton = Color(0xFFD94A43)
@@ -353,8 +360,45 @@ internal fun MentionCommentBox(
     }
 }
 
+internal val commentHeartPulse = keyframes<Float> {
+    durationMillis = 240
+    1f at 0 using LinearOutSlowInEasing
+    1.25f at 90 using FastOutSlowInEasing
+}
+
 @Composable
-internal fun CommentRow(message: Comment, busy: Boolean, likers: () -> Unit, athlete: (Person) -> Unit, delete: () -> Unit, react: () -> Unit) {
+private fun CommentHeart(liked: Boolean, busy: Boolean, likers: () -> Unit, react: (() -> Unit)?) {
+    val scale = remember { Animatable(1f) }
+    val scope = rememberCoroutineScope()
+    Box(
+        Modifier.size(40.dp).clickable(
+            interactionSource = remember { MutableInteractionSource() },
+            indication = null,
+            enabled = liked || (!busy && react != null),
+            onClickLabel = if (liked) "Кто поставил лайк" else "Лайк комментария"
+        ) {
+            if (liked) likers()
+            else if (react != null) {
+                scope.launch { scale.animateTo(1f, commentHeartPulse) }
+                react()
+            }
+        },
+        contentAlignment = Alignment.CenterStart
+    ) {
+        Icon(
+            if (liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+            if (liked) "Лайк поставлен" else "Лайк комментария",
+            Modifier.size(20.dp).graphicsLayer {
+                scaleX = scale.value
+                scaleY = scale.value
+            },
+            if (liked) Orange else MaterialTheme.colorScheme.onSurface
+        )
+    }
+}
+
+@Composable
+internal fun CommentRow(message: Comment, busy: Boolean, likers: () -> Unit, athlete: (Person) -> Unit, delete: () -> Unit, react: (() -> Unit)?) {
     val colors = MaterialTheme.colorScheme
     val author = message.athlete
     val profile = if (author == null) Modifier else Modifier.clickable(onClickLabel = "Открыть профиль") { athlete(author) }
@@ -373,15 +417,7 @@ internal fun CommentRow(message: Comment, busy: Boolean, likers: () -> Unit, ath
                 for (range in message.mentions) addStyle(SpanStyle(fontWeight = FontWeight.Bold), range.first, range.last + 1)
             }, Modifier.padding(top = 4.dp), fontSize = 15.sp, lineHeight = 21.sp)
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(40.dp).clip(CircleShape)
-                    .clickable(enabled = message.liked || !busy,
-                        onClickLabel = if (message.liked) "Кто поставил лайк" else "Лайк комментария") {
-                        if (message.liked) likers() else react()
-                    }, contentAlignment = Alignment.CenterStart) {
-                    Icon(if (message.liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                        if (message.liked) "Лайк поставлен" else "Лайк комментария",
-                        Modifier.size(20.dp), if (message.liked) Orange else colors.onSurface)
-                }
+                CommentHeart(message.liked, busy, likers, react)
                 if (message.likes > 0) Text(message.likes.toString(), Modifier.clickable(onClick = likers)
                     .padding(horizontal = 8.dp, vertical = 10.dp), fontSize = 13.sp, color = colors.onSurfaceVariant)
             }

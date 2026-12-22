@@ -1,5 +1,7 @@
 package dev.stride.reader
 
+import androidx.compose.animation.core.TargetBasedAnimation
+import androidx.compose.animation.core.VectorConverter
 import dev.stride.reader.activity.ActivityApi
 import dev.stride.reader.activity.ActivityRecord
 import dev.stride.reader.activity.ActivityStore
@@ -53,6 +55,7 @@ internal suspend fun probe(arg: (String) -> String?): Map<String, Any?> {
         return clubsProbe(query, sport)
     }
     if (arg("cmd") == "notifications") return notificationsProbe(offset())
+    if (arg("cmd") == "comments" && arg("id") == null) return commentHeartReport()
     if (arg("cmd") == "feed") {
         val type = when (arg("source")) {
             null, "following" -> FeedType.FOLLOWING
@@ -860,6 +863,15 @@ internal suspend fun clubsProbe(query: String?, sport: ClubSport, api: ClubsRequ
 
 private suspend fun notificationsProbe(offset: Int): Map<String, Any?> =
     notificationsReport(SocialApi.notifications(), offset)
+
+internal fun commentHeartReport(): Map<String, Any> {
+    val pulse = TargetBasedAnimation(commentHeartPulse, Float.VectorConverter, 1f, 1f)
+    val durationMs = pulse.durationNanos / 1_000_000
+    return mapOf(
+        "durationMs" to durationMs,
+        "scaleByMs" to (0L..durationMs step 30).associateWith { pulse.getValueFromNanos(it * 1_000_000) }
+    )
+}
 
 internal fun commentsReport(id: String, details: ActivityPage, offset: Int = 0): Map<String, Any?> = with(details.workout) {
     mapOf(

@@ -48,8 +48,8 @@ if __name__ == "__main__":
     parser.add_argument("--viewport", help="labels: map width x height in dp (default 400x700)")
     parser.add_argument("--offset", type=int, help="first sample, participant or effort index (zero-based)")
     options = vars(parser.parse_args())
-    if options["cmd"] != "mentions" and (options["entity"] is None) != (options["cmd"] in ("refactor", "week", "segments", "routes", "network", "record", "recordlog", "imucheck", "recordreplay", "tracksmooth", "uploadtrack", "manual", "clubs", "profilesettings", "gear", "notifications", "feed")):
-        parser.error("Provide an ID or year for every command except refactor, week, segments, routes, network, record, recordlog, imucheck, recordreplay, uploadtrack, manual, clubs, mentions, profilesettings, gear, notifications and feed")
+    if options["cmd"] not in ("mentions", "comments") and (options["entity"] is None) != (options["cmd"] in ("refactor", "week", "segments", "routes", "network", "record", "recordlog", "imucheck", "recordreplay", "tracksmooth", "uploadtrack", "manual", "clubs", "profilesettings", "gear", "notifications", "feed")):
+        parser.error("Provide an ID or year for every command except refactor, week, segments, routes, network, record, recordlog, imucheck, recordreplay, uploadtrack, manual, clubs, mentions, comments, profilesettings, gear, notifications and feed")
     try:
         result = probe(**options)
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:

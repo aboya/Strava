@@ -904,7 +904,7 @@ private fun ClubPostDetailOverlay(
                         likers = {},
                         athlete = state::openAthlete,
                         delete = { deletingComment = msg },
-                        react = {}
+                        react = null
                     )
                 }
             }

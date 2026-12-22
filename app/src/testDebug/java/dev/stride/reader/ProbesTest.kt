@@ -286,6 +286,17 @@ class ProbesTest {
         assertEquals(1, companions["groupCount"])
     }
 
+    @Test fun commentHeartPulsesOnceAndReturnsToOriginalSize() {
+        val report = commentHeartReport()
+        val scale = report["scaleByMs"] as Map<*, *>
+        assertEquals(1f, scale[0L])
+        assertEquals(1.25f, scale[90L])
+        assertEquals(1f, scale[report["durationMs"]])
+        val values = scale.values.map { it as Float }
+        assertTrue(values.take(4).zipWithNext().all { (a, b) -> a < b })
+        assertTrue(values.drop(3).zipWithNext().all { (a, b) -> a > b })
+    }
+
     @Test fun notificationsAndCommentsProbesOmitNamesAndTexts() {
         val items = parseNotifications("""[
             {"category":"comment-mentioned","title":"Private Title","text":"<strong>Secret Name</strong> mentioned you",
