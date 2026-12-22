@@ -1,8 +1,9 @@
 package dev.stride.reader
 
+import dev.stride.reader.segment.SegmentBoard
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
-import kotlinx.coroutines.runBlocking
 
 class SegmentTest {
     @Test fun repeatedAttemptsCarryDifferentIndicesAndOptionalMeasurements() {
@@ -108,7 +109,7 @@ class SegmentTest {
     @Test fun repeatedServerPageStopsWithoutDuplicateRows() = runBlocking {
         val board = SegmentBoard()
         val row = SegmentEffort("42", 300.0)
-        board.load(true, { fail() }) { SegmentPage(listOf(row), true, 42) }
+        board.load(true) { SegmentPage(listOf(row), true, 42) }
         assertFalse(board.failed)
         assertTrue(board.incomplete)
         assertEquals(1, board.rows.size)
@@ -152,13 +153,13 @@ class SegmentTest {
 
     @Test fun personalPagesResumeAfterFailureWithoutLosingLoadedAttempts() = runBlocking {
         val board = SegmentBoard()
-        board.load(true, { fail() }) { page ->
+        board.load(true) { page ->
             if (page == 2) throw java.io.IOException()
             SegmentPage(listOf(SegmentEffort("1", 210.0)), true, 2)
         }
         assertTrue(board.failed)
         assertEquals(2, board.page)
-        board.load(true, { fail() }) { SegmentPage(listOf(SegmentEffort("2", 240.0)), false, 2) }
+        board.load(true) { SegmentPage(listOf(SegmentEffort("2", 240.0)), false, 2) }
         assertEquals(listOf("1", "2"), board.rows.map { it.id })
         assertFalse(board.failed)
         assertFalse(board.more)

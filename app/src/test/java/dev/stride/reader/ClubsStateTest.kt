@@ -1,5 +1,6 @@
 package dev.stride.reader
 
+import dev.stride.reader.club.ClubsState
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -36,8 +37,8 @@ class ClubsStateTest {
         clubs.sport = ClubSport.entries.last()
         clubs.search()
         clubs.text = "typing"
-        clubs.results.refresh { }
-        clubs.results.more { }
+        clubs.results.refresh()
+        clubs.results.more()
         assertEquals(listOf("2", "3", "4"), clubs.results.page?.clubs?.map { it.id })
         assertTrue(api.calls.all { !it.contains("typing") })
         assertEquals(2, api.calls.count { it.startsWith("search run") })
@@ -46,10 +47,10 @@ class ClubsStateTest {
     @Test fun joinMarksTheResultAndAsksMyClubsAgain() = runBlocking {
         val clubs = ClubsState({ null }, FakeClubs())
         clubs.search()
-        clubs.results.refresh { }
-        clubs.loadMine { }
+        clubs.results.refresh()
+        clubs.loadMine()
         val version = clubs.mine.version
-        assertEquals("Вы вступили в клуб", clubs.join(club("2"), {}))
+        assertEquals("Вы вступили в клуб", clubs.join(club("2")))
         assertEquals(true, clubs.results.page?.clubs?.first()?.joined)
         assertNull(clubs.mine.value)
         assertEquals(version + 1, clubs.mine.version)
@@ -58,21 +59,21 @@ class ClubsStateTest {
 
     @Test fun failedJoinSaysWhy() = runBlocking {
         val clubs = ClubsState({ null }, FakeClubs().apply { joinFails = true })
-        assertEquals("Не удалось вступить в клуб (HTTP 422)", clubs.join(club("2"), {}))
+        assertEquals("Не удалось вступить в клуб (HTTP 422)", clubs.join(club("2")))
     }
 
     @Test fun leaveFindsTheProfileOrSaysItIsUnknown() = runBlocking {
         val api = FakeClubs()
         val clubs = ClubsState({ null }, api)
-        clubs.loadMine { }
-        assertEquals("Вы покинули клуб", clubs.leave(club("1", joined = true), {}))
+        clubs.loadMine()
+        assertEquals("Вы покинули клуб", clubs.leave(club("1", joined = true)))
         assertEquals("leave 1 9", api.calls.last())
         assertEquals(emptyList<ClubSummary>(), clubs.mine.value)
 
         val unknown = ClubsState({ null }, FakeClubs(athlete = null))
-        assertEquals("Не определён ID профиля", unknown.leave(club("1", joined = true), {}))
+        assertEquals("Не определён ID профиля", unknown.leave(club("1", joined = true)))
         val owner = FakeClubs(athlete = null)
-        assertEquals("Вы покинули клуб", ClubsState({ "5" }, owner).leave(club("1"), {}))
+        assertEquals("Вы покинули клуб", ClubsState({ "5" }, owner).leave(club("1")))
         assertEquals("leave 1 5", owner.calls.last())
     }
 }

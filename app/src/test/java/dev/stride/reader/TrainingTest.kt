@@ -1,5 +1,9 @@
 package dev.stride.reader
 
+import dev.stride.reader.training.TrainingResults
+import dev.stride.reader.training.TrainingState
+import dev.stride.reader.workout.FaceLayout
+import dev.stride.reader.workout.faceLayout
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.Assert.*
 import org.junit.Test

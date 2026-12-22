@@ -1,5 +1,7 @@
 package dev.stride.reader
 
+import dev.stride.reader.map.sportName
+import dev.stride.reader.workout.hasEfforts
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull

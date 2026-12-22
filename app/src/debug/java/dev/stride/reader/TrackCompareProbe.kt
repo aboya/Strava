@@ -3,14 +3,15 @@ package dev.stride.reader
 import android.content.Context
 import com.google.gson.JsonParser
 import dev.stride.reader.activity.ActivityApi
+import dev.stride.reader.club.sorted
 import dev.stride.reader.record.FitReader
 import dev.stride.reader.record.FitStorage
 import dev.stride.reader.record.FitWriter
 import dev.stride.reader.record.GeoMath
+import dev.stride.reader.record.RecorderDiagnostics
 import dev.stride.reader.record.SmoothedPoint
 import dev.stride.reader.record.TrackLogWriter
 import dev.stride.reader.record.TrackObservation
-import dev.stride.reader.record.TrackRecorder
 import dev.stride.reader.record.TrackSmoother
 import dev.stride.reader.record.TrackSourceSelector
 import dev.stride.reader.record.smoothRecords
@@ -24,11 +25,11 @@ internal class PeerPoint(val timeMs: Long, val lat: Double, val lon: Double)
 
 // Positions of another activity with their UTC times, e.g. the same run recorded by a watch.
 internal suspend fun peerTrack(activity: String): List<PeerPoint> {
-    val page = ActivityApi.details(Workout.ref(activity))
-    val body = ActivityApi.streams(page.workout, page.streams, listOf("latlng", "time"))
+    val page = probeAccount.activities.details(Workout.ref(activity))
+    val body = probeAccount.activities.streams(page.workout, page.streams, listOf("latlng", "time"))
     val times = streamTimes(body)
     val start = page.start ?: segmentStart(page.segments.mapNotNull { it.segment?.effort }, times)
-        ?: ActivityApi.flybyStart(activity) ?: throw BadProbe("peer_start")
+        ?: probeAccount.activities.flybyStart(activity) ?: throw BadProbe("peer_start")
     val coords = JsonParser.parseString(body).asJsonObject.getAsJsonArray("latlng")
     return coords.mapIndexedNotNull { i, c ->
         val pair = c.takeIf { it.isJsonArray }?.asJsonArray?.takeIf { it.size() >= 2 } ?: return@mapIndexedNotNull null
@@ -126,7 +127,7 @@ internal fun compareTracks(points: List<SmoothedPoint>, peer: List<PeerPoint>, s
  * smoothing variants over the same moments, each with [compareTracks].
  */
 internal suspend fun trackCompareProbe(context: Context, offset: Int, peer: String): Map<String, Any?> {
-    TrackRecorder.activeLogWriter?.requestFlush()
+    RecorderDiagnostics.log?.requestFlush()
     val files = FitStorage.listLogFiles(context, limit = (offset + 1).coerceAtLeast(10))
     val ref = files.getOrNull(offset) ?: throw BadProbe("offset")
     val replay = FitStorage.useLogLines(context, ref) { replayLog(it, "auto") }

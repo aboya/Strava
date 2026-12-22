@@ -1,5 +1,7 @@
 package dev.stride.reader
 
+import dev.stride.reader.workout.WorkoutActions
+import dev.stride.reader.workout.addMedia
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -31,7 +33,7 @@ class WorkoutActionsTest {
 
     private fun actions(api: FakeWorkout, demo: Boolean = false, block: CoroutineScope.(WorkoutActions, Run) -> Unit): Run {
         val run = Run()
-        runBlocking { block(WorkoutActions(this, demo, {}, { run.messages += it }, { run.reloads++ }, api), run) }
+        runBlocking { block(WorkoutActions(this, demo, { run.messages += it }, { run.reloads++ }, api), run) }
         return run
     }
 

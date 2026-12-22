@@ -1,5 +1,7 @@
 package dev.stride.reader
 
+import dev.stride.reader.settings.AccountSettingsState
+import dev.stride.reader.settings.locationFields
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -45,7 +47,7 @@ class AccountSettingsStateTest {
 
     private fun withState(api: FakeSettings, block: suspend AccountSettingsState.(MutableList<String>) -> Unit) = runBlocking {
         val messages = mutableListOf<String>()
-        AccountSettingsState(this, {}, { messages += it }, api).apply { load() }.block(messages)
+        AccountSettingsState(this, { messages += it }, api).apply { load() }.block(messages)
     }
 
     @Test fun loadFillsTheFormFromTheProfile() {
@@ -84,7 +86,7 @@ class AccountSettingsStateTest {
         lateinit var state: AccountSettingsState
         val messages = mutableListOf<String>()
         runBlocking {
-            state = AccountSettingsState(this, {}, { messages += it }, api)
+            state = AccountSettingsState(this, { messages += it }, api)
             state.load()
             state.edit { it.copy(username = " new ") }
             state.saveProfile()
@@ -103,7 +105,7 @@ class AccountSettingsStateTest {
         lateinit var state: AccountSettingsState
         val messages = mutableListOf<String>()
         runBlocking {
-            state = AccountSettingsState(this, {}, { messages += it }, api)
+            state = AccountSettingsState(this, { messages += it }, api)
             state.load()
             state.setPrivacy(snapshot.privacy.settings.first(), "followers")
             assertEquals("followers", state.privacy!!.settings.first().selectedValue)
@@ -116,7 +118,7 @@ class AccountSettingsStateTest {
         val api = FakeSettings(snapshot)
         lateinit var state: AccountSettingsState
         runBlocking {
-            state = AccountSettingsState(this, {}, {}, api)
+            state = AccountSettingsState(this, {}, api)
             state.load()
             state.setDisplay("measurement_preference", "feet", state.display!!.copy(measurementPreference = "feet"), "ok")
         }
@@ -125,7 +127,7 @@ class AccountSettingsStateTest {
         assertFalse(state.metric)
         assertEquals(mapOf("measurement_preference" to "feet", "modified" to ""), api.sent.single().second)
         runBlocking {
-            state = AccountSettingsState(this, {}, {}, api)
+            state = AccountSettingsState(this, {}, api)
             state.load()
             state.setEmail(snapshot.email.groups[0].items[0], true)
         }

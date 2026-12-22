@@ -17,12 +17,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -30,9 +30,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-
-internal val Orange = Color(0xFFFC4C02)
-internal val ButtonShape = RoundedCornerShape(8.dp)
+import androidx.lifecycle.lifecycleScope
+import dev.stride.reader.record.TrackRecorder
+import dev.stride.reader.settings.AccountSettings
+import dev.stride.reader.settings.SettingsButton
+import kotlinx.coroutines.launch
 
 private val LightColors = lightColorScheme(
     primary = Color(0xFFC43800), onPrimary = Color.White,
@@ -62,7 +64,8 @@ class MainActivity : ComponentActivity() {
         if (BuildConfig.DEBUG) Debug.log("navigation created restoredBundle=${savedInstanceState != null}")
         session.attach(this)
         session.startup()
-        debug = if (BuildConfig.DEBUG) Debug.register(this) { session.screen } else null
+        lifecycleScope.launch { TrackRecorder.recover(this@MainActivity) }
+        debug = if (BuildConfig.DEBUG) DebugCommands.register(this) { session.screen } else null
         setContent {
             MaterialTheme(colorScheme = if (isSystemInDarkTheme()) DarkColors else LightColors) {
                 Surface(Modifier.fillMaxSize()) { Stride(session, window) }
@@ -72,7 +75,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        if (BuildConfig.DEBUG) Debug.log("navigation saved layers=${session.timeline.layers.size}")
+        if (BuildConfig.DEBUG) Debug.log("navigation saved layers=${session.timeline.nav.layers.size}")
     }
 
     override fun onDestroy() {
@@ -87,7 +90,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
-        StravaCookies.flush()
+        AppGraph.of(this).cookies.flush()
         super.onStop()
     }
 }
@@ -154,11 +157,6 @@ private fun StrideContent(session: Session, settings: () -> Unit) {
             }
         }
     }
-}
-
-@Composable
-internal fun BackButton(back: () -> Unit) {
-    IconButton(onClick = back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") }
 }
 
 @Composable

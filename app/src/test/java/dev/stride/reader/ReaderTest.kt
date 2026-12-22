@@ -1,6 +1,8 @@
 package dev.stride.reader
 
 import androidx.compose.ui.unit.dp
+import dev.stride.reader.feed.filteredWorkouts
+import dev.stride.reader.workout.DETAIL_MAP_HEIGHT
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File

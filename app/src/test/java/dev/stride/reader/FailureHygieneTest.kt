@@ -1,5 +1,7 @@
 package dev.stride.reader
 
+import dev.stride.reader.feed.FeedCache
+import dev.stride.reader.workout.DetailLoad
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -9,40 +11,48 @@ import java.io.File
 // optional(). The counts are exact: a new place fails the test, and so does a removed one until it is lowered here.
 class FailureHygieneTest {
     private val allowed = mapOf(
-        "dev/stride/reader/AthleteOverview.kt" to 2,
-        "dev/stride/reader/Calendar.kt" to 2,
-        "dev/stride/reader/Challenges.kt" to 2,
-        "dev/stride/reader/Clubs.kt" to 3,
-        "dev/stride/reader/Debug.kt" to 3,
-        "dev/stride/reader/DetailLoad.kt" to 3,
-        "dev/stride/reader/Feed.kt" to 1,
-        "dev/stride/reader/FeedCache.kt" to 1,
-        "dev/stride/reader/GearApi.kt" to 4,
-        "dev/stride/reader/Json.kt" to 2,
-        "dev/stride/reader/MapLocation.kt" to 1,
-        "dev/stride/reader/MapSegment.kt" to 3,
-        "dev/stride/reader/Navigation.kt" to 1,
-        "dev/stride/reader/People.kt" to 1,
-        "dev/stride/reader/PickedMedia.kt" to 2,
-        "dev/stride/reader/Segments.kt" to 1,
-        "dev/stride/reader/Session.kt" to 4,
-        "dev/stride/reader/StravaClient.kt" to 1,
-        "dev/stride/reader/StravaLogin.kt" to 2,
-        "dev/stride/reader/StravaSettings.kt" to 6,
-        "dev/stride/reader/Training.kt" to 1,
-        "dev/stride/reader/VpnTransport.kt" to 3,
-        "dev/stride/reader/activity/ManualWorkout.kt" to 1,
-        "dev/stride/reader/record/BleSensors.kt" to 3,
-        "dev/stride/reader/record/LocationSources.kt" to 5,
-        "dev/stride/reader/record/TrackRecorderService.kt" to 5
+        "app/DebugCommands.kt" to 3,
+        "app/Session.kt" to 4,
+        "app/feed/FeedCache.kt" to 1,
+        "app/map/MapLocation.kt" to 1,
+        "app/workout/DetailLoad.kt" to 3,
+        "app/workout/PickedMedia.kt" to 2,
+        "core/model/AthleteOverview.kt" to 2,
+        "core/model/CalendarYear.kt" to 2,
+        "core/model/Challenges.kt" to 2,
+        "core/model/Clubs.kt" to 3,
+        "core/model/Feed.kt" to 1,
+        "core/model/Gear.kt" to 3,
+        "core/model/Json.kt" to 2,
+        "core/model/MapSegment.kt" to 3,
+        "core/model/Navigation.kt" to 1,
+        "core/model/People.kt" to 1,
+        "core/model/Segments.kt" to 1,
+        "core/model/StravaSettings.kt" to 3,
+        "core/model/Training.kt" to 1,
+        "core/model/activity/ManualWorkout.kt" to 1,
+        "core/strava/GearApi.kt" to 1,
+        "core/strava/StravaClient.kt" to 1,
+        "core/strava/StravaLogin.kt" to 2,
+        "core/strava/StravaSettingsApi.kt" to 3,
+        "core/strava/VpnTransport.kt" to 3,
+        "recording/record/BleSensors.kt" to 3,
+        "recording/record/LocationSources.kt" to 5,
+        "recording/record/TrackRecorderService.kt" to 3
     )
 
     @Test fun noNewSilentFailures() {
-        val root = File("src/main/java")
-        assertTrue("Run from the app module", root.isDirectory)
+        // Module path to its sources: "core/model/Json.kt" is a file of :core:model.
+        val project = File("..").canonicalFile
+        val modules = listOf("app", "core/model", "core/strava", "core/ui", "recording")
+        fun sources(module: String) = File(project, "$module/src/main/java/dev/stride/reader")
+        modules.forEach { assertTrue("No sources of $it", sources(it).isDirectory) }
         val pattern = Regex("""\}\s*\.getOr(?:Null|Default)\(""")
-        val grown = root.walk().filter { it.extension == "kt" }.mapNotNull { file ->
-            val path = file.relativeTo(root).invariantSeparatorsPath
+        val files = modules.flatMap { module ->
+            sources(module).walk().filter { it.extension == "kt" }
+                .map { "$module/${it.relativeTo(sources(module)).invariantSeparatorsPath}" to it }
+        }.toMap()
+        val grown = files.mapNotNull { (path, file) ->
             val count = pattern.findAll(file.readText()).count()
             val limit = allowed[path] ?: 0
             when {
@@ -50,7 +60,7 @@ class FailureHygieneTest {
                 count < limit -> "$path: $count < $limit, lower the number here"
                 else -> null
             }
-        }.toList() + allowed.keys.filterNot { File(root, it).isFile }.map { "$it: file is gone, remove it here" }
+        } + allowed.keys.filterNot(files::containsKey).map { "$it: file is gone, remove it here" }
         assertTrue("Silent failures changed:\n" + grown.joinToString("\n"), grown.isEmpty())
     }
 }

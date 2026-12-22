@@ -1,5 +1,9 @@
 package dev.stride.reader
 
+import dev.stride.reader.feed.Favorites
+import dev.stride.reader.feed.FeedStore
+import dev.stride.reader.feed.FeedTab
+import dev.stride.reader.feed.filteredWorkouts
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -39,7 +43,7 @@ class FavoritesTest {
     }
 
     @Test fun pagesWithoutFavoritesAdvanceUntilMatchOrEnd() {
-        val tab = FeedTab(FeedType.FOLLOWING)
+        val tab = FeedTab(FeedType.FOLLOWING, WorkoutRepository())
         val ids = setOf("15")
         tab.feed = Feed(listOf(second), Cursor("17", 300, 30))
         for (page in 2 downTo 1) {

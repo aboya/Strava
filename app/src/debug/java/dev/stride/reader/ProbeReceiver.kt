@@ -1,6 +1,5 @@
 package dev.stride.reader
 
-import dev.stride.reader.activity.ActivityStore
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -18,14 +17,15 @@ class ProbeReceiver : BroadcastReceiver() {
         val reply = goAsync()
         // The broadcast can start the process without MainActivity.
         HttpTransport.configure(NetworkSettings(context).readConfig())
-        VpnTransport.attachCache(context.cacheDir)
-        ActivityStore.attach(context)
-        StravaCookies.attach(context)
         probeAppContext = context.applicationContext
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 val json = withTimeout(40_000) {
+                    val account = probeAccount
+                    val refusals = account.expired.value
                     val data = probe(intent::getStringExtra)
+                    // A state holder keeps the refusal to itself, as for a screen.
+                    if (account.expired.value != refusals) throw LoginRequired()
                     GsonBuilder().serializeNulls().create().toJson(data)
                 }
                 if (json.length > 100_000) throw BadProbe("result_too_large")

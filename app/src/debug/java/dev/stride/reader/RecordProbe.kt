@@ -7,31 +7,40 @@ import com.google.android.gms.common.GoogleApiAvailability
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import dev.stride.reader.activity.ActivityApi
+import dev.stride.reader.club.sorted
 import dev.stride.reader.record.ClimbCounter
 import dev.stride.reader.record.FitFileHandle
 import dev.stride.reader.record.FitFileRef
 import dev.stride.reader.record.FitReader
 import dev.stride.reader.record.FitStorage
-import dev.stride.reader.record.RecordingNotification
 import dev.stride.reader.record.GeoMath
 import dev.stride.reader.record.ImuLog
 import dev.stride.reader.record.ImuLogger
 import dev.stride.reader.record.LocationFix
-import dev.stride.reader.record.RecordingPipeline
+import dev.stride.reader.record.RecorderDiagnostics
+import dev.stride.reader.record.RecordingMarker
+import dev.stride.reader.record.RecordingNotification
 import dev.stride.reader.record.RecordingPhase
+import dev.stride.reader.record.RecordingPipeline
 import dev.stride.reader.record.SensorSnapshot
+import dev.stride.reader.record.SensorStore
 import dev.stride.reader.record.TrackLogWriter
+import dev.stride.reader.record.TrackRecorder
+import dev.stride.reader.record.TrackRecorderService
 import dev.stride.reader.record.TrackSourceSelector
 import dev.stride.reader.record.WorkoutSport
 import dev.stride.reader.record.recordsTimerMs
+import dev.stride.reader.record.recoveryOf
 import dev.stride.reader.record.summarizeImuLog
-import dev.stride.reader.record.SensorStore
-import dev.stride.reader.record.TrackRecorder
-import dev.stride.reader.record.TrackRecorderService
-import dev.stride.reader.record.TrackUploadParser
-import dev.stride.reader.record.TrackUploadState
 import dev.stride.reader.record.uploadFile
+import dev.stride.reader.upload.TrackUploadParser
+import dev.stride.reader.upload.TrackUploadState
+import dev.stride.reader.workout.points
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.InputStream
 import java.io.RandomAccessFile
@@ -56,10 +65,10 @@ internal fun recordProbe(context: Context): Map<String, Any?> {
     val recs = latestSummary?.records.orEmpty()
     val hrs = recs.mapNotNull { it.heartRate }
     val intervalsSec = recs.zipWithNext { a, b -> (b.timestampMs - a.timestampMs).coerceAtLeast(0L) / 1000.0 }
-    val gmsAvailable = TrackRecorder.gmsAvailableCached ?: runCatching {
+    val gmsAvailable = RecorderDiagnostics.gmsAvailable ?: runCatching {
         GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(context) == ConnectionResult.SUCCESS
     }.getOrDefault(false)
-    val activeLog = TrackRecorder.activeLogStats()
+    val activeLog = RecorderDiagnostics.log?.snapshotStats()
     return mapOf(
         "phase" to state.phase.name,
         "hasRecordingError" to (state.error != null),
@@ -68,12 +77,20 @@ internal fun recordProbe(context: Context): Map<String, Any?> {
         "fitTimerEvents" to latestSummary?.timerEvents?.size,
         "sport" to state.sport.name,
         "gpsPollSeconds" to sensorStore.gpsPollSeconds(),
-        "serviceRunning" to TrackRecorder.serviceRunning,
+        // What another process would continue from, and what it would do if the app were on the screen.
+        "active" to RecordingMarker.of(context).read()?.let {
+            mapOf("file" to it.file.name, "replaces" to it.replaces.map { file -> file.name }, "sport" to it.sport.name,
+                "stage" to it.stage.name, "aliveAgoMs" to System.currentTimeMillis() - it.aliveMs, "attempts" to it.attempts,
+                "recovery" to recoveryOf(it, System.currentTimeMillis(), location = true).name)
+        },
+        "continueNotification" to (context.getSystemService(NotificationManager::class.java)
+            ?.activeNotifications?.any { it.id == RecordingNotification.ASK_ID } == true),
+        "serviceRunning" to RecorderDiagnostics.serviceRunning,
         "notificationActive" to notificationActive,
-        "notificationText" to TrackRecorder.lastNotificationSummary,
-        "primaryGpsSource" to TrackRecorder.activePrimaryGpsSource,
-        "secondaryGpsSource" to TrackRecorder.activeSecondaryGpsSource,
-        "trackSource" to TrackRecorder.activeTrackSource,
+        "notificationText" to RecorderDiagnostics.notificationSummary,
+        "primaryGpsSource" to RecorderDiagnostics.primaryGpsSource,
+        "secondaryGpsSource" to RecorderDiagnostics.secondaryGpsSource,
+        "trackSource" to RecorderDiagnostics.trackSource,
         "gmsAvailable" to gmsAvailable,
         "livePoints" to state.points.size,
         "distanceMeters" to state.distanceMeters,
@@ -102,7 +119,7 @@ internal fun recordProbe(context: Context): Map<String, Any?> {
                 "lastError" to it.lastError
             )
         },
-        "activeImu" to TrackRecorder.activeImuLog?.let {
+        "activeImu" to RecorderDiagnostics.imuLog?.let {
             mapOf("fileName" to it.fileName, "samples" to it.samples, "bytesWritten" to it.bytesWritten, "lastError" to it.lastError)
         },
         "latestLogFile" to logFiles.firstOrNull()?.let { ref ->
@@ -146,7 +163,7 @@ internal suspend fun uploadTrackProbe(context: Context, offset: Int, source: Str
     val ref = files.getOrNull(offset) ?: throw BadProbe("offset")
     val file = ref.uploadFile(context)
     return if (!send) {
-        val csrf = ActivityApi.fetchUploadCsrf()
+        val csrf = probeAccount.activities.fetchUploadCsrf()
         val body = TrackUploadParser.buildUploadBody(csrf, file)
         mapOf(
             "mode" to "draft",
@@ -157,7 +174,7 @@ internal suspend fun uploadTrackProbe(context: Context, offset: Int, source: Str
             "multipartBytes" to body.contentLength()
         )
     } else {
-        val result = requireNotNull(TrackUploadState().upload(file))
+        val result = requireNotNull(TrackUploadState(probeAccount.activities).upload(file))
         mapOf(
             "mode" to "send",
             "index" to offset,
@@ -388,8 +405,8 @@ internal fun summarizeTrackLogLines(lines: Sequence<String>, fileName: String, s
 }
 
 internal fun recordLogProbe(context: Context, offset: Int): Map<String, Any?> {
-    TrackRecorder.activeImuLog?.flush()
-    TrackRecorder.activeLogWriter?.requestFlush()
+    RecorderDiagnostics.imuLog?.flush()
+    RecorderDiagnostics.log?.requestFlush()
     val files = FitStorage.listLogFiles(context, limit = (offset + 1).coerceAtLeast(10))
     val ref = files.getOrNull(offset) ?: throw BadProbe("offset")
     val summary = FitStorage.useLogLines(context, ref) { lines ->
@@ -641,9 +658,69 @@ internal fun replayLog(lines: Sequence<String>, mode: String): LogReplay {
 internal fun recordReplayProbe(context: Context, offset: Int, source: String?): Map<String, Any?> {
     val mode = source ?: "auto"
     if (mode !in setOf("auto", "gps", "fused")) throw BadProbe("source")
-    TrackRecorder.activeLogWriter?.requestFlush()
+    RecorderDiagnostics.log?.requestFlush()
     val files = FitStorage.listLogFiles(context, limit = (offset + 1).coerceAtLeast(10))
     val ref = files.getOrNull(offset) ?: throw BadProbe("offset")
     val result = FitStorage.useLogLines(context, ref) { replayTrackLog(it, mode) }
     return mapOf("index" to offset, "fileName" to ref.displayName) + result
+}
+
+private const val PROBE_RUN = "probe_recording"
+
+/**
+ * A real recording from the shell, to check what happens when its process is killed. Only a recording started here
+ * can be stopped or discarded here, and discard deletes only its own files.
+ */
+internal suspend fun recordRunProbe(context: Context, action: String?): Map<String, Any?> {
+    val prefs = context.getSharedPreferences(PROBE_RUN, Context.MODE_PRIVATE)
+    val phase = TrackRecorder.state.value.phase
+    val own = prefs.getString("name", null)
+    val marker = RecordingMarker.of(context)
+    suspend fun awaitPhase(idle: Boolean) = withTimeoutOrNull(15_000) {
+        TrackRecorder.state.first { (it.phase == RecordingPhase.IDLE) == idle }
+    }
+    fun isOwn(name: String) = own != null && name.startsWith(own.removeSuffix(".fit"))
+    val active = marker.read()
+    val ownActive = active != null && isOwn(active.file.name)
+    when (action) {
+        null -> Unit
+        "start" -> {
+            if (phase != RecordingPhase.IDLE || active != null) throw BadProbe("recording")
+            if (own != null) throw BadProbe("discard_first")
+            withContext(Dispatchers.Main) { TrackRecorder.start(context, WorkoutSport.WALK) }
+            awaitPhase(idle = false)
+            val name = TrackRecorder.state.value.currentFile?.displayName ?: throw BadProbe("not_started")
+            prefs.edit().putString("name", name).commit()
+        }
+        "pause", "resume", "stop", "last" -> {
+            if (!ownActive) throw BadProbe("not_own_recording")
+            withContext(Dispatchers.Main) {
+                when (action) {
+                    "pause" -> TrackRecorder.pause(context)
+                    "resume" -> TrackRecorder.resume(context)
+                    "last" -> TrackRecorder.resumeLast(context)
+                    else -> TrackRecorder.stop(context)
+                }
+            }
+            if (action == "stop") awaitPhase(idle = true) else delay(1500)
+        }
+        "discard" -> {
+            if (own == null) throw BadProbe("nothing_to_discard")
+            if (phase != RecordingPhase.IDLE) throw BadProbe("stop_first")
+            if (ownActive) marker.clear()
+            val files = FitStorage.listFiles(context) + FitStorage.listLogFiles(context) +
+                listOfNotNull(FitStorage.findLogForFit(context, own)?.let { FitStorage.findImuForLog(context, it.displayName) })
+            for (ref in files) if (isOwn(ref.displayName)) {
+                ref.file?.delete() ?: ref.uri?.let { context.contentResolver.delete(it, null, null) }
+            }
+            context.getSystemService(NotificationManager::class.java)?.cancel(RecordingNotification.ASK_ID)
+            prefs.edit().clear().commit()
+            TrackRecorder.refreshLastFile(context)
+        }
+        else -> throw BadProbe("source")
+    }
+    val left = FitStorage.listFiles(context).filter { isOwn(it.displayName) }.map { it.displayName }
+    return mapOf("ownFiles" to if (action == "discard") emptyList() else left, "pid" to android.os.Process.myPid()) +
+        recordProbe(context).filterKeys { it in setOf("phase", "active", "continueNotification", "serviceRunning",
+            "notificationActive", "livePoints", "elapsedMs", "distanceMeters", "hasRecordingError", "fitTimerMs", "fitTimerEvents", "trackSource") }
 }

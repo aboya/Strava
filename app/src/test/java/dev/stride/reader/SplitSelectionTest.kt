@@ -1,5 +1,7 @@
 package dev.stride.reader
 
+import dev.stride.reader.workout.SplitSelection
+import dev.stride.reader.workout.splitRowAt
 import org.junit.Assert.assertEquals
 import org.junit.Test
 

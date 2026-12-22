@@ -1,13 +1,19 @@
 package dev.stride.reader
 
 import com.google.gson.JsonParser
+import dev.stride.reader.feed.FeedStore
+import dev.stride.reader.library.gpxBaseName
+import dev.stride.reader.library.writeLegacyDownload
+import dev.stride.reader.map.MapBrowser
+import dev.stride.reader.map.MapFix
+import dev.stride.reader.map.MapViewState
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.StringWriter
 import java.time.Instant
-import kotlinx.coroutines.runBlocking
 import javax.xml.parsers.DocumentBuilderFactory
 
 class ExploreTest {
@@ -45,7 +51,7 @@ class ExploreTest {
         val store = FeedStore(this, null) { _, _ -> error("offline") }
         val camera = Camera(.327654321012345, .419876543210987, 15.375, 287.25)
         val saved = MapViewState(ExploreMode.SEGMENTS, ExploreSport.RUN, true, camera, true, true)
-        val browser = MapBrowser(store, MapViewState.decode(saved.encode())) {}
+        val browser = MapBrowser(store, MapViewState.decode(saved.encode()))
         assertEquals(saved, browser.viewState())
         assertNull(browser.location)
         browser.home = Camera(.54, .51, 13.0)
@@ -56,7 +62,7 @@ class ExploreTest {
     }
 
     @Test fun locationRefinementDoesNotUndoPan() = runBlocking {
-        val browser = MapBrowser(FeedStore(this, null) { _, _ -> error("offline") }) {}
+        val browser = MapBrowser(FeedStore(this, null) { _, _ -> error("offline") })
         assertTrue(browser.showLocation(MapPoint(.41, .5), null, center = true))
         val first = browser.position.value!!
         assertTrue(browser.viewState().showLocation)
@@ -86,7 +92,7 @@ class ExploreTest {
     }
 
     @Test fun closingAfterPagingRestoresCameraAndRotationMode() = runBlocking {
-        val browser = MapBrowser(FeedStore(this, null) { _, _ -> error("offline") }) {}
+        val browser = MapBrowser(FeedStore(this, null) { _, _ -> error("offline") })
         val original = Camera(.32, .42, 12.35, 83.0)
         browser.position.value = original
         browser.freeRotation.value = true
@@ -125,9 +131,9 @@ class ExploreTest {
         assertEquals(35, info.attempts)
         assertEquals(Point(110.0, 5.0), info.elevations.last())
         assertEquals("4", info.leader!!.activityId)
-        assertEquals("9", info.leader.id)
-        assertEquals("A B", info.leader.person!!.name)
-        assertEquals("0:10", info.leader.time)
+        assertEquals("9", info.leader!!.id)
+        assertEquals("A B", info.leader!!.person!!.name)
+        assertEquals("0:10", info.leader!!.time)
     }
 
     @Test fun segmentExportPreservesLeaderSamplesAndRefusesIncompleteData() {

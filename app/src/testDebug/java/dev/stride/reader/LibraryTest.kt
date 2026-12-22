@@ -1,6 +1,9 @@
 package dev.stride.reader
 
 import com.google.gson.JsonParser
+import dev.stride.reader.feed.FeedStore
+import dev.stride.reader.library.SegmentCollection
+import dev.stride.reader.map.MapBrowser
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -57,7 +60,7 @@ class LibraryTest {
         }) { if (it == "8") throw HttpFailure(404) else details }
         assertEquals(listOf("HTTP 404"), errors)
         val map = Layer.SegmentMap(group)
-        val browser = MapBrowser(FeedStore(this, null) { _, _ -> error("offline") }) {}
+        val browser = MapBrowser(FeedStore(this, null) { _, _ -> error("offline") })
         browser.library = map
         val lines = browser.savedLines.orEmpty()
         assertEquals("7", lines.single().id)

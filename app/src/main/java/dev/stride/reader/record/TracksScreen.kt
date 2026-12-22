@@ -18,14 +18,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import dev.stride.reader.TimelineState
 import dev.stride.reader.Orange
 import dev.stride.reader.R
 import dev.stride.reader.Route
-import dev.stride.reader.RouteMap
+import dev.stride.reader.TimelineState
 import dev.stride.reader.TopBar
 import dev.stride.reader.geoPoint
-import dev.stride.reader.rememberTileSource
+import dev.stride.reader.map.RouteMap
+import dev.stride.reader.map.rememberTileSource
+import dev.stride.reader.upload.UploadUiState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -81,15 +82,15 @@ internal fun computeRunSplits(records: List<FitRecord>, splitMeters: Double = 10
 }
 
 @Composable
-internal fun TracksScreen(timeline: TimelineState, expired: () -> Unit) {
+internal fun TracksScreen(timeline: TimelineState) {
     val context = LocalContext.current
-    val onBack = timeline::pop
+    val onBack = timeline.nav::pop
     var files by remember { mutableStateOf<List<FitFileRef>>(emptyList()) }
     var loadingList by remember { mutableStateOf(true) }
     var selectedRef by remember { mutableStateOf<FitFileRef?>(null) }
     var selectedSummary by remember { mutableStateOf<FitSummary?>(null) }
     var loadError by remember { mutableStateOf<String?>(null) }
-    fun startUpload(ref: FitFileRef) = timeline.uploadTrack(ref.uploadFile(context), expired)
+    fun startUpload(ref: FitFileRef) = timeline.uploads.start(ref.uploadFile(context))
 
     LaunchedEffect(Unit) {
         loadingList = true

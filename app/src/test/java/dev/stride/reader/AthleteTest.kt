@@ -1,6 +1,9 @@
 package dev.stride.reader
 
 import com.google.gson.JsonParser
+import dev.stride.reader.athlete.ProfilePages
+import dev.stride.reader.athlete.matchingName
+import dev.stride.reader.workout.Graph
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
@@ -221,7 +224,7 @@ class AthleteTest {
         val requests = mutableListOf<Int>()
         val pending = CompletableDeferred<Unit>()
         val people = listOf(Person("1", "Иван", null), Person("2", "Анна", null), Person("3", "Ирина Иванова", null))
-        val pages = ProfilePages(this, {}, Person::id) { n ->
+        val pages = ProfilePages(this, Person::id) { n ->
             requests += n
             if (n == 2) pending.await()
             AthleteList(people.subList((n - 2).coerceAtLeast(0), n), n < 3)
@@ -247,7 +250,7 @@ class AthleteTest {
 
     @Test fun failedSearchResumesAtTheMissingPageAndStopsIfTheServerRepeatsIt() = runBlocking {
         val requests = mutableListOf<Int>()
-        val pages = ProfilePages<Int>(this, {}, { it }) { n ->
+        val pages = ProfilePages<Int>(this, { it }) { n ->
             requests += n
             if (requests.size == 2) throw java.io.IOException()
             AthleteList(listOf(n.coerceAtMost(3)), true)

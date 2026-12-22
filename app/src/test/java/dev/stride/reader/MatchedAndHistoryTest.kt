@@ -1,5 +1,12 @@
 package dev.stride.reader
 
+import dev.stride.reader.feed.FeedCache
+import dev.stride.reader.feed.FeedStore
+import dev.stride.reader.segment.EffortHistoryItem
+import dev.stride.reader.segment.EffortSelection
+import dev.stride.reader.segment.formatDayMonth
+import dev.stride.reader.segment.groupHistoryByYear
+import dev.stride.reader.workout.efforts
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -18,53 +25,53 @@ class MatchedAndHistoryTest {
             val gate = CompletableDeferred<Unit>()
             var calls = 0
             val store = FeedStore(testScope, FeedCache(java.io.File(System.getProperty("java.io.tmpdir"), "stride-test-kudos")))
-            val state = TimelineState(store, demo = false, scope = testScope) { item, action ->
+            val state = TimelineState(AccountSession(), store, demo = false, scope = testScope) { item, action ->
                 calls++
                 assertEquals(SocialAction.Kudos, action)
                 assertFalse(item.liked)
                 gate.await()
                 item.copy(kudos = item.kudos + 1, liked = true, canLike = false)
             }
-            state.selected = workout
+            fun shown() = state.shown(workout)
 
             // Tap like: color and counter update immediately, pending stays null (no spinner).
-            state.submit(workout, SocialAction.Kudos)
-            assertNull(state.pending)
-            assertEquals(true, state.selected?.liked)
-            assertEquals(false, state.selected?.canLike)
-            assertEquals(5, state.selected?.kudos)
+            state.social.submit(workout, SocialAction.Kudos)
+            assertNull(state.social.pending)
+            assertEquals(true, shown().liked)
+            assertEquals(false, shown().canLike)
+            assertEquals(5, shown().kudos)
 
             // Second tap before completion must not send a duplicate request.
-            state.submit(workout, SocialAction.Kudos)
+            state.social.submit(workout, SocialAction.Kudos)
             yield()
             assertEquals(1, calls)
-            assertNull(state.pending)
+            assertNull(state.social.pending)
 
             gate.complete(Unit)
             yield()
-            assertEquals(true, state.selected?.liked)
-            assertEquals(5, state.selected?.kudos)
-            assertNull(state.pending)
+            assertEquals(true, shown().liked)
+            assertEquals(5, shown().kudos)
+            assertNull(state.social.pending)
 
             // Failure rolls back optimistic kudos cleanly.
             val failing = workout.copy(id = "502", kudos = 2)
             val failGate = CompletableDeferred<Unit>()
-            val failState = TimelineState(store, demo = false, scope = testScope) { _, _ ->
+            val failState = TimelineState(AccountSession(), store, demo = false, scope = testScope) { _, _ ->
                 failGate.await()
                 throw HttpFailure(500)
             }
-            failState.selected = failing
-            failState.submit(failing, SocialAction.Kudos)
-            assertNull(failState.pending)
-            assertEquals(true, failState.selected?.liked)
-            assertEquals(3, failState.selected?.kudos)
+            fun restored() = failState.shown(failing)
+            failState.social.submit(failing, SocialAction.Kudos)
+            assertNull(failState.social.pending)
+            assertEquals(true, restored().liked)
+            assertEquals(3, restored().kudos)
 
             failGate.complete(Unit)
             yield()
             yield()
-            assertEquals(false, failState.selected?.liked)
-            assertEquals(true, failState.selected?.canLike)
-            assertEquals(2, failState.selected?.kudos)
+            assertEquals(false, restored().liked)
+            assertEquals(true, restored().canLike)
+            assertEquals(2, restored().kudos)
         } finally {
             testScope.cancel()
         }
@@ -79,23 +86,23 @@ class MatchedAndHistoryTest {
         assertEquals(60, parseTimeoutSeconds(" 60 "))
         assertEquals(300, parseTimeoutSeconds("300"))
 
-        val previous = StravaClient.timeoutSeconds
+        val previous = HttpTransport.timeoutSeconds
         try {
-            StravaClient.setTimeout(45)
-            assertEquals(45, StravaClient.timeoutSeconds)
-            assertEquals(45_000, StravaClient.profileHttp.readTimeoutMillis)
-            assertEquals(90_000, StravaClient.trophyHttp.readTimeoutMillis)
+            HttpTransport.setTimeout(45)
+            assertEquals(45, HttpTransport.timeoutSeconds)
+            assertEquals(45_000, HttpTransport.profileHttp.readTimeoutMillis)
+            assertEquals(90_000, HttpTransport.trophyHttp.readTimeoutMillis)
 
-            StravaClient.setTimeout(120)
-            assertEquals(120, StravaClient.timeoutSeconds)
-            assertEquals(120_000, StravaClient.profileHttp.readTimeoutMillis)
-            assertEquals(120_000, StravaClient.trophyHttp.readTimeoutMillis)
+            HttpTransport.setTimeout(120)
+            assertEquals(120, HttpTransport.timeoutSeconds)
+            assertEquals(120_000, HttpTransport.profileHttp.readTimeoutMillis)
+            assertEquals(120_000, HttpTransport.trophyHttp.readTimeoutMillis)
 
-            StravaClient.setTimeout(1)
-            assertEquals(MIN_TIMEOUT_SECONDS, StravaClient.timeoutSeconds)
-            assertEquals(40_000, StravaClient.profileHttp.readTimeoutMillis)
+            HttpTransport.setTimeout(1)
+            assertEquals(MIN_TIMEOUT_SECONDS, HttpTransport.timeoutSeconds)
+            assertEquals(40_000, HttpTransport.profileHttp.readTimeoutMillis)
         } finally {
-            StravaClient.setTimeout(previous)
+            HttpTransport.setTimeout(previous)
         }
     }
 
@@ -176,14 +183,13 @@ class MatchedAndHistoryTest {
         val testScope = CoroutineScope(coroutineContext + Job())
         try {
             val store = FeedStore(testScope, null)
-            val state = TimelineState(store, demo = false, scope = testScope)
+            val state = TimelineState(AccountSession(), store, demo = false, scope = testScope)
             val stub = Workout("888", "", "Тренировка", "", "", emptyList(), 0, 0)
-            state.openLinkedWorkout(stub, openComments = true)
-            assertEquals(2, state.layers.size)
-            val detail = state.layers[0] as Layer.Detail
-            val discussion = state.layers[1] as Layer.Discussion
-            assertTrue(detail.fromLink)
-            assertEquals("888", discussion.workout.id)
+            state.nav.openLinkedWorkout(stub, openComments = true)
+            assertEquals(2, state.nav.layers.size)
+            val detail = state.nav.layers[0] as Layer.Detail
+            val discussion = state.nav.layers[1] as Layer.Discussion
+            assertEquals("888", discussion.item.id)
 
             val comment = Comment("91", "Друг", null, "Отлично!", null, 1, false)
             val loaded = stub.copy(
@@ -195,16 +201,16 @@ class MatchedAndHistoryTest {
                 canLike = true,
                 thread = listOf(comment)
             )
-            state.applyPageDetails(stub, loaded)
-            assertEquals("Вечерний бег", detail.workout.title)
-            assertEquals(listOf(comment), detail.workout.thread)
-            assertEquals("Вечерний бег", discussion.workout.title)
-            assertEquals(listOf(comment), discussion.workout.thread)
-            assertTrue(discussion.workout.commentsEnabled)
+            state.workouts.loaded(stub, loaded)
+            assertEquals("Вечерний бег", state.shown(detail.item).title)
+            assertEquals(listOf(comment), state.shown(detail.item).thread)
+            assertEquals("Вечерний бег", state.shown(discussion.item).title)
+            assertEquals(listOf(comment), state.shown(discussion.item).thread)
+            assertTrue(state.shown(discussion.item).commentsEnabled)
 
-            state.pop()
-            assertEquals(1, state.layers.size)
-            assertTrue(state.layers.single() is Layer.Detail)
+            state.nav.pop()
+            assertEquals(1, state.nav.layers.size)
+            assertTrue(state.nav.layers.single() is Layer.Detail)
         } finally {
             testScope.cancel()
         }

@@ -1,5 +1,8 @@
 package dev.stride.reader
 
+import dev.stride.reader.club.ClubState
+import dev.stride.reader.feed.FeedStore
+import dev.stride.reader.library.SegmentCollection
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -107,15 +110,14 @@ class OpenScreensTest {
         assertNotSame(first, panes.screens.entry("map").retained)
     }
 
-    private fun state(owner: String? = "9", demo: Boolean = false) = TimelineState(FeedStore(scope, null).apply {
+    private fun state(owner: String? = "9", demo: Boolean = false) = TimelineState(AccountSession(), FeedStore(scope, null).apply {
         this[FeedType.FOLLOWING].feed = Feed(listOf(run.copy(title = "Свежий")), athlete = owner)
     }, demo, scope)
 
     private fun TimelineState.openAll() = apply {
-        selected = run
-        layers += listOf(
-            Layer.Clubs, Layer.Club(ClubState(ClubSummary("77", "club", "Клуб", null), "9")),
-            Layer.Athlete(Person("9", "Автор", null)), Layer.Detail(run, fromLink = true),
+        nav.layers += listOf(
+            Layer.Clubs, Layer.Club(ClubState(ClubSummary("77", "club", "Клуб", null), "9", ClubStateTest.FakeClub())),
+            Layer.Athlete(Person("9", "Автор", null)), Layer.Detail(run, mapFirst = true),
             Layer.Discussion(run), Layer.Likers(LikeSource.Activity("700"), false),
             Layer.Photos(emptyList(), 2, mapOf("a" to run)),
             Layer.Comparison("32", "Бег", listOf(effort), "9")
@@ -126,26 +128,27 @@ class OpenScreensTest {
         val before = state().openAll()
         val text = requireNotNull(SavedScreens.write(before))
         val after = state()
-        after.restore(requireNotNull(SavedScreens.read(text)))
+        after.nav.restore(requireNotNull(SavedScreens.read(text)))
+        assertEquals(before.nav.layers.map { it::class }, after.nav.layers.map { it::class })
+        assertEquals(before.nav.layers.map { before.nav.screens.entry(it).id }, after.nav.layers.map { after.nav.screens.entry(it).id })
+        val detail = after.nav.layers[3] as Layer.Detail
+        assertTrue(detail.mapFirst)
         // The loaded feed has a newer copy.
-        assertEquals("Свежий", after.selected?.title)
-        assertEquals(before.layers.map { it::class }, after.layers.map { it::class })
-        assertEquals(before.layers.map { before.screens.entry(it).id }, after.layers.map { after.screens.entry(it).id })
-        assertTrue((after.layers[3] as Layer.Detail).fromLink)
-        assertEquals("77", (after.layers[1] as Layer.Club).club.summary.id)
-        val restored = (after.layers.last() as Layer.Comparison).attempts.single()
+        assertEquals("Свежий", detail.item.title)
+        assertEquals("77", (after.nav.layers[1] as Layer.Club).club.summary.id)
+        val restored = (after.nav.layers.last() as Layer.Comparison).attempts.single()
         assertEquals(effort, restored)
         assertEquals(effort.start, restored.start)
     }
 
     @Test fun segmentMapAndScreensAboveItAreRestored() {
         val before = state().openAll()
-        before.layers.add(1, Layer.SegmentMap(SegmentCollection(SegmentTab.CREATED), segmentId = "45"))
+        before.nav.layers.add(1, Layer.SegmentMap(SegmentCollection(SegmentTab.CREATED), segmentId = "45"))
         val saved = requireNotNull(SavedScreens.read(requireNotNull(SavedScreens.write(before))))
         val after = state()
-        after.restore(saved)
-        assertEquals(before.layers.map { it::class }, after.layers.map { it::class })
-        val map = after.layers[1] as Layer.SegmentMap
+        after.nav.restore(saved)
+        assertEquals(before.nav.layers.map { it::class }, after.nav.layers.map { it::class })
+        val map = after.nav.layers[1] as Layer.SegmentMap
         assertEquals(SegmentTab.CREATED, map.collection.tab)
         assertEquals("45", map.segmentId)
         assertTrue(map.restored)
@@ -153,31 +156,53 @@ class OpenScreensTest {
 
     @Test fun uploadedActivityOpensAboveTracksAndBackReturnsToTracks() {
         val timeline = state()
-        timeline.layers += Layer.Tracks
-        timeline.openCreatedActivity("701", "Новая", "Бег")
-        val detail = timeline.layers.last() as Layer.Detail
-        assertEquals("701", detail.workout.id)
-        assertTrue(detail.workout.mine)
-        assertNull(timeline.selected)
+        timeline.nav.layers += Layer.Tracks
+        timeline.nav.openCreatedActivity("701", "Новая", "Бег")
+        val detail = timeline.nav.layers.last() as Layer.Detail
+        assertEquals("701", detail.item.id)
+        assertTrue(detail.item.mine)
         val restored = state().apply {
-            restore(requireNotNull(SavedScreens.read(requireNotNull(SavedScreens.write(timeline)))))
+            nav.restore(requireNotNull(SavedScreens.read(requireNotNull(SavedScreens.write(timeline)))))
         }
-        assertEquals("701", (restored.layers.last() as Layer.Detail).workout.id)
-        restored.pop()
-        assertSame(Layer.Tracks, restored.layers.single())
-        timeline.pop()
-        timeline.pop()
-        timeline.openCreatedActivity("701", "Новая", "Бег")
-        assertEquals("701", timeline.selected?.id)
-        assertTrue(timeline.layers.isEmpty())
+        assertEquals("701", (restored.nav.layers.last() as Layer.Detail).item.id)
+        restored.nav.pop()
+        assertSame(Layer.Tracks, restored.nav.layers.single())
+        timeline.nav.pop()
+        timeline.nav.pop()
+        timeline.nav.openCreatedActivity("701", "Новая", "Бег")
+        assertEquals("701", (timeline.nav.layers.single() as Layer.Detail).item.id)
+    }
+
+    @Test fun everyScreenIsRegisteredForRestoring() {
+        fun nested(type: Class<*>): List<Class<*>> = type.declaredClasses.flatMap { listOf(it) + nested(it) }
+        fun screens(type: Class<*>) = nested(type).filter { type.isAssignableFrom(it) && !it.isInterface &&
+            !java.lang.reflect.Modifier.isAbstract(it.modifiers) }.toSet()
+        assertEquals(screens(ScreenRoute::class.java), ScreenRoute.types.toSet())
+        val pages = screens(Layer::class.java).filter { Layer.Page::class.java.isAssignableFrom(it) }.toSet()
+        assertEquals(pages, ScreenRoute.pages.map { it.javaClass }.toSet())
+        assertEquals(pages.size, ScreenRoute.pages.map { it.label }.toSet().size)
+        for (page in ScreenRoute.pages) assertSame(page, page.route().layer(FeedStore(scope, null), ClubStateTest.FakeClub()))
+    }
+
+    @Test fun trainingAndCalendarKeepTheFeedChosenBefore() {
+        val nav = state().nav
+        nav.tab = Tab.FAVORITES
+        val view = nav.view
+        nav.tab = Tab.CALENDAR
+        assertEquals(FeedType.FOLLOWING, nav.feed.type)
+        assertSame(view, nav.view)
+        nav.tab = Tab.FOLLOWING
+        assertNotSame(view, nav.view)
+        nav.tab = Tab.MINE
+        assertEquals(FeedType.MINE, nav.feed.type)
     }
 
     @Test fun stackOfAnotherAccountIsNotOpened() {
         val saved = requireNotNull(SavedScreens.read(requireNotNull(SavedScreens.write(state().openAll()))))
         for (owner in listOf("10", null)) {
             val after = state(owner)
-            after.restore(saved)
-            assertFalse(after.pinned)
+            after.nav.restore(saved)
+            assertFalse(after.nav.pinned)
         }
     }
 
@@ -188,13 +213,14 @@ class OpenScreensTest {
 
     @Test fun hugeOrForeignTextIsNotKept() {
         val before = state()
-        before.layers += Layer.Clubs
-        before.layers += Layer.Discussion(run.copy(description = "а".repeat(200_000)))
+        before.nav.layers += Layer.Clubs
+        before.nav.layers += Layer.Discussion(run.copy(description = "а".repeat(200_000)))
         val text = requireNotNull(SavedScreens.write(before))
         assertTrue(text.length < 1_000)
-        val restored = state().apply { restore(requireNotNull(SavedScreens.read(text))) }
-        assertEquals("700", restored.discussion?.id)
-        assertEquals("Свежий", restored.discussion?.title)
+        val restored = state().apply { nav.restore(requireNotNull(SavedScreens.read(text))) }
+        val discussion = restored.nav.layers.last() as Layer.Discussion
+        assertEquals("700", discussion.item.id)
+        assertEquals("Свежий", discussion.item.title)
         assertNotNull(SavedScreens.read(text))
         assertNull(SavedScreens.read("{\"schema\":1,\"layers\":[]}"))
         assertNull(SavedScreens.read("не json"))

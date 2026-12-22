@@ -1,6 +1,7 @@
 package dev.stride.reader
 
 import dev.stride.reader.activity.ActivityApi
+import dev.stride.reader.feed.FeedCache
 import org.junit.Assert.*
 import org.junit.Test
 import java.nio.file.Files

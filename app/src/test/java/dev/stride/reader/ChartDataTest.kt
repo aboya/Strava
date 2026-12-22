@@ -1,5 +1,20 @@
 package dev.stride.reader
 
+import dev.stride.reader.workout.Backdrop
+import dev.stride.reader.workout.Channel
+import dev.stride.reader.workout.ChartBar
+import dev.stride.reader.workout.ChartCursor
+import dev.stride.reader.workout.ChartView
+import dev.stride.reader.workout.Scale
+import dev.stride.reader.workout.barAt
+import dev.stride.reader.workout.barValue
+import dev.stride.reader.workout.chartAxis
+import dev.stride.reader.workout.chartViews
+import dev.stride.reader.workout.effortAt
+import dev.stride.reader.workout.heightAt
+import dev.stride.reader.workout.kilometers
+import dev.stride.reader.workout.mcpBackdrops
+import dev.stride.reader.workout.splitChannels
 import org.junit.Assert.*
 import org.junit.Test
 

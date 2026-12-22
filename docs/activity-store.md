@@ -1,11 +1,13 @@
 # Данные о тренировках: ActivityApi и ActivityStore
 
-Код находится в `app/src/main/java/dev/stride/reader/activity/`, пакет `dev.stride.reader.activity`.
+Код находится в модуле `:core:strava`, каталог `core/strava/src/main/java/dev/stride/reader/activity/`, пакет `dev.stride.reader.activity`.
 
 | Файл | Назначение |
 | --- | --- |
 | `ActivityApi.kt` | Все запросы, которые возвращают данные о тренировках |
 | `ActivityStore.kt` | Хранилище фактов о тренировках на телефоне, ключ — ID тренировки |
+
+Оба класса создаёт `AccountSession`: `account.activities` и `account.facts`. Хранилище принадлежит одному аккаунту, поэтому ниже `ActivityStore` означает этот экземпляр.
 
 ## Порядок ответов
 
@@ -100,4 +102,4 @@ python deploy/probe.py calendar 2026           # плитки года с отм
 
 `store` возвращает `before` и `after` с полями `race` и `updatedAt` в секундах Unix, а также `changed`. `calendar` возвращает число плиток `total`, гонок `races`, плиток с известным признаком `known` и до 200 плиток с `race` и `known`.
 
-Локальные тесты: `app/src/test/java/dev/stride/reader/ActivityStoreTest.kt`. Они проверяют правила записи на `MemoryActivityTable` и разбор признака во всех источниках. SQLite-реализация проверяется пробами на телефоне.
+Локальные тесты: `core/strava/src/test/java/dev/stride/reader/ActivityStoreTest.kt`. Они проверяют правила записи на `MemoryActivityTable` и разбор признака во всех источниках. SQLite-реализация проверяется пробами на телефоне.

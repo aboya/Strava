@@ -1,6 +1,9 @@
 package dev.stride.reader
 
 import com.google.gson.JsonParser
+import dev.stride.reader.library.writeLegacyDownload
+import dev.stride.reader.segment.SegmentStars
+import dev.stride.reader.workout.points
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield

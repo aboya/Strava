@@ -1,5 +1,6 @@
 package dev.stride.reader
 
+import dev.stride.reader.workout.FlybyPlayback
 import org.junit.Assert.*
 import org.junit.Test
 

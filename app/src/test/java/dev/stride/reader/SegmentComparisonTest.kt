@@ -1,5 +1,13 @@
 package dev.stride.reader
 
+import dev.stride.reader.segment.AnalysisState
+import dev.stride.reader.segment.BoardSelection
+import dev.stride.reader.segment.ComparisonUnavailable
+import dev.stride.reader.segment.SegmentBoard
+import dev.stride.reader.segment.againstLeader
+import dev.stride.reader.segment.bestForViewer
+import dev.stride.reader.segment.personalResult
+import dev.stride.reader.segment.withPersonalResult
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -88,7 +96,7 @@ class SegmentComparisonTest {
         val board = SegmentBoard()
         val json = """{"filter":{"filterType":"all"},"athletePrRank":73,"genderFilter":"male",
           "totalCount":100,"leaderboard":[{"effortId":1,"athleteId":1,"activityId":101,"rank":1,"elapsedTime":336}]}"""
-        board.load(false, { fail() }) { SegmentPage.parse(json, 1400.0, BoardFilter.MEN, it) }
+        board.load(false) { SegmentPage.parse(json, 1400.0, BoardFilter.MEN, it) }
         assertEquals(1, board.rows.size)
         val result = board.personalResult(BoardFilter.MEN, details.viewer, mine)
         assertEquals(73, result?.rank)

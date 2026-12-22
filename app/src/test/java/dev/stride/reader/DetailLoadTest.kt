@@ -1,5 +1,6 @@
 package dev.stride.reader
 
+import dev.stride.reader.workout.DetailLoad
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking

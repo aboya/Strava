@@ -1,5 +1,6 @@
 package dev.stride.reader
 
+import dev.stride.reader.challenge.ChallengeBoardState
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -41,11 +42,11 @@ class ChallengeBoardStateTest {
             }
         }
         val board = ChallengeBoardState(challenge, countries, api)
-        board.load { }
-        board.board.more { }
+        board.load()
+        board.board.more()
         assertEquals(listOf("1", "2", "3"), board.board.page?.entries?.map { it.athleteId })
         assertTrue(board.board.hasMore)
-        board.board.more { }
+        board.board.more()
         assertFalse(board.board.hasMore)
         assertEquals("board OVERALL ALL null null 2", api.calls[1])
     }
@@ -54,7 +55,7 @@ class ChallengeBoardStateTest {
         val api = FakeBoard { _, _, _, _ -> error("no request expected") }
         val board = ChallengeBoardState(challenge, countries, api)
         board.filter = LeaderboardFilter.CLUB
-        board.load { }
+        board.load()
         assertEquals(emptyList<LeaderboardEntry>(), board.board.page?.entries)
         assertTrue(board.noClubsJoined)
         assertEquals(listOf("context"), api.calls)
@@ -62,10 +63,10 @@ class ChallengeBoardStateTest {
 
     @Test fun contextFailureIsTheFailureOfTheClubBoard() = runBlocking {
         val board = ChallengeBoardState(challenge, countries, FakeBoard(context = null) { _, _, _, _ -> page(more = false) })
-        board.loadContext { }
+        board.loadContext()
         assertEquals(503, board.context.failure?.status)
         board.filter = LeaderboardFilter.CLUB
-        board.load { }
+        board.load()
         assertNull(board.board.page)
         assertEquals("HTTP 503", board.board.section.failure?.message)
     }
@@ -73,11 +74,11 @@ class ChallengeBoardStateTest {
     @Test fun contextChoosesTheFirstClubAndTheViewerCountry() = runBlocking {
         val api = FakeBoard(ChallengeContext(listOf(ChallengeClub("7", "C")), "BBB", null)) { _, _, _, _ -> page("1", more = false) }
         val board = ChallengeBoardState(challenge, countries, api)
-        board.loadContext { }
+        board.loadContext()
         assertEquals("7", board.club?.id)
         assertEquals("B-land", board.country?.name)
         board.filter = LeaderboardFilter.COUNTRY
-        board.load { }
+        board.load()
         assertEquals("board COUNTRY ALL 7 BBB null", api.calls.last())
     }
 
@@ -85,7 +86,7 @@ class ChallengeBoardStateTest {
         val api = FakeBoard { _, _, _, _ -> page(more = false) }
         val board = ChallengeBoardState(challenge, countries, api)
         board.filter = LeaderboardFilter.COUNTRY
-        board.load { }
+        board.load()
         assertEquals("AAA", board.country?.iso3)
         assertEquals("board COUNTRY ALL null AAA null", api.calls.last())
     }

@@ -123,7 +123,7 @@ class ProbesTest {
         assertEquals(3, data["kudos"])
         assertEquals(true, data["hasDevice"])
         assertEquals(w.metrics, data["metrics"])
-        assertEquals(StravaClient.timeoutSeconds, data["timeoutSeconds"])
+        assertEquals(HttpTransport.timeoutSeconds, data["timeoutSeconds"])
         assertFalse(Gson().toJson(data).contains("private"))
     }
 
@@ -143,7 +143,7 @@ class ProbesTest {
         assertEquals(true, data["hasData"])
         assertEquals(2, data["count"])
         assertEquals(1, data["trendDirection"])
-        assertEquals(StravaClient.timeoutSeconds, data["timeoutSeconds"])
+        assertEquals(HttpTransport.timeoutSeconds, data["timeoutSeconds"])
         assertFalse(Gson().toJson(data).contains("private"))
     }
 

@@ -1,5 +1,7 @@
 package dev.stride.reader
 
+import dev.stride.reader.feed.FeedCache
+import dev.stride.reader.feed.FeedStore
 import okhttp3.Cookie
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.Assert.assertEquals

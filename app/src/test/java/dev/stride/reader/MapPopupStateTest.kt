@@ -1,5 +1,10 @@
 package dev.stride.reader
 
+import dev.stride.reader.feed.FeedStore
+import dev.stride.reader.map.MapBrowser
+import dev.stride.reader.map.MapPopupRequests
+import dev.stride.reader.map.MapPopupState
+import dev.stride.reader.map.MapViewState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
@@ -31,7 +36,7 @@ class MapPopupStateTest {
     }
 
     private fun CoroutineScope.browser() =
-        MapBrowser(FeedStore(this, null) { _, _ -> error("offline") }, MapViewState(mode = ExploreMode.SEGMENTS)) {}
+        MapBrowser(FeedStore(this, null) { _, _ -> error("offline") }, MapViewState(mode = ExploreMode.SEGMENTS))
             .apply { select(listOf(item)) }
 
     @Test fun personalRecordComesFromThePersonalBoard() = runBlocking {

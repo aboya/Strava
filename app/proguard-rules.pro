@@ -18,7 +18,7 @@
 -keep class com.vpncore.lwip.LwipNative { *; }
 
 # Keep fields and constructors of classes serialized/deserialized via Gson without @SerializedName.
--keep class dev.stride.reader.FeedCache$Snapshot { <fields>; <init>(...); }
+-keep class dev.stride.reader.feed.FeedCache$Snapshot { <fields>; <init>(...); }
 -keep class dev.stride.reader.AthleteStats { <fields>; <init>(...); }
 -keep class dev.stride.reader.Workout { <fields>; <init>(...); }
 -keep class dev.stride.reader.Metric { <fields>; <init>(...); }
@@ -43,7 +43,13 @@
 -keep class dev.stride.reader.ClubSummary { <fields>; <init>(...); }
 -keep class dev.stride.reader.GalleryChallenge { <fields>; <init>(...); }
 
--keep class dev.stride.reader.MapViewState { <fields>; <init>(...); }
+# The recording in progress, read by the next process or the next version of the app.
+-keep class dev.stride.reader.record.ActiveRecording { <fields>; <init>(...); }
+-keep class dev.stride.reader.record.SavedFile { <fields>; <init>(...); }
+-keep class dev.stride.reader.record.RecordingStage { *; }
+-keep class dev.stride.reader.record.WorkoutSport { *; }
+
+-keep class dev.stride.reader.map.MapViewState { <fields>; <init>(...); }
 -keep class dev.stride.reader.Camera { <fields>; <init>(...); }
 -keep class dev.stride.reader.ExploreMode { *; }
 -keep class dev.stride.reader.ExploreSport { *; }

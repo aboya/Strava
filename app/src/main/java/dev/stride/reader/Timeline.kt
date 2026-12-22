@@ -20,9 +20,9 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshContainer
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,6 +42,22 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.stride.reader.athlete.Avatar
+import dev.stride.reader.athlete.ProfileNotice
+import dev.stride.reader.feed.FeedStore
+import dev.stride.reader.feed.FeedTab
+import dev.stride.reader.feed.LocalFavorites
+import dev.stride.reader.feed.NotificationBell
+import dev.stride.reader.feed.WeeklyCard
+import dev.stride.reader.feed.WorkoutCard
+import dev.stride.reader.feed.filteredWorkouts
+import dev.stride.reader.feed.rememberFavorites
+import dev.stride.reader.feed.smoothScrollFastTo
+import dev.stride.reader.segment.LocalSegmentStars
+import dev.stride.reader.segment.SegmentStars
+import dev.stride.reader.training.CalendarPage
+import dev.stride.reader.training.TrainingList
+import dev.stride.reader.workout.DETAIL_MAP_HEIGHT
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
@@ -53,35 +69,35 @@ private const val PREFETCH = 4
 
 @Composable
 internal fun Timeline(session: Session, settings: () -> Unit) {
-    CompositionLocalProvider(LocalFavorites provides rememberFavorites(session.feeds)) {
+    CompositionLocalProvider(LocalAccount provides session.timeline.account, LocalFavorites provides rememberFavorites(session.timeline.store)) {
         TimelineContent(session, settings)
     }
 }
 
 @Composable
 private fun TimelineContent(session: Session, settings: () -> Unit) {
+    val account = LocalAccount.current
     val state = session.timeline
     val store = state.store
     KeepScreens(state)
     if (BuildConfig.DEBUG) {
-        LaunchedEffect(state) { Debug.commands.collect { state.handle(it, session.screen) } }
+        LaunchedEffect(state) { DebugCommands.commands.collect { state.handle(it, session.screen) } }
     }
-    val feed = state.screens.entry(TimelineState.FEED).retained
+    val feed = state.nav.screens.entry(Navigator.FEED).retained
     val stars = remember(state, store.ownerId) {
         feed.get("stars", listOf(store.ownerId)) {
             SegmentStars(feed.scope,
-                read = { if (state.demo) emptySet() else SegmentApi.starred() },
-                write = { id, star -> if (!state.demo) SegmentApi.setStarred(SegmentId(id), star) },
+                read = { if (state.demo) emptySet() else account.segments.starred() },
+                write = { id, star -> if (!state.demo) account.segments.setStarred(SegmentId(id), star) },
                 failure = { error ->
-                    if (error is LoginRequired) session.expired()
-                    else feed.scope.launch { state.snackbar.showSnackbar("Не удалось обновить любимые сегменты") }
+                    if (error !is LoginRequired) feed.scope.launch { state.snackbar.showSnackbar("Не удалось обновить любимые сегменты") }
                 })
         }
     }
     CompositionLocalProvider(LocalSegmentStars provides stars) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
             TopScreen(session, state, settings)
-            if (state.pinned) SnackbarHost(state.snackbar, Modifier.align(Alignment.BottomCenter))
+            if (state.nav.pinned) SnackbarHost(state.snackbar, Modifier.align(Alignment.BottomCenter))
         }
     }
 }
@@ -96,9 +112,9 @@ private fun KeepScreens(state: TimelineState) {
     remember(state, owner) {
         if (owner != null && !state.demo) {
             val saved = waiting[0]?.let(SavedScreens::read)
-            if (saved != null) state.restore(saved)
+            if (saved != null) state.nav.restore(saved)
             if (BuildConfig.DEBUG) Debug.log("navigation read chars=${waiting[0]?.length ?: 0} " +
-                "decoded=${saved != null} ownerMatch=${saved?.owner == owner} layers=${state.layers.size}")
+                "decoded=${saved != null} ownerMatch=${saved?.owner == owner} layers=${state.nav.layers.size}")
             waiting[0] = null
         }
         owner
@@ -118,135 +134,47 @@ private fun KeepScreens(state: TimelineState) {
 @Composable
 private fun TopScreen(session: Session, state: TimelineState, settings: () -> Unit) {
     val holder = rememberSaveableStateHolder()
-    val places = state.places
+    val places = state.nav.places
     val place = places.last()
-    val entry = state.screens.entry(place)
+    val entry = state.nav.screens.entry(place)
     holder.SaveableStateProvider(entry.id) {
         CompositionLocalProvider(LocalRetained provides entry.retained) {
-            val current = state.selected
-            when {
-                place is Layer -> LayerScreen(session, state, place)
-                current != null -> WorkoutDetail(session, state, current,
-                    state.outside == current.id && current.id != null, null) {
-                    state.selected = null
-                    state.mapFirst = null
-                }
-                else -> FeedPage(session, state, settings)
-            }
+            if (place is Layer) {
+                BackHandler { state.nav.pop() }
+                place.Show(state)
+            } else FeedPage(session, state, settings)
         }
     }
-    SideEffect { state.screens.keep(places).forEach(holder::removeState) }
-}
-
-@Composable
-private fun WorkoutDetail(session: Session, state: TimelineState, current: Workout, outside: Boolean,
-                          detail: Layer.Detail?, back: () -> Unit) = key(current.id) {
-    WorkoutScreen(current, detail?.mapFirst ?: (state.mapFirst?.same(current) == true), state.demo, state.demoChanges, state.pending != null,
-        { state.submit(current, SocialAction.Kudos) }, { state.openLikers(current) },
-        { state.openComments(current) }, session::expired, back, state,
-        { page ->
-            state.applyPageDetails(current, page)
-        }
-    ) { saved, changes ->
-        if (state.demo) state.demoChanges = changes
-        state.edited(current, saved, changes)
-    }
+    SideEffect { state.nav.screens.keep(places).forEach(holder::removeState) }
 }
 
 // Every list shows the same block with the same actions. open(true) comes from the map and shows the
 // full-screen track first, open(false) from the rest of the card.
 @Composable
 internal fun TimelineCard(workout: Workout, state: TimelineState, open: (map: Boolean) -> Unit) {
-    WorkoutCard(workout, state.demo, state.pending != null, { state.submit(workout, SocialAction.Kudos) },
-        { state.openLikers(workout) }, { state.openComments(workout) }, { state.openPhotos(workout, it) },
-        state.author(workout), state::openAthlete, { open(true) }) { open(false) }
-}
-
-@Composable
-private fun LayerScreen(session: Session, state: TimelineState, layer: Layer) {
-    BackHandler { state.pop() }
-    when (layer) {
-        Layer.Maps -> MapsScreen(state, session::expired)
-        Layer.Tracks -> dev.stride.reader.record.TracksScreen(state, session::expired)
-        Layer.ManualWorkout -> ManualWorkoutScreen(state, session::expired)
-        Layer.StravaSettings -> StravaSettingsScreen(state, session::expired)
-        Layer.Gear -> GearScreen(state, session::expired)
-        Layer.Segments -> SavedSegmentsScreen(state, session::expired)
-        Layer.Routes -> SavedRoutesScreen(state, session::expired)
-        is Layer.SegmentMap -> MapsScreen(state, session::expired, layer)
-        Layer.Challenges -> ChallengesScreen(state.store, state::pop, session::expired) { card ->
-            state.layers += Layer.Challenge(card)
-        }
-        is Layer.Challenge -> ChallengeLeaderboardScreen(layer.challenge, state, state::pop, session::expired)
-        Layer.Clubs -> ClubsScreen(state.store, state::pop, session::expired) { club ->
-            state.layers += Layer.Club(ClubState(club, state.store.ownerId))
-        }
-        is Layer.Club -> ClubDetailScreen(layer.club, state, state::pop, session::expired)
-        is Layer.Detail -> WorkoutDetail(session, state, layer.workout, false, layer) { state.close(layer) }
-        is Layer.LinkedSegment -> LinkedSegmentScreen(layer, state, session::expired)
-        is Layer.Discussion -> layer.workout.let { item ->
-            val id = item.id
-            val detailBusy = id != null && state.detailLoading[id] == true
-            val detailFail = id != null && state.detailFailed[id] == true
-            val page = retain("page") { Section<Unit>() }
-            LoadOnce("page", page.version) {
-                if (state.demo || id == null) return@LoadOnce
-                // The workout below may be loading the same page right now.
-                if (page.version == 0 && state.detailLoading[id] == true) return@LoadOnce
-                val opened = layer.workout
-                val version = state.workouts.version(opened)
-                page.load(session::expired) {
-                    val details = dev.stride.reader.activity.ActivityApi.details(opened)
-                    if (state.workouts.version(opened) == version) state.applyPageDetails(opened, details.workout)
-                }
-            }
-            val loadingComments = detailBusy || page.loading
-            val loadError = if (item.thread.isEmpty()) {
-                page.failure?.message ?: if (detailFail && !detailBusy) "Не удалось загрузить комментарии" else null
-            } else null
-            Discussion(item, state.demo, state.pending != null, layer.error,
-                loadingComments, loadError, { page.reload() },
-                { state.people(if (state.demo) null else LikeSource.Activity(requireNotNull(item.id))) },
-                state::pop, { state.submit(item, SocialAction.Kudos) }, { state.openLikers(item, it) },
-                state::openAthlete) { state.submit(item, it) }
-        }
-        is Layer.Likers -> LikersScreen(if (layer.reply) "Лайки комментария" else "Лайки",
-            { state.people(layer.source) }, session::expired, state::pop, state::openAthlete)
-        is Layer.Athlete -> AthleteScreen(layer, state, session::expired)
-        is Layer.Photos -> if (layer.photos.isNotEmpty()) PhotoViewer(layer, state) else {
-            val album = retain("album") { Section<Unit>() }
-            LoadOnce("album.load", album.version) { album.load(session::expired) { layer.reload() } }
-            Overlay {
-                TopBar("Фото", state::pop)
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    if (album.failed) RetryButton("Не удалось загрузить фото", album.failure) { album.reload() }
-                    else CircularProgressIndicator()
-                }
-            }
-        }
-    }
+    WorkoutCard(workout, state.demo, state.social.pending != null, { state.social.submit(workout, SocialAction.Kudos) },
+        { state.nav.openLikers(workout) }, { state.nav.openComments(workout) }, { state.nav.openPhotos(workout, it) },
+        state.author(workout), state.nav::openAthlete, { open(true) }) { open(false) }
 }
 
 @Composable
 private fun FeedPage(session: Session, state: TimelineState, settings: () -> Unit) {
     val store = state.store
-    val demo = state.demo
-    val tab = store.tab
-    val view = state.view
+    val tab = state.nav.tab
+    val view = state.nav.view
     val scope = rememberCoroutineScope()
     val training = state.training
-    val calendar = store.calendarOpen
-    val record = state.recordOpen
-    val feedOpen = !calendar && !training.open && !record
+    val feedOpen = tab.feed != null
     val context = androidx.compose.ui.platform.LocalContext.current
     fun refresh() {
-        when {
-            calendar -> store.calendar.reload()
-            training.open -> training.refresh()
-            record -> scope.launch { dev.stride.reader.record.TrackRecorder.refreshLastFile(context) }
-            state.pending == null -> store.refreshInBackground(tab, session::expired, forceWeek = true)
+        when (tab) {
+            Tab.CALENDAR -> store.calendar.reload()
+            Tab.TRAINING -> training.refresh()
+            Tab.RECORD -> scope.launch { dev.stride.reader.record.TrackRecorder.refreshLastFile(context) }
+            Tab.MINE, Tab.FOLLOWING, Tab.FAVORITES ->
+                if (state.social.pending == null) store.refreshInBackground(state.nav.feed, forceWeek = true)
         }
-        scope.launch { state.refreshNotifications(session::expired) }
+        scope.launch { state.notifications.refresh() }
     }
     fun closeSearch() {
         view.searching = false
@@ -257,30 +185,20 @@ private fun FeedPage(session: Session, state: TimelineState, settings: () -> Uni
         val landscape = isCompactLandscape(maxWidth, maxHeight)
         val headerHeight = if (landscape) 48.dp else 56.dp
         val menuMaxHeight = mainMenuMaxHeight(maxHeight, headerHeight)
-        val index = when {
-            state.favoritesOpen -> store.tabs.size
-            training.open -> store.tabs.size + 1
-            calendar -> store.tabs.size + 2
-            record -> store.tabs.size + 3
-            else -> store.selected
-        }
-        val owner = store.ownerProfile()
+        val owner = store.ownerProfile(state.account.avatars)
         val content: @Composable (Modifier, Boolean) -> Unit = { modifier, hasBottomBar ->
             Column(modifier) {
                 if (view.searching && feedOpen) {
                     SearchBar(view.query, { view.search(it, scope) }, ::closeSearch, headerHeight)
                 } else {
                     val title = when {
-                        state.favoritesOpen -> "Избранное"
-                        demo -> "Пример ленты"
-                        training.open -> "Тренировки" + training.results.total?.let { " · $it" }.orEmpty()
-                        calendar -> "Календарь"
-                        record -> "Запись"
-                        else -> tab.type.label
+                        tab == Tab.FAVORITES || !state.demo && tab != Tab.TRAINING -> tab.label
+                        state.demo -> "Пример ленты"
+                        else -> tab.label + training.results.total?.let { " · $it" }.orEmpty()
                     }
                     FeedHeader(title, state, session, settings, ::refresh, if (feedOpen) ({ view.searching = true }) else null, menuMaxHeight, headerHeight)
                 }
-                state.trackUploadStatus?.let { status ->
+                state.uploads.status?.let { status ->
                     LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
                     Text(
                         status,
@@ -293,23 +211,24 @@ private fun FeedPage(session: Session, state: TimelineState, settings: () -> Uni
                 }
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                     Column(Modifier.fillMaxSize()) {
-                        when {
-                            record -> dev.stride.reader.record.RecordScreen(Modifier.fillMaxSize(), bottomBar = hasBottomBar)
-                            calendar -> CalendarPage(store.calendar, session::expired, state::openFromCalendar, compact = !hasBottomBar, bottomBar = hasBottomBar)
-                            training.open -> TrainingList(state, session::expired, compact = !hasBottomBar, bottomBar = hasBottomBar)
-                            state.favoritesOpen && LocalFavorites.current.ids.isEmpty() ->
-                                ProfileNotice("Нажмите на сердечко в профиле спортсмена. Здесь появятся тренировки избранных из «Подписок».")
-                            else -> key(view) { FeedList(session, state, bottomBar = hasBottomBar) }
+                        when (tab) {
+                            Tab.RECORD -> dev.stride.reader.record.RecordScreen(Modifier.fillMaxSize(), bottomBar = hasBottomBar)
+                            Tab.CALENDAR -> CalendarPage(store.calendar, state.nav::openFromCalendar, compact = !hasBottomBar, bottomBar = hasBottomBar)
+                            Tab.TRAINING -> TrainingList(state, compact = !hasBottomBar, bottomBar = hasBottomBar)
+                            Tab.MINE, Tab.FOLLOWING, Tab.FAVORITES ->
+                                if (tab == Tab.FAVORITES && LocalFavorites.current.ids.isEmpty())
+                                    ProfileNotice("Нажмите на сердечко в профиле спортсмена. Здесь появятся тренировки избранных из «Подписок».")
+                                else key(view) { FeedList(session, state, bottomBar = hasBottomBar) }
                         }
                     }
-                    if (!feedOpen && !state.pinned) {
+                    if (!feedOpen && !state.nav.pinned) {
                         SnackbarHost(state.snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = if (hasBottomBar) 68.dp else 16.dp))
                     }
                     if (hasBottomBar) {
                         FeedBottomBar(
-                            selectedIndex = index,
+                            selectedTab = tab,
                             owner = owner,
-                            onSelect = { i -> state.choose(i, index == i, scope) },
+                            onSelect = { state.choose(it, scope) },
                             modifier = Modifier.align(Alignment.BottomCenter)
                         )
                     }
@@ -319,9 +238,9 @@ private fun FeedPage(session: Session, state: TimelineState, settings: () -> Uni
         if (landscape) {
             Row(Modifier.fillMaxSize()) {
                 FeedNavRail(
-                    selectedIndex = index,
+                    selectedTab = tab,
                     owner = owner,
-                    onSelect = { i -> state.choose(i, index == i, scope) }
+                    onSelect = { state.choose(it, scope) }
                 )
                 Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.TopCenter) {
                     content(Modifier.widthIn(max = 860.dp).fillMaxSize(), false)
@@ -332,11 +251,6 @@ private fun FeedPage(session: Session, state: TimelineState, settings: () -> Uni
         }
     }
 }
-
-internal fun isCompactLandscape(width: Dp, height: Dp): Boolean = width > height && width >= 600.dp && height < 520.dp
-
-internal fun isCompactLandscape(config: Configuration): Boolean =
-    isCompactLandscape(config.screenWidthDp.dp, config.screenHeightDp.dp)
 
 internal fun mainMenuMaxHeight(availableHeight: Dp, headerHeight: Dp = 56.dp): Dp {
     if (availableHeight <= 0.dp) return 0.dp
@@ -352,26 +266,24 @@ internal fun mediaMaxHeight(screenHeight: Dp, screenWidth: Dp): Dp =
     if (isCompactLandscape(screenWidth, screenHeight)) (screenHeight * 0.44f).coerceIn(130.dp, 210.dp)
     else Dp.Unspecified
 
-private fun FeedStore.ownerProfile(): Pair<String, String?> {
+private fun FeedStore.ownerProfile(avatars: Avatars): Pair<String, String?> {
     val ownWorkout = this[FeedType.MINE].feed?.workouts?.firstOrNull { !it.avatar.isNullOrBlank() || it.author.isNotBlank() }
         ?: this[FeedType.FOLLOWING].feed?.workouts?.firstOrNull { it.mine || (ownerId != null && it.athleteId == ownerId) }
-    val avatar = ownWorkout?.avatar?.takeIf { it.isNotBlank() } ?: ownerId?.let { Images.avatars[it] }
+    val avatar = ownWorkout?.avatar?.takeIf { it.isNotBlank() } ?: ownerId?.let { avatars[it] }
     val name = ownWorkout?.author?.takeIf { it.isNotBlank() } ?: "Я"
     return name to avatar
 }
 
-private val feedNavLabels = listOf("Я", "Подписки", "Избранное", "Тренировки", "Календарь", "Запись")
-
 @Composable
 private fun FeedNavIcon(
-    index: Int,
-    label: String,
+    tab: Tab,
     selected: Boolean,
     owner: Pair<String, String?>
 ) {
     val colors = MaterialTheme.colorScheme
+    val label = tab.label
     val tint = if (selected) Orange else colors.onSurfaceVariant
-    if (index == 0) {
+    if (tab == Tab.MINE) {
         val borderModifier = if (selected) {
             Modifier.border(2.dp, Orange, CircleShape)
         } else {
@@ -386,16 +298,16 @@ private fun FeedNavIcon(
                 .background(if (selected) Orange.copy(alpha = 0.14f) else androidx.compose.ui.graphics.Color.Transparent),
             contentAlignment = Alignment.Center
         ) {
-            when (index) {
-                1 -> Icon(painterResource(R.drawable.ic_nav_following), label, Modifier.size(24.dp), tint = tint)
-                2 -> if (selected) {
+            when (tab) {
+                Tab.MINE, Tab.FOLLOWING -> Icon(painterResource(R.drawable.ic_nav_following), label, Modifier.size(24.dp), tint = tint)
+                Tab.FAVORITES -> if (selected) {
                     Icon(Icons.Default.Star, label, Modifier.size(24.dp), tint = tint)
                 } else {
                     Icon(painterResource(R.drawable.ic_star_outline), label, Modifier.size(24.dp), tint = tint)
                 }
-                3 -> Icon(painterResource(R.drawable.ic_nav_training), label, Modifier.size(24.dp), tint = tint)
-                4 -> Icon(painterResource(R.drawable.ic_nav_calendar), label, Modifier.size(24.dp), tint = tint)
-                else -> Icon(painterResource(R.drawable.ic_nav_record), label, Modifier.size(24.dp), tint = tint)
+                Tab.TRAINING -> Icon(painterResource(R.drawable.ic_nav_training), label, Modifier.size(24.dp), tint = tint)
+                Tab.CALENDAR -> Icon(painterResource(R.drawable.ic_nav_calendar), label, Modifier.size(24.dp), tint = tint)
+                Tab.RECORD -> Icon(painterResource(R.drawable.ic_nav_record), label, Modifier.size(24.dp), tint = tint)
             }
         }
     }
@@ -403,9 +315,9 @@ private fun FeedNavIcon(
 
 @Composable
 private fun FeedBottomBar(
-    selectedIndex: Int,
+    selectedTab: Tab,
     owner: Pair<String, String?>,
-    onSelect: (Int) -> Unit,
+    onSelect: (Tab) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = MaterialTheme.colorScheme
@@ -420,21 +332,22 @@ private fun FeedBottomBar(
             Modifier.fillMaxWidth().heightIn(min = 58.dp).padding(horizontal = 6.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            feedNavLabels.forEachIndexed { i, label ->
-                val selected = selectedIndex == i
+            for (tab in Tab.entries) {
+                val label = tab.label
+                val selected = selectedTab == tab
                 Box(
                     Modifier
                         .weight(1f)
                         .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(16.dp))
-                        .clickable(role = Role.Tab, onClickLabel = label) { onSelect(i) }
+                        .clickable(role = Role.Tab, onClickLabel = label) { onSelect(tab) }
                         .semantics {
                             contentDescription = label
                             semanticsSelected = selected
                         },
                     contentAlignment = Alignment.Center
                 ) {
-                    FeedNavIcon(i, label, selected, owner)
+                    FeedNavIcon(tab, selected, owner)
                 }
             }
         }
@@ -443,9 +356,9 @@ private fun FeedBottomBar(
 
 @Composable
 private fun FeedNavRail(
-    selectedIndex: Int,
+    selectedTab: Tab,
     owner: Pair<String, String?>,
-    onSelect: (Int) -> Unit
+    onSelect: (Tab) -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
     Row(Modifier.fillMaxHeight().background(colors.surface)) {
@@ -458,21 +371,22 @@ private fun FeedNavRail(
             verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            feedNavLabels.forEachIndexed { i, label ->
-                val selected = selectedIndex == i
+            for (tab in Tab.entries) {
+                val label = tab.label
+                val selected = selectedTab == tab
                 Box(
                     Modifier
                         .fillMaxWidth()
                         .heightIn(min = 46.dp)
                         .clip(RoundedCornerShape(16.dp))
-                        .clickable(role = Role.Tab, onClickLabel = label) { onSelect(i) }
+                        .clickable(role = Role.Tab, onClickLabel = label) { onSelect(tab) }
                         .semantics {
                             contentDescription = label
                             semanticsSelected = selected
                         },
                     contentAlignment = Alignment.Center
                 ) {
-                    FeedNavIcon(i, label, selected, owner)
+                    FeedNavIcon(tab, selected, owner)
                 }
             }
         }
@@ -485,10 +399,10 @@ private fun FeedNavRail(
 private fun FeedList(session: Session, state: TimelineState, bottomBar: Boolean = true) {
     val store = state.store
     val demo = state.demo
-    val tab = store.tab
-    val view = state.view
-    val favorites = if (state.favoritesOpen) LocalFavorites.current.ids else null
-    val refresh = { store.refreshInBackground(tab, session::expired, forceWeek = true) }
+    val tab = state.nav.feed
+    val view = state.nav.view
+    val favorites = if (state.nav.tab == Tab.FAVORITES) LocalFavorites.current.ids else null
+    val refresh = { store.refreshInBackground(tab, forceWeek = true) }
     // A tab first opened in this run asks for its first page. Cached entries show meanwhile.
     LaunchedEffect(tab) {
         if (demo || tab.checkedAt != 0L || tab.refreshing) return@LaunchedEffect
@@ -498,7 +412,7 @@ private fun FeedList(session: Session, state: TimelineState, bottomBar: Boolean 
     val query = view.query
     val feed = tab.feed
     val workouts by remember(query, feed, favorites, store) {
-        derivedStateOf { feed?.let(store.workouts::project)?.filteredWorkouts(query, favorites).orEmpty() }
+        derivedStateOf { feed?.filteredWorkouts(query, favorites).orEmpty() }
     }
     // Keep a reader at the top when refresh prepends new entries.
     val first by rememberUpdatedState(workouts.firstOrNull()?.id)
@@ -523,7 +437,7 @@ private fun FeedList(session: Session, state: TimelineState, bottomBar: Boolean 
     }
     // The cursor advances even when a page contains no favorites.
     LaunchedEffect(view, nearEnd, feed?.next, tab.canLoadMore, query) {
-        if (nearEnd && query.isBlank() && tab.canLoadMore) store.loadMore(tab, session::expired)
+        if (nearEnd && query.isBlank() && tab.canLoadMore) store.loadMore(tab)
     }
 
     val scope = rememberCoroutineScope()
@@ -532,10 +446,10 @@ private fun FeedList(session: Session, state: TimelineState, bottomBar: Boolean 
     if (pull.isRefreshing) LaunchedEffect(true) { if (!tab.refreshing) refresh() }
     LaunchedEffect(tab, tab.refreshing) { if (tab.refreshing) pull.startRefresh() else pull.endRefresh() }
 
-    if (!state.pinned) SnackbarHost(state.snackbar)
-    if (state.pending != null) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
+    if (!state.nav.pinned) SnackbarHost(state.snackbar)
+    if (state.social.pending != null) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
     if (tab.failed == FeedTab.Request.REFRESH) {
-        TextButton(onClick = { store.retry(tab, session::expired) }, modifier = Modifier.fillMaxWidth()) {
+        TextButton(onClick = { store.retry(tab) }, modifier = Modifier.fillMaxWidth()) {
             val reason = tab.failure?.message?.let { " ($it)" }.orEmpty()
             Text(if (feed == null) "Не удалось загрузить тренировки$reason. Повторить" else "Не удалось обновить ленту$reason. Повторить",
                 textAlign = TextAlign.Center)
@@ -558,7 +472,7 @@ private fun FeedList(session: Session, state: TimelineState, bottomBar: Boolean 
                         val ids = day.ids.toSet()
                         var target = tab.feed?.workouts?.indexOfFirst { it.id != null && it.id in ids } ?: -1
                         if (target < 0) {
-                            store.ensureMineWeekLoaded(session::expired)
+                            store.ensureMineWeekLoaded()
                             target = tab.feed?.workouts?.indexOfFirst { it.id != null && it.id in ids } ?: -1
                         }
                         if (target >= 0) {
@@ -580,32 +494,28 @@ private fun FeedList(session: Session, state: TimelineState, bottomBar: Boolean 
             }
             itemsIndexed(workouts, key = { index, workout -> workout.id ?: "index-$index" }) { _, workout ->
                 TimelineCard(workout, state) { map ->
-                    state.mapFirst = workout.takeIf { map }
-                    state.selected = workout
+                    state.nav.openWorkout(workout, mapFirst = map)
                 }
             }
             if (!demo && feed != null && query.isBlank() && (workouts.isNotEmpty() || feed.next != null)) {
-                item(key = "end") { FeedEnd(tab) { store.retry(tab, session::expired) } }
+                item(key = "end") { FeedEnd(tab) { store.retry(tab) } }
             }
         }
         PullToRefreshContainer(pull, Modifier.align(Alignment.TopCenter))
     }
 }
 
-private fun TimelineState.choose(index: Int, selected: Boolean, scope: CoroutineScope) {
-    if (selected) {
-        if (recordOpen) return
-        if (store.calendarOpen) store.calendar.month = java.time.YearMonth.now()
-        else scope.launch {
-            (if (training.open) training.results.list else view.list).animateScrollToItem(0)
-        }
-    } else {
-        favoritesOpen = index == store.tabs.size
-        training.open = index == store.tabs.size + 1
-        store.calendarOpen = index == store.tabs.size + 2
-        recordOpen = index == store.tabs.size + 3
-        if (favoritesOpen) store.selected = FeedType.FOLLOWING.ordinal
-        else if (index < store.tabs.size) store.selected = index
+// The chosen tab again: back to its beginning.
+private fun TimelineState.choose(tab: Tab, scope: CoroutineScope) {
+    if (nav.tab != tab) {
+        nav.tab = tab
+        return
+    }
+    when (tab) {
+        Tab.RECORD -> Unit
+        Tab.CALENDAR -> store.calendar.month = java.time.YearMonth.now()
+        Tab.TRAINING -> scope.launch { training.results.list.animateScrollToItem(0) }
+        Tab.MINE, Tab.FOLLOWING, Tab.FAVORITES -> scope.launch { nav.view.list.animateScrollToItem(0) }
     }
 }
 
@@ -613,10 +523,6 @@ private fun FeedView.search(text: String, scope: CoroutineScope) {
     query = text
     scope.launch { list.scrollToItem(0) }
 }
-
-// Entries the parser could not read are not silently missing from the feed.
-internal fun skippedNote(skipped: List<MarkupIssue>) =
-    if (skipped.isEmpty()) "" else "\nНе удалось разобрать записей: ${skipped.size}"
 
 @Composable
 private fun FeedEnd(tab: FeedTab, retry: () -> Unit) {
@@ -642,7 +548,7 @@ private fun FeedHeader(title: String, state: TimelineState, session: Session, se
     val menuScroll = rememberScrollState()
     LaunchedEffect(menu) { if (menu) menuScroll.scrollTo(0) }
     val trackPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) state.uploadTrackUri(context.applicationContext, uri, session::expired)
+        if (uri != null) state.uploads.start(context.applicationContext, uri)
     }
     Row(Modifier.fillMaxWidth().heightIn(min = minHeight).padding(end = 4.dp),
         verticalAlignment = Alignment.CenterVertically) {
@@ -653,7 +559,7 @@ private fun FeedHeader(title: String, state: TimelineState, session: Session, se
         if (search != null) IconButton(onClick = search) { Icon(Icons.Default.Search, "Поиск по ленте") }
         if (!demo) {
             IconButton(onClick = refresh) { Icon(Icons.Default.Refresh, "Обновить", tint = Orange) }
-            NotificationBell(state, session::expired)
+            NotificationBell(state)
             Box {
                 IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "Меню") }
                 DropdownMenu(
@@ -664,39 +570,39 @@ private fun FeedHeader(title: String, state: TimelineState, session: Session, se
                 ) {
                     DropdownMenuItem(text = { Text("Maps") },
                         leadingIcon = { Icon(Icons.Default.LocationOn, null) },
-                        onClick = { menu = false; state.layers += Layer.Maps })
+                        onClick = { menu = false; state.nav.layers += Layer.Maps })
                     DropdownMenuItem(text = { Text("Tracks") },
                         leadingIcon = { Icon(painterResource(R.drawable.ic_folded_map), null) },
-                        onClick = { menu = false; state.layers += Layer.Tracks })
+                        onClick = { menu = false; state.nav.layers += Layer.Tracks })
                     DropdownMenuItem(text = { Text("Сегменты") },
                         leadingIcon = { Icon(painterResource(R.drawable.ic_segments), null) },
-                        onClick = { menu = false; state.layers += Layer.Segments })
+                        onClick = { menu = false; state.nav.layers += Layer.Segments })
                     DropdownMenuItem(text = { Text("Маршруты") },
                         leadingIcon = { Icon(painterResource(R.drawable.ic_routes), null) },
-                        onClick = { menu = false; state.layers += Layer.Routes })
+                        onClick = { menu = false; state.nav.layers += Layer.Routes })
                     DropdownMenuItem(text = { Text("Challenges") },
                         leadingIcon = { Icon(Icons.Default.Star, null) },
-                        onClick = { menu = false; state.layers += Layer.Challenges })
+                        onClick = { menu = false; state.nav.layers += Layer.Challenges })
                     DropdownMenuItem(text = { Text("Clubs") },
                         leadingIcon = { Icon(painterResource(R.drawable.ic_segments), null) },
-                        onClick = { menu = false; state.layers += Layer.Clubs })
+                        onClick = { menu = false; state.nav.layers += Layer.Clubs })
                     DropdownMenuItem(text = { Text("Gear") },
                         leadingIcon = { Icon(painterResource(R.drawable.ic_shoe), null, Modifier.size(24.dp)) },
-                        onClick = { menu = false; state.layers += Layer.Gear })
+                        onClick = { menu = false; state.nav.layers += Layer.Gear })
                     DropdownMenuItem(text = { Text("Настройки аккаунта") },
                         leadingIcon = { Icon(Icons.Default.Person, null) },
-                        onClick = { menu = false; state.layers += Layer.StravaSettings })
+                        onClick = { menu = false; state.nav.layers += Layer.StravaSettings })
                     DropdownMenuItem(text = { Text("Настройки") },
                         leadingIcon = { Icon(Icons.Default.Settings, null) },
                         onClick = { menu = false; settings() })
                     HorizontalDivider()
                     DropdownMenuItem(text = { Text("Загрузить из файла") },
                         leadingIcon = { Icon(painterResource(R.drawable.ic_upload), null) },
-                        enabled = state.trackUploadStatus == null,
+                        enabled = state.uploads.status == null,
                         onClick = { menu = false; trackPicker.launch(arrayOf("*/*")) })
                     DropdownMenuItem(text = { Text("Добавить вручную") },
                         leadingIcon = { Icon(Icons.Default.Edit, null) },
-                        onClick = { menu = false; state.layers += Layer.ManualWorkout })
+                        onClick = { menu = false; state.nav.layers += Layer.ManualWorkout })
                 }
             }
         }

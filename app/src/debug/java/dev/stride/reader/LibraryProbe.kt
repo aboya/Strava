@@ -1,18 +1,21 @@
 package dev.stride.reader
 
-import kotlinx.coroutines.CancellationException
 import dev.stride.reader.activity.ActivityApi
+import dev.stride.reader.library.RoutePager
+import dev.stride.reader.segment.attemptGap
+import dev.stride.reader.workout.points
+import kotlinx.coroutines.CancellationException
 import java.io.StringWriter
 import java.time.Duration
 import java.time.LocalDateTime
 import java.util.concurrent.ConcurrentHashMap
 
 internal suspend fun effortGpxProbe(activity: String, segment: String, index: Int): Map<String, Any?> {
-    val page = ActivityApi.details(Workout.ref(activity))
+    val page = probeAccount.activities.details(Workout.ref(activity))
     val attempts = page.segments.mapNotNull { it.segment }.filter { it.id == segment }.map { it.effort }
     if (attempts.isEmpty()) throw BadProbe("segment_not_found")
     val first = attempts.getOrNull(index) ?: throw BadProbe("offset")
-    val track = ActivityApi.effortGpx(segment, first, page)
+    val track = probeAccount.activities.effortGpx(segment, first, page)
     val xml = StringWriter().also { writeGpx(it, "Test", track) }.toString()
     val marks = Regex("<time>([^<]+)</time>").findAll(xml).map {
         LocalDateTime.parse(it.groupValues[1].removeSuffix("Z"))
@@ -27,15 +30,15 @@ internal suspend fun effortGpxProbe(activity: String, segment: String, index: In
 
 // The same export as the GPX button in the activity details. Never returns coordinates or the start itself.
 internal suspend fun activityGpxProbe(activity: String): Map<String, Any?> {
-    val page = ActivityApi.details(Workout.ref(activity))
-    val gpx = ActivityApi.activityGpx(page)
+    val page = probeAccount.activities.details(Workout.ref(activity))
+    val gpx = probeAccount.activities.activityGpx(page)
     val xml = StringWriter().also { writeGpx(it, "Test", gpx.track) }.toString()
     val marks = Regex("<time>([^<]+)</time>").findAll(xml).map { java.time.Instant.parse(it.groupValues[1]) }.toList()
     val steps = marks.zipWithNext { a, b -> Duration.between(a, b).toMillis() }
     // With an exact start from the page or a segment, compare it with the Flyby start used as a fallback.
     val exact = page.start ?: segmentStart(page.segments.mapNotNull { it.segment?.effort },
-        streamTimes(ActivityApi.streams(page.workout, page.streams, listOf("time"))))
-    val flyby = if (exact == null) null else ActivityApi.flybyStart(activity)
+        streamTimes(probeAccount.activities.streams(page.workout, page.streams, listOf("time"))))
+    val flyby = if (exact == null) null else probeAccount.activities.flybyStart(activity)
     return mapOf("hasRoute" to page.hasRoute, "clock" to gpx.clock.name.lowercase(), "pageStart" to (page.start != null),
         "flybyDeltaMs" to flyby?.let { Duration.between(requireNotNull(exact), it).toMillis() },
         "segmentsWithStart" to page.segments.count { it.segment?.effort?.startInstant != null },
@@ -47,23 +50,23 @@ internal suspend fun activityGpxProbe(activity: String): Map<String, Any?> {
 // The Analyze Effort replay map: attempt N of segment S in activity A is the reference, followed by the first
 // page of own results, as in the side list. time is the replay clock from each start, HH:MM:SS.
 internal suspend fun attemptsProbe(activity: String, segmentId: String, clock: java.time.LocalTime?, index: Int): Map<String, Any?> {
-    val page = ActivityApi.details(Workout.ref(activity))
+    val page = probeAccount.activities.details(Workout.ref(activity))
     val segments = page.segments.mapNotNull { it.segment }.filter { it.id == segmentId }
     if (segments.isEmpty()) throw BadProbe("segment_not_found")
     val segment = segments.getOrNull(index) ?: throw BadProbe("offset")
     val current = segment.effort.copy(activityId = page.workout.id)
     val overview = try {
-        SegmentApi.overview(segment)
+        probeAccount.segments.overview(segment)
     } catch (e: CancellationException) {
         throw e
     } catch (_: Exception) {
         null
     }
-    val history = SegmentApi.personalPage(page, segment, overview, 1).rows
+    val history = probeAccount.segments.personalPage(page, segment, overview, 1).rows
     val rows = (listOf(current) + history + listOfNotNull(overview?.record)).distinctBy { it.id }.take(6)
     val paths = rows.map { row ->
         try {
-            Result.success(ActivityApi.attemptPath(segmentId, row, page, page.workout.mine))
+            Result.success(probeAccount.activities.attemptPath(segmentId, row, page, page.workout.mine))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -85,30 +88,30 @@ internal suspend fun attemptsProbe(activity: String, segmentId: String, clock: j
 }
 
 internal suspend fun starProbe(id: String, activity: String?): Map<String, Any?> {
-    val ids = SegmentApi.starred()
-    val segment = SegmentApi.mapSegment(id)
+    val ids = probeAccount.segments.starred()
+    val segment = probeAccount.segments.mapSegment(id)
     val results = activity?.let {
-        ActivityApi.details(Workout.ref(it)).segments
+        probeAccount.activities.details(Workout.ref(it)).segments
             .filter { row -> row.segment?.id == id }.map { row -> row.starred }
     }
     return mapOf("starred" to (id in ids), "total" to ids.size, "card" to segment.starred, "results" to results,
         "changeReady" to starBody(id, id !in ids).isNotBlank())
 }
 
-// Flips the star of segment S and sets it back through SegmentApi.setStarred, as the star button does.
+// Flips the star of segment S and sets it back through probeAccount.segments.setStarred, as the star button does.
 internal suspend fun starRoundTrip(id: String): Map<String, Any?> {
-    val before = id in SegmentApi.starred()
-    SegmentApi.setStarred(SegmentId(id), !before)
-    val flipped = id in SegmentApi.starred()
-    SegmentApi.setStarred(SegmentId(id), before)
-    val restored = id in SegmentApi.starred()
+    val before = id in probeAccount.segments.starred()
+    probeAccount.segments.setStarred(SegmentId(id), !before)
+    val flipped = id in probeAccount.segments.starred()
+    probeAccount.segments.setStarred(SegmentId(id), before)
+    val restored = id in probeAccount.segments.starred()
     return mapOf("starred" to before, "flipped" to (flipped != before), "restored" to (restored == before))
 }
 
 internal suspend fun mediaProbe(id: String): Map<String, Any?> {
-    val page = ActivityApi.details(Workout.ref(id))
+    val page = probeAccount.activities.details(Workout.ref(id))
     val photos = page.workout.photos
-    val form = if (page.editable) ActivityApi.editor(page.workout) else null
+    val form = if (page.editable) probeAccount.activities.editor(page.workout) else null
     val entries = form?.initial?.media.orEmpty()
     val body = form?.body(form.initial)
     val draft = form?.uploader?.let { uploader ->
@@ -143,10 +146,10 @@ internal suspend fun segmentListProbe(tabName: String?, offset: Int, tracks: Str
     val tab = SegmentTab.entries.find { it.path == (tabName ?: "starred") } ?: throw BadProbe("tab")
     val count = tracks?.let { it.toIntOrNull()?.takeIf { n -> n in 0..20 } ?: throw BadProbe("tracks") } ?: 0
     var pages = 0
-    val all = loadSegmentList(tab, update = { pages++ })
+    val all = loadSegmentList(tab, fetch = probeAccount.segments::saved, update = { pages++ })
     val rows = all.drop(offset).take(200)
     val map = ConcurrentHashMap<String, Map<String, Any?>>()
-    loadSegmentTracks(rows.take(count), { row, details, error ->
+    loadSegmentTracks(rows.take(count), fetch = probeAccount.segments::mapSegment, publish = { row, details, error ->
         val line = details?.let(row::line)
         map[row.id] = mapOf("error" to error, "parts" to line?.lines?.size,
             "points" to line?.lines?.sumOf { it.size }, "record" to (details?.record != null),
@@ -171,7 +174,7 @@ internal fun routeProbeFilter(sports: String?, encoded: String?): RouteFilter {
 
 internal suspend fun routeListProbe(sports: String?, offset: Int, encoded: String?): Map<String, Any?> {
     val filter = routeProbeFilter(sports, encoded)
-    val pager = RoutePager(filter)
+    val pager = RoutePager(filter, probeAccount.routes)
     val loaded = mutableListOf<SavedRoute>()
     var pages = 0
     while (pager.more && loaded.size <= offset) {

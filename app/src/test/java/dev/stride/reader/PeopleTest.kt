@@ -1,6 +1,8 @@
 package dev.stride.reader
 
 import com.google.gson.JsonParser
+import dev.stride.reader.athlete.activeMentionQuery
+import dev.stride.reader.athlete.filterMentionMatches
 import okhttp3.Request
 import org.junit.Assert.*
 import org.junit.Test

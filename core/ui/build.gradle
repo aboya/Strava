@@ -1,0 +1,40 @@
+// Colors, common controls, the map and how a screen loads and keeps its data. Nothing about Strava features.
+plugins {
+    id 'com.android.library'
+    id 'org.jetbrains.kotlin.android'
+    id 'org.jetbrains.kotlin.plugin.compose'
+}
+
+android {
+    namespace 'dev.stride.reader.ui'
+    compileSdk 36
+    defaultConfig {
+        minSdk 26
+    }
+    buildFeatures {
+        compose true
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
+    }
+}
+
+dependencies {
+    constraints {
+        implementation 'org.jetbrains.kotlin:kotlin-stdlib-jdk8:2.2.10'
+        implementation 'org.jetbrains.kotlin:kotlin-stdlib-jdk7:2.2.10'
+    }
+    api project(':core:model')
+    api 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3'
+    api platform('androidx.compose:compose-bom:2024.02.00')
+    api 'androidx.compose.material3:material3'
+    api 'androidx.compose.material:material-icons-core-android:1.6.1'
+    testImplementation 'junit:junit:4.13.2'
+}

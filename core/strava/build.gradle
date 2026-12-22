@@ -1,0 +1,45 @@
+// The website: transport, cookies, sign-in and every request. No screens.
+plugins {
+    id 'com.android.library'
+    id 'org.jetbrains.kotlin.android'
+}
+
+android {
+    namespace 'dev.stride.reader.strava'
+    compileSdk 36
+    defaultConfig {
+        minSdk 26
+    }
+    buildFeatures {
+        buildConfig true
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
+    }
+}
+
+dependencies {
+    constraints {
+        implementation 'org.jetbrains.kotlin:kotlin-stdlib-jdk8:2.2.10'
+        implementation 'org.jetbrains.kotlin:kotlin-stdlib-jdk7:2.2.10'
+    }
+    api project(':core:model')
+    api 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3'
+    implementation 'androidx.core:core-ktx:1.12.0'
+    implementation platform('androidx.compose:compose-bom:2024.02.00')
+    implementation 'androidx.compose.runtime:runtime'
+    implementation 'androidx.compose.ui:ui-graphics'
+    implementation 'com.vpncore:vpncore'
+    implementation 'com.vpncore:vpn-hysteria2'
+    implementation 'com.vpncore:vpn-fastnode'
+    implementation 'com.vpncore:vpn-vless'
+    implementation 'com.vpncore:vpn-vless-sub'
+    testImplementation 'junit:junit:4.13.2'
+}

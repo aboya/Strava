@@ -1,12 +1,16 @@
 package dev.stride.reader
 
-import dev.stride.reader.record.*
 import dev.stride.reader.activity.ActivityFacts
-import dev.stride.reader.activity.ActivityLedger
-import java.io.File
-import java.io.RandomAccessFile
+import dev.stride.reader.activity.ActivityStore
+import dev.stride.reader.feed.FeedCache
+import dev.stride.reader.feed.FeedStore
+import dev.stride.reader.library.SegmentCollection
+import dev.stride.reader.record.*
+import dev.stride.reader.upload.*
 import kotlinx.coroutines.coroutineScope
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import java.io.File
+import java.io.RandomAccessFile
 
 /** Synthetic inputs only. Never swap the live cookie jar, HTTP client, SQLite table or recorder. */
 internal suspend fun refactorProbe(dir: File): Map<String, Any?> = coroutineScope {
@@ -16,6 +20,7 @@ internal suspend fun refactorProbe(dir: File): Map<String, Any?> = coroutineScop
     try {
         val cookies = CookieStore()
         cookies.bindOwner("78")
+        val account = AccountSession(cookies)
         val store = FeedStore(this, cache, session = cookies)
         store[FeedType.FOLLOWING].feed = Feed(emptyList(), athlete = "78")
         cache.write(FeedType.MINE, Feed(emptyList(), athlete = "42"), System.currentTimeMillis())
@@ -26,9 +31,9 @@ internal suspend fun refactorProbe(dir: File): Map<String, Any?> = coroutineScop
              "distance_raw":1234,"selected_tag_type":"1"}]}""", 1)
         val card = training.rows.single()
         val page = WorkoutHtml.details("""<div class="activity-summary"><div class="activity-name">A</div></div>""", card)
-        val state = TimelineState(store, false, this)
+        val state = TimelineState(account, store, false, this)
         val changes = Changes("B", "", "", "only_me", null, emptySet(), "Ride")
-        state.edited(card, card.copy(title = "B", race = false, sport = Sport.RIDE.label), changes)
+        state.workouts.edited(card, card.copy(title = "B", race = false, sport = Sport.RIDE.label), changes)
         val projected = state.workouts.current(page.workout)
         state.remove(card)
 
@@ -53,7 +58,7 @@ internal suspend fun refactorProbe(dir: File): Map<String, Any?> = coroutineScop
             writer.finalizeFile(time + 901000)
             FitReader.read(file.channel)
         }
-        val ledger = ActivityLedger { cookies }
+        val ledger = ActivityStore(cookies)
         val old = ledger.request()
         ledger.rememberFacts(old, listOf(ActivityFacts("42", true)), confirmedEdit = true)
         ledger.rememberFacts(old, listOf(ActivityFacts("42", false)))
@@ -64,22 +69,23 @@ internal suspend fun refactorProbe(dir: File): Map<String, Any?> = coroutineScop
             false
         } catch (_: StaleSession) { true }
 
-        val nav = TimelineState(store, false, this)
-        nav.layers += Layer.Segments
-        nav.layers += Layer.SegmentMap(SegmentCollection(SegmentTab.CREATED), segmentId = "12")
-        nav.layers += Layer.Detail(card.copy(description = "x".repeat(200000)), true)
-        nav.layers += Layer.Discussion(card)
+        account.avatars["42"] = "x"
+        val nav = TimelineState(account, store, false, this)
+        nav.nav.layers += Layer.Segments
+        nav.nav.layers += Layer.SegmentMap(SegmentCollection(SegmentTab.CREATED), segmentId = "12")
+        nav.nav.layers += Layer.Detail(card.copy(description = "x".repeat(200000)), true)
+        nav.nav.layers += Layer.Discussion(card)
         val saved = requireNotNull(SavedScreens.write(nav))
-        val uploadNav = TimelineState(store, false, this)
-        uploadNav.layers += Layer.Tracks
-        uploadNav.openCreatedActivity("51", "B", "Run")
-        val opensAboveTracks = (uploadNav.layers.lastOrNull() as? Layer.Detail)?.workout?.id == "51"
-        uploadNav.pop()
-        val restored = TimelineState(store, false, this)
-        restored.restore(requireNotNull(SavedScreens.read(saved)))
-        nav.screens.keep(emptyList())
-        restored.screens.keep(emptyList())
-        val restoredMap = restored.layers.getOrNull(1) as? Layer.SegmentMap
+        val uploadNav = TimelineState(account, store, false, this)
+        uploadNav.nav.layers += Layer.Tracks
+        uploadNav.nav.openCreatedActivity("51", "B", "Run")
+        val opensAboveTracks = (uploadNav.nav.layers.lastOrNull() as? Layer.Detail)?.item?.id == "51"
+        uploadNav.nav.pop()
+        val restored = TimelineState(account, store, false, this)
+        restored.nav.restore(requireNotNull(SavedScreens.read(saved)))
+        nav.nav.screens.keep(emptyList())
+        restored.nav.screens.keep(emptyList())
+        val restoredMap = restored.nav.layers.getOrNull(1) as? Layer.SegmentMap
 
         val ref = FitFileRef(fit.name, null, fit, fit.length(), time)
         val original = fit.readBytes()
@@ -94,18 +100,20 @@ internal suspend fun refactorProbe(dir: File): Map<String, Any?> = coroutineScop
             copy.handle.close()
             copies.finish(working, time + 903000, finished.timerMs + 1000, copy.writer.smoothFrom, 2, ref)
         } finally {
-            if (working.file?.exists() == true) working.file.delete()
+            working.file?.takeIf { it.exists() }?.delete()
         }
         val writes = FitWriteStatus()
         writes.attempt { throw java.io.IOException() }
         writes.attempt { }
         mapOf(
+            // Another sign-in starts with nothing of the previous one.
+            "freshAccount" to AccountSession(cookies).run { avatars["42"] == null && client.csrf.known == null && facts.get("42") == null },
             "keptConfirmedEdit" to kept, "staleAccountRejected" to rejected,
-            "stackRestored" to (restored.layers.size == 4 && restored.discussion?.id == card.id &&
+            "stackRestored" to (restored.nav.layers.size == 4 && (restored.nav.layers.last() as? Layer.Discussion)?.item?.id == card.id &&
                 restoredMap?.segmentId == "12" && restoredMap.collection.tab == SegmentTab.CREATED),
             "stackChars" to saved.length, "failedFitPreserved" to preserved,
             "fitReplaced" to (verified.crcValid && verified.timerMs == 5000L && fit.exists()),
-            "opensAboveTracks" to (opensAboveTracks && uploadNav.layers.singleOrNull() == Layer.Tracks),
+            "opensAboveTracks" to (opensAboveTracks && uploadNav.nav.layers.singleOrNull() == Layer.Tracks),
             "upload" to checkUploadRetry(),
             "cacheIsolated" to isolated, "reportedRace" to page.reportedRace,
             "race" to card.race, "distanceMeters" to card.stats.distanceMeters,

@@ -14,4 +14,6 @@ dependencyResolutionManagement {
 }
 rootProject.name = 'StrideReader'
 include ':app'
+// Lower modules know nothing of the ones above: model <- strava, recording; ui <- model.
+include ':core:model', ':core:strava', ':core:ui', ':recording'
 includeBuild('../NativeVpn')

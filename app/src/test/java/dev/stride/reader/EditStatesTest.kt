@@ -1,5 +1,9 @@
 package dev.stride.reader
 
+import dev.stride.reader.settings.GearState
+import dev.stride.reader.workout.TrackEditState
+import dev.stride.reader.workout.VisiblePart
+import dev.stride.reader.workout.cropLoadError
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -36,7 +40,7 @@ class EditStatesTest {
         val api = FakeGear()
         val messages = mutableListOf<String>()
         var closed = 0
-        val state = GearState({}, { messages += it }, api)
+        val state = GearState({ messages += it }, api)
         state.change("рано") { setBikeRetired(it.csrfToken, "b1", true) }
         state.load()
         state.change("Готово", { closed++ }) { setBikeRetired(it.csrfToken, "b1", true) }
@@ -49,7 +53,7 @@ class EditStatesTest {
     @Test fun savedChangeIsNotReportedAsFailedWhenTheListsDoNotLoad() = runBlocking {
         val api = FakeGear()
         val messages = mutableListOf<String>()
-        val state = GearState({}, { messages += it }, api)
+        val state = GearState({ messages += it }, api)
         state.load()
         api.loadFails = true
         state.change("Готово") { setBikeRetired(it.csrfToken, "b1", true) }
@@ -60,26 +64,24 @@ class EditStatesTest {
     @Test fun refusedChangeKeepsTheDialogAndExpiredLoginIsSilent() = runBlocking {
         val messages = mutableListOf<String>()
         var closed = 0
-        var expired = 0
-        val state = GearState({ expired++ }, { messages += it }, FakeGear())
+        val state = GearState({ messages += it }, FakeGear())
         state.load()
         state.change("Готово", { closed++ }) { deleteBike(it.csrfToken, "b1") }
         assertEquals(listOf("Не удалось обновить снаряжение (Strava не приняла изменения)"), messages)
         state.change("Готово", { closed++ }) { deleteShoe(it.athleteId, it.csrfToken, "s1") }
         assertEquals(1, messages.size)
-        assertEquals(1, expired)
         assertEquals(0, closed)
     }
 
     @Test fun trackFormTellsWhyItDidNotLoad() = runBlocking {
-        val edit = TrackEditState<String>({}, ::cropLoadError) { throw HttpFailure(403) }
+        val edit = TrackEditState<String>(::cropLoadError) { throw HttpFailure(403) }
         edit.load()
         assertEquals("Strava не разрешает обрезку этой тренировки (HTTP 403).", edit.error)
         assertFalse(edit.save("Сбой") { null })
     }
 
     @Test fun refusedTrackFormCanBeSentAgain() = runBlocking {
-        val edit = TrackEditState({}, ::cropLoadError) { "форма" }
+        val edit = TrackEditState(::cropLoadError) { "форма" }
         edit.load()
         assertFalse(edit.save("Сбой") { "Такой сегмент уже есть" })
         assertEquals("Такой сегмент уже есть", edit.error)
@@ -91,7 +93,7 @@ class EditStatesTest {
     }
 
     @Test fun secondTapDoesNotSendTheFormTwice() = runBlocking {
-        val edit = TrackEditState({}, ::cropLoadError) { "форма" }
+        val edit = TrackEditState(::cropLoadError) { "форма" }
         edit.load()
         val answer = CompletableDeferred<Unit>()
         var sent = 0

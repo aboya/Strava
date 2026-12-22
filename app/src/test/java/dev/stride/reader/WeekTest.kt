@@ -1,10 +1,14 @@
 package dev.stride.reader
 
+import dev.stride.reader.feed.FeedCache
+import dev.stride.reader.feed.loadFeedSince
+import dev.stride.reader.feed.smoothScrollStep
+import dev.stride.reader.feed.weekDistance
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
-import java.time.ZonedDateTime
 import java.nio.file.Files
+import java.time.ZonedDateTime
 
 class WeekTest {
     @Test fun distanceShowsCompleteHundredths() {

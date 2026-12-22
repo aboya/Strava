@@ -35,20 +35,20 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cmd", choices=["refactor", "activity", "streams", "athlete", "flyby", "labels", "week", "calendar",
                                         "layout", "charts", "store", "segments", "mapsegment", "routes", "star", "mappopup", "media", "routegpx", "effortgpx",
-                                        "activitygpx", "splits", "attempts", "matched", "network", "record", "recordlog", "imucheck", "recordreplay", "tracksmooth", "uploadtrack", "manual", "editactions", "challenge", "clubs", "club", "mentions", "report", "companions", "profilesettings", "gear", "notifications", "comments", "feed"])
+                                        "activitygpx", "splits", "attempts", "matched", "network", "record", "recordrun", "recordlog", "imucheck", "recordreplay", "tracksmooth", "uploadtrack", "manual", "editactions", "challenge", "clubs", "club", "mentions", "report", "companions", "profilesettings", "gear", "notifications", "comments", "feed"])
     parser.add_argument("entity", nargs="?", help="activity, athlete, segment or route ID, year for calendar")
     parser.add_argument("--sports", help="week filter (run,ride,walk) or one sport for layout, charts, routes, mapsegment or manual")
     parser.add_argument("--tab", choices=["starred", "created", "hidden"], help="segments tab")
     parser.add_argument("--tracks", type=int, help="segments to load on the map from offset (0 to 20)")
     parser.add_argument("--query", help="routes: filter by name")
-    parser.add_argument("--source", choices=["storage", "page", "edit", "map", "top10", "send", "auto", "gps", "fused", "mine", "following"],
-                        help="refactor: storage for a temporary MediaStore FIT. store: page or edit. layout: map for a known route. mapsegment: top10 for personal top 10. uploadtrack/manual: send to submit. star/profilesettings: send a change and undo it. recordreplay: auto, gps or fused. tracksmooth: send to rewrite the file. feed: following or mine")
+    parser.add_argument("--source", choices=["storage", "page", "edit", "map", "top10", "send", "auto", "gps", "fused", "mine", "following", "start", "pause", "resume", "last", "stop", "discard"],
+                        help="refactor: storage for a temporary MediaStore FIT. store: page or edit. layout: map for a known route. mapsegment: top10 for personal top 10. uploadtrack/manual: send to submit. star/profilesettings: send a change and undo it. recordreplay: auto, gps or fused. tracksmooth: send to rewrite the file. feed: following or mine. recordrun: start, pause, resume, last, stop or discard its own test recording")
     parser.add_argument("--peer", help="segment ID for effortgpx or attempts, activity ID for star, Flyby or recordreplay (the same run from a watch)")
     parser.add_argument("--time", help="Flyby clock on the phone, or seconds from each start for attempts, HH:MM:SS")
     parser.add_argument("--viewport", help="labels: map width x height in dp (default 400x700)")
     parser.add_argument("--offset", type=int, help="first sample, participant or effort index (zero-based)")
     options = vars(parser.parse_args())
-    if options["cmd"] not in ("mentions", "comments") and (options["entity"] is None) != (options["cmd"] in ("refactor", "week", "segments", "routes", "network", "record", "recordlog", "imucheck", "recordreplay", "tracksmooth", "uploadtrack", "manual", "clubs", "profilesettings", "gear", "notifications", "feed")):
+    if options["cmd"] not in ("mentions", "comments") and (options["entity"] is None) != (options["cmd"] in ("refactor", "week", "segments", "routes", "network", "record", "recordrun", "recordlog", "imucheck", "recordreplay", "tracksmooth", "uploadtrack", "manual", "clubs", "profilesettings", "gear", "notifications", "feed")):
         parser.error("Provide an ID or year for every command except refactor, week, segments, routes, network, record, recordlog, imucheck, recordreplay, uploadtrack, manual, clubs, mentions, comments, profilesettings, gear, notifications and feed")
     try:
         result = probe(**options)

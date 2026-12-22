@@ -3,6 +3,8 @@ package dev.stride.reader
 import dev.stride.reader.activity.ManualWorkoutDraft
 import dev.stride.reader.activity.ManualWorkoutException
 import dev.stride.reader.activity.ManualWorkoutParser
+import dev.stride.reader.workout.parseDistanceKm
+import dev.stride.reader.workout.sanitizeDecimalInput
 import okhttp3.FormBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse

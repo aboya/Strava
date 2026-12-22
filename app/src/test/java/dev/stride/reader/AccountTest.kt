@@ -1,9 +1,10 @@
 package dev.stride.reader
 
-import javax.crypto.KeyGenerator
-import java.security.GeneralSecurityException
+import dev.stride.reader.map.MapSettings
 import org.junit.Assert.*
 import org.junit.Test
+import java.security.GeneralSecurityException
+import javax.crypto.KeyGenerator
 
 class AccountTest {
     private val key = KeyGenerator.getInstance("AES").generateKey()

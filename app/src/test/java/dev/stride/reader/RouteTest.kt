@@ -1,5 +1,6 @@
 package dev.stride.reader
 
+import dev.stride.reader.map.climbed
 import org.junit.Assert.*
 import org.junit.Test
 

@@ -1,5 +1,6 @@
 package dev.stride.reader
 
+import dev.stride.reader.club.ClubState
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -55,50 +56,48 @@ class ClubStateTest {
     @Test fun detailThenAdminUseTheLoadedId() = runBlocking {
         val api = FakeClub()
         val club = ClubState(summary, ownerId = "5", api = api)
-        club.loadDetail { error("not expired") }
+        club.loadDetail()
         assertEquals(listOf("detail runners", "admin 77"), api.calls)
         assertTrue(club.isAdmin)
         assertEquals("9", club.athleteId)
 
         // Without an admin answer the page still shows and the create button stays hidden.
         val quiet = ClubState(summary, "5", FakeClub().apply { adminFails = true })
-        quiet.loadDetail { }
+        quiet.loadDetail()
         assertFalse(quiet.isAdmin)
         assertNull(quiet.detail.failure)
     }
 
     @Test fun failuresKeepTheirReason() = runBlocking {
         val club = ClubState(summary, null, FakeClub().apply { leaderboardFails = true })
-        assertFalse(club.loadLeaderboard { })
+        assertFalse(club.loadLeaderboard())
         assertEquals(FailureKind.MARKUP, club.leaderboard.failure?.kind)
         assertEquals("club.leaderboard", club.leaderboard.failure?.parser)
         assertEquals("Strava изменила страницу (club.leaderboard)", club.leaderboard.failure?.message)
     }
 
-    @Test fun expiredLoginGoesToTheCallbackNotToTheSection() = runBlocking {
+    @Test fun expiredLoginIsNamedInTheSection() = runBlocking {
         val club = ClubState(summary, null, object : FakeClub() {
             override suspend fun leaderboard(clubId: String, lastWeek: Boolean, sortBy: String?, perPage: Int?): List<ClubLeaderboardEntry> =
                 throw LoginRequired()
         })
-        var expired = 0
-        club.loadLeaderboard { expired++ }
-        assertEquals(1, expired)
-        assertNull(club.leaderboard.failure)
+        assertFalse(club.loadLeaderboard())
+        assertEquals(FailureKind.LOGIN, club.leaderboard.failure?.kind)
     }
 
     @Test fun postsPageOnceWithoutDuplicatesAndStopAfterFailedPage() = runBlocking {
         val api = FakeClub()
         val club = ClubState(summary, "5", api)
-        club.posts.refresh { }
+        club.posts.refresh()
         assertTrue(club.posts.hasMore)
-        club.posts.more { }
+        club.posts.more()
         assertEquals(listOf("1", "2", "3"), club.posts.page?.posts?.map { it.id })
         assertFalse(club.posts.hasMore)
         assertEquals("posts 77 null 5", api.calls.first { it.startsWith("posts") })
 
         val failing = ClubState(summary, "5", FakeClub().apply { secondPostsFail = true })
-        failing.posts.refresh { }
-        failing.posts.more { }
+        failing.posts.refresh()
+        failing.posts.more()
         assertEquals(FailureKind.NETWORK, failing.posts.moreFailure?.kind)
         // A failed continuation is not asked again until the user taps retry.
         assertFalse(failing.posts.canLoadMore)
@@ -110,11 +109,11 @@ class ClubStateTest {
     @Test fun kudoUpdatesThePostOnce() = runBlocking {
         val api = FakeClub()
         val club = ClubState(summary, null, api)
-        club.posts.refresh { }
-        val updated = club.kudo(club.posts.page!!.posts.first(), {})
+        club.posts.refresh()
+        val updated = club.kudo(club.posts.page!!.posts.first())
         assertEquals(2, updated?.kudos)
         assertTrue(club.posts.page!!.posts.first().liked)
-        assertNull(club.kudo(updated!!, {}))
+        assertNull(club.kudo(updated!!))
         assertEquals(1, api.calls.count { it.startsWith("kudo") })
         club.removePost("1")
         assertEquals(listOf("2"), club.posts.page?.posts?.map { it.id })

@@ -2,6 +2,10 @@ package dev.stride.reader
 
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
+import dev.stride.reader.workout.FlybyPlayback
+import dev.stride.reader.workout.flybyLabelBounds
+import dev.stride.reader.workout.flybyLabelDistance
+import dev.stride.reader.workout.flybyMarkerBounds
 import org.junit.Assert.*
 import org.junit.Test
 

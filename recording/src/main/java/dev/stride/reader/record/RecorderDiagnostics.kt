@@ -1,0 +1,28 @@
+package dev.stride.reader.record
+
+/** What the recorder is doing right now, for the record probes only. Nothing in the app depends on it. */
+object RecorderDiagnostics {
+    @Volatile var serviceRunning = false
+        private set
+    @Volatile var notificationSummary: String? = null
+        private set
+    @Volatile var log: TrackLogWriter? = null
+    @Volatile var imuLog: ImuLog? = null
+    @Volatile var primaryGpsSource: String? = null
+    @Volatile var secondaryGpsSource: String? = null
+    @Volatile var trackSource: String? = null
+    @Volatile var gmsAvailable: Boolean? = null
+
+    fun service(running: Boolean, summary: String? = notificationSummary) {
+        serviceRunning = running
+        notificationSummary = summary.takeIf { running }
+    }
+
+    fun fileClosed() {
+        log = null
+        imuLog = null
+        primaryGpsSource = null
+        secondaryGpsSource = null
+        trackSource = null
+    }
+}

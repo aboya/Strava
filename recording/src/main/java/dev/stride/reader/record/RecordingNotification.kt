@@ -1,0 +1,250 @@
+package dev.stride.reader.record
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import java.util.Locale
+
+data class RecordingNotificationContent(
+    val title: String,
+    val summaryText: String,
+    val expandedText: String
+)
+
+internal fun formatRecordingClock(ms: Long): String {
+    val totalSec = (ms / 1000L).coerceAtLeast(0L)
+    val h = totalSec / 3600L
+    val m = (totalSec % 3600L) / 60L
+    val s = totalSec % 60L
+    return String.format(Locale.US, "%02d:%02d:%02d", h, m, s)
+}
+
+fun buildRecordingNotificationContent(
+    phase: RecordingPhase,
+    sport: WorkoutSport,
+    elapsedMs: Long,
+    distanceMeters: Double,
+    heartRate: Int?,
+    cadence: Int?,
+    power: Int?,
+    temperatureC: Int?,
+    connectedSensors: Set<SensorRole>,
+    configuredSensors: Set<SensorRole>
+): RecordingNotificationContent {
+    val title = when (phase) {
+        RecordingPhase.RECORDING -> "Запись · ${sport.label}"
+        RecordingPhase.PAUSED -> "Пауза · ${sport.label}"
+        RecordingPhase.IDLE -> "Stride"
+    }
+    val clock = formatRecordingClock(elapsedMs)
+    val dist = String.format(Locale.US, "%.2f км", distanceMeters / 1000.0)
+    val hrChip = when {
+        heartRate != null -> "♥ $heartRate"
+        SensorRole.HEART_RATE in connectedSensors || SensorRole.HEART_RATE in configuredSensors -> "♥ —"
+        else -> null
+    }
+    val roles = (configuredSensors + connectedSensors).toList()
+    val summaryParts = buildList {
+        add(clock)
+        add(dist)
+        if (hrChip != null) add(hrChip)
+        if (roles.isNotEmpty()) add("датч. ${connectedSensors.size}/${roles.size}")
+    }
+    val sensorDetails = if (roles.isEmpty()) {
+        "Датчики: нет"
+    } else {
+        val items = roles.map { role ->
+            val connected = role in connectedSensors
+            when (role) {
+                SensorRole.HEART_RATE -> if (connected) "Пульс ${heartRate?.toString() ?: "—"}" else "Пульс (поиск)"
+                SensorRole.BIKE_POWER_CADENCE -> if (connected) {
+                    val p = power?.let { "$it Вт" } ?: "—"
+                    val c = cadence?.let { " / $it об" } ?: ""
+                    "Мощность $p$c"
+                } else "Мощность (поиск)"
+                SensorRole.STRYD -> if (connected) {
+                    val p = power?.let { "$it Вт" } ?: "ожидание"
+                    "Stryd $p"
+                } else "Stryd (поиск)"
+                SensorRole.BIKE_SPEED -> if (connected) "Велоскорость" else "Велоскорость (поиск)"
+                SensorRole.TEMPERATURE -> if (connected) "Темп. ${temperatureC?.let { "$it°C" } ?: "—"}" else "Темп. (поиск)"
+            }
+        }
+        "Датчики: ${items.joinToString(", ")}"
+    }
+    val expandedLine1 = listOfNotNull(clock, dist, hrChip?.let { "Пульс: ${heartRate?.toString() ?: "—"}" }).joinToString(" · ")
+    return RecordingNotificationContent(
+        title = title,
+        summaryText = summaryParts.joinToString(" · "),
+        expandedText = "$expandedLine1\n$sensorDetails"
+    )
+}
+
+/** The ongoing notification of a recording: metrics, pause, resume and stop. */
+class RecordingNotification(private val service: Service, private val sensorStore: SensorStore) {
+    companion object {
+        private const val LEGACY_CHANNEL_ID = "stride_recording"
+        private const val CHANNEL_ID = "stride_recording_live"
+        private const val ASK_CHANNEL_ID = "stride_recording_interrupted"
+        const val NOTIF_ID = 4101
+        const val ASK_ID = 4102
+    }
+
+    fun startForeground(
+        phaseOverride: RecordingPhase? = null,
+        sportOverride: WorkoutSport? = null
+    ) {
+        val (notif, content) = build(phaseOverride, sportOverride)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                val btGranted = ContextCompat.checkSelfPermission(service, Manifest.permission.BLUETOOTH_CONNECT) ==
+                    PackageManager.PERMISSION_GRANTED
+                if (btGranted) {
+                    type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+                }
+            }
+            service.startForeground(NOTIF_ID, notif, type)
+        } else {
+            service.startForeground(NOTIF_ID, notif)
+        }
+        RecorderDiagnostics.service(true, content.summaryText)
+    }
+
+    fun createChannel() {
+        val nm = service.getSystemService(NotificationManager::class.java) ?: return
+        runCatching { nm.deleteNotificationChannel(LEGACY_CHANNEL_ID) }
+        if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+            val ch = NotificationChannel(CHANNEL_ID, "Запись тренировки", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                description = "Постоянное уведомление с метриками и управлением во время записи трека"
+                setSound(null, null)
+                enableVibration(false)
+                setShowBadge(false)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            }
+            nm.createNotificationChannel(ch)
+        }
+    }
+
+    // The launcher activity: this module does not know its class.
+    private fun openApp() = Intent()
+        .setComponent(requireNotNull(service.packageManager.getLaunchIntentForPackage(service.packageName)).component)
+        .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+
+    /**
+     * The recording cannot go on by itself, and the phone is probably in a pocket: with sound and vibration.
+     * A tap on the button may start the location service again.
+     */
+    fun askToContinue() {
+        val manager = service.getSystemService(NotificationManager::class.java) ?: return
+        manager.createNotificationChannel(NotificationChannel(ASK_CHANNEL_ID, "Прерванная запись", NotificationManager.IMPORTANCE_HIGH).apply {
+            description = "Система остановила Stride во время записи трека"
+            enableVibration(true)
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+        })
+        val go = PendingIntent.getForegroundService(service, 105,
+            Intent(service, TrackRecorderService::class.java).setAction(TrackRecorderService.ACTION_RESUME_LAST),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val open = PendingIntent.getActivity(service, 0,
+            openApp(),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        manager.notify(ASK_ID,
+            NotificationCompat.Builder(service, ASK_CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_stride)
+                .setContentTitle("Запись прервана")
+                .setContentText("Система остановила Stride. Записанный трек сохранён.")
+                .setCategory(NotificationCompat.CATEGORY_WORKOUT)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setContentIntent(open)
+                .setAutoCancel(true)
+                .addAction(0, "Продолжить", go)
+                .build())
+    }
+
+    fun cancelAsk() {
+        service.getSystemService(NotificationManager::class.java)?.cancel(ASK_ID)
+    }
+
+    private fun serviceActionPendingIntent(action: String, requestCode: Int): PendingIntent {
+        val intent = Intent(service, TrackRecorderService::class.java).apply { this.action = action }
+        return PendingIntent.getService(
+            service,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+    }
+
+    private fun build(
+        phaseOverride: RecordingPhase? = null,
+        sportOverride: WorkoutSport? = null
+    ): Pair<Notification, RecordingNotificationContent> {
+        val state = TrackRecorder.state.value
+        val phase = phaseOverride ?: state.phase
+        val sport = sportOverride ?: state.sport
+        val configuredRoles = sensorStore.all().map { it.role }.toSet()
+        val content = buildRecordingNotificationContent(
+            phase = phase,
+            sport = sport,
+            elapsedMs = state.elapsedMs,
+            distanceMeters = state.distanceMeters,
+            heartRate = state.heartRate,
+            cadence = state.cadence,
+            power = state.power,
+            temperatureC = state.temperatureC,
+            connectedSensors = state.connectedSensors,
+            configuredSensors = configuredRoles
+        )
+        val openAppPi = PendingIntent.getActivity(
+            service, 0,
+            openApp(),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val refreshPi = serviceActionPendingIntent(TrackRecorderService.ACTION_REFRESH_NOTIF, 104)
+        val builder = NotificationCompat.Builder(service, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stride)
+            .setContentTitle(content.title)
+            .setContentText(content.summaryText)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(content.expandedText))
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setShowWhen(false)
+            .setCategory(NotificationCompat.CATEGORY_WORKOUT)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .setContentIntent(openAppPi)
+            .setDeleteIntent(refreshPi)
+
+        when (phase) {
+            RecordingPhase.RECORDING -> {
+                builder.addAction(0, "Пауза", serviceActionPendingIntent(TrackRecorderService.ACTION_PAUSE, 101))
+                builder.addAction(0, "Стоп", serviceActionPendingIntent(TrackRecorderService.ACTION_STOP, 103))
+            }
+            RecordingPhase.PAUSED -> {
+                builder.addAction(0, "Старт", serviceActionPendingIntent(TrackRecorderService.ACTION_RESUME, 102))
+                builder.addAction(0, "Стоп", serviceActionPendingIntent(TrackRecorderService.ACTION_STOP, 103))
+            }
+            RecordingPhase.IDLE -> Unit
+        }
+        val notif = builder.build()
+        notif.flags = notif.flags or Notification.FLAG_NO_CLEAR or Notification.FLAG_ONGOING_EVENT
+        return notif to content
+    }
+
+    fun update() {
+        val nm = service.getSystemService(NotificationManager::class.java) ?: return
+        val (notif, content) = build()
+        RecorderDiagnostics.service(true, content.summaryText)
+        nm.notify(NOTIF_ID, notif)
+    }
+}
