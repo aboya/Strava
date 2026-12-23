@@ -9,6 +9,7 @@ import dev.stride.reader.record.MslAltitude
 import dev.stride.reader.record.RecordingClock
 import dev.stride.reader.record.RecordingPhase
 import dev.stride.reader.record.SensorRole
+import dev.stride.reader.record.StrydMetrics
 import dev.stride.reader.record.TrackSourceSelector
 import dev.stride.reader.record.WorkoutSport
 import dev.stride.reader.record.buildRecordingNotificationContent
@@ -129,6 +130,49 @@ class FitAndSettingsTest {
             assertEquals(270, summary2.records[2].power)
         } finally {
             tempFile.delete()
+        }
+    }
+
+    // A pod may connect late, drop out and come back after a resume; each record keeps its own size.
+    @Test
+    fun strydMetricsSurviveSmoothingAndResume() {
+        val file = Files.createTempFile("stride_test", ".fit").toFile()
+        val t0 = 1_700_000_000_000L
+        val metrics = StrydMetrics(264, 7.2, 80, 11.375, 11, 47, -3, 45)
+        fun record(i: Int, stryd: StrydMetrics?) =
+            FitRecord(t0 + i * 1_000L, 10.0 + i * 1e-5, 20.0, 30.0, i * 3.0, 3.0, 140, 84, 271, 18, stryd = stryd)
+        fun read() = RandomAccessFile(file, "r").use { FitReader.read(it.channel) }
+        val given = listOf(null, null, metrics, metrics.copy(groundTimeMs = null, oscillationCm = null), StrydMetrics(), null, metrics)
+        try {
+            RandomAccessFile(file, "rw").use { raf ->
+                val writer = FitWriter(raf.channel, WorkoutSport.RUN, t0)
+                repeat(2) { writer.appendRecord(record(it, given[it])) }
+                val plain = file.readBytes()
+                // Nothing of Stryd in a file without the pod.
+                assertTrue(!String(plain, Charsets.ISO_8859_1).contains("Stryd"))
+                for (i in 2..6) writer.appendRecord(record(i, given[i]))
+                // A correction without the metrics must not change the size of the record.
+                writer.updateRecordInPlace(2, record(2, null).copy(lat = 11.0))
+                writer.updateRecordInPlace(1, record(1, metrics))
+                writer.flushHeaderAndCrc()
+            }
+            val open = read()
+            open.requireReadable()
+            assertEquals(given, open.records.map { it.stryd })
+            assertEquals(11.0, open.records[2].lat, 1e-6)
+            assertEquals(List(7) { 84 }, open.records.map { it.cadence })
+            RandomAccessFile(file, "rw").use { raf ->
+                val writer = FitWriter(raf.channel, open.sport, open.startTimeMs, open, t0 + 10_000)
+                for (i in 10..14) writer.appendRecord(record(i, metrics))
+                writer.smoothTrack()
+                writer.finalizeFile(t0 + 15_000)
+            }
+            val done = read()
+            assertTrue(done.crcValid && done.wasFinalized)
+            assertEquals(given + List(5) { metrics }, done.records.map { it.stryd })
+            assertEquals(List(12) { 271 }, done.records.map { it.power })
+        } finally {
+            file.delete()
         }
     }
 

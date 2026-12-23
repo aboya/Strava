@@ -86,7 +86,8 @@ data class SensorSnapshot(
     // nothing from before.
     val wheelAnchored: Boolean = false,
     // The first snapshot after the start or a pause.
-    val wheelResumed: Boolean = false
+    val wheelResumed: Boolean = false,
+    val stryd: StrydMetrics? = null
 )
 
 object GeoMath {
@@ -252,7 +253,8 @@ class TrackFilter(
                 heartRate = sensors.heartRate,
                 cadence = sensors.cadence,
                 power = sensors.power,
-                temperatureC = sensors.temperatureC
+                temperatureC = sensors.temperatureC,
+                stryd = sensors.stryd.takeIf { sport != WorkoutSport.BIKE }
             )
             points.add(first)
             rawStreak = if (sample.prefiltered) 0 else 1
@@ -323,7 +325,7 @@ class TrackFilter(
             val effectiveSpeed = resolveSpeed(sport, jumpM, dtSec, sample.gpsSpeedMps, sensors)
             val distDelta = distanceStep(sport, jumpM)
             wheel.taken(jumpM)
-            val record = appendRecord(sample, sample.lat, sample.lon, effectiveSpeed, distDelta, sensors)
+            val record = appendRecord(sample, sample.lat, sample.lon, effectiveSpeed, distDelta, sensors, sport)
             lastFix = sample
             estLat = sample.lat
             estLon = sample.lon
@@ -447,7 +449,7 @@ class TrackFilter(
         }
 
         wheel.taken(gpsDeltaM)
-        val record = appendRecord(sample, smoothLat, smoothLon, effectiveSpeed, distDelta, sensors)
+        val record = appendRecord(sample, smoothLat, smoothLon, effectiveSpeed, distDelta, sensors, sport)
 
         // 6. After 30 seconds of recording, perform speed-weighted spline correction on recent raw points.
         val elapsedFromStart = sample.timestampMs - points.first().timestampMs
@@ -490,7 +492,8 @@ class TrackFilter(
         lon: Double,
         effectiveSpeed: Double,
         distDelta: Double,
-        sensors: SensorSnapshot
+        sensors: SensorSnapshot,
+        sport: WorkoutSport
     ): FitRecord {
         totalDistance += distDelta.coerceAtLeast(0.0)
         val record = FitRecord(
@@ -503,7 +506,8 @@ class TrackFilter(
             heartRate = sensors.heartRate,
             cadence = sensors.cadence,
             power = sensors.power,
-            temperatureC = sensors.temperatureC
+            temperatureC = sensors.temperatureC,
+            stryd = sensors.stryd.takeIf { sport != WorkoutSport.BIKE }
         )
         points.add(record)
         rawStreak = if (sample.prefiltered) 0 else rawStreak + 1

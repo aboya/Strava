@@ -47,9 +47,10 @@ class SensorReadings(
     private val cadence = Value<Int>("cad", SensorRole.STRYD, SensorRole.BIKE_POWER_CADENCE)
     private val power = Value<Int>("pwr", SensorRole.STRYD, SensorRole.BIKE_POWER_CADENCE)
     private val temperature = Value<Int>("temp", SensorRole.TEMPERATURE)
+    private val stryd = Value<StrydMetrics>("stryd", SensorRole.STRYD)
     private val bikeSpeed = Value<Double>("bikeSpeed", SensorRole.BIKE_SPEED)
     private val runSpeed = Value<Double>("runSpeed", SensorRole.STRYD)
-    private val values = listOf(heartRate, cadence, power, temperature, bikeSpeed, runSpeed)
+    private val values = listOf(heartRate, cadence, power, temperature, stryd, bikeSpeed, runSpeed)
     private var wheelDistance = 0.0
     private var wheel: Pair<Long, Int>? = null
     private var wheelPacketAt = 0L
@@ -62,8 +63,13 @@ class SensorReadings(
     private val _info = MutableStateFlow(BleConnectionInfo())
     val info: StateFlow<BleConnectionInfo> = _info.asStateFlow()
 
+    // A pod on the shoe measures its own warmth too, so a connected thermometer always wins, even while it is silent:
+    // switching between the two would draw steps.
+    private fun temperatureC(roles: Set<SensorRole> = _info.value.connectedRoles) =
+        temperature.value ?: stryd.value?.temperatureC.takeIf { SensorRole.TEMPERATURE !in roles }
+
     private fun publish(roles: Set<SensorRole> = _info.value.connectedRoles) {
-        _info.value = BleConnectionInfo(roles, heartRate.value, cadence.value, power.value, temperature.value,
+        _info.value = BleConnectionInfo(roles, heartRate.value, cadence.value, power.value, temperatureC(roles),
             bikeSpeed.value, runSpeed.value)
     }
 
@@ -113,8 +119,8 @@ class SensorReadings(
     fun take(): SensorSnapshot {
         val distance = wheelDistance
         wheelDistance = 0.0
-        return SensorSnapshot(heartRate.value, cadence.value, power.value, temperature.value, bikeSpeed.value,
-            distance.takeIf { it > 0.0 }, runSpeed.value, wheelAnchored, wheelResumed).also {
+        return SensorSnapshot(heartRate.value, cadence.value, power.value, temperatureC(), bikeSpeed.value,
+            distance.takeIf { it > 0.0 }, runSpeed.value, wheelAnchored, wheelResumed, stryd.value).also {
             wheelAnchored = false
             wheelResumed = false
         }
@@ -159,6 +165,11 @@ class SensorReadings(
                     else BlePacketParser.parseHealthTemperatureC(data)
                 parsed["tempC"] = celsius
                 celsius?.let { temperature.set(it, at) }
+            }
+            // The first pods measure neither temperature nor humidity; no humidity at all is taken as a sign of that.
+            BleUuids.STRYD_METRICS -> {
+                parsed.putAll(BlePacketParser.parseStryd(data))
+                BlePacketParser.strydMetrics(parsed)?.let { stryd.set(it, at) }
             }
         }
         publish()

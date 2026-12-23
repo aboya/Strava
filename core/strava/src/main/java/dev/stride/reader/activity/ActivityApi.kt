@@ -196,6 +196,10 @@ class ActivityApi(
 
     // The exact start comes from the page, a segment effort or Flyby, in that order. Flyby is asked only
     // when the page has neither. Without any of them the times count from 1970-01-01.
+    /** The file the workout was uploaded with, as it is. Only the owner gets it. */
+    suspend fun original(id: ActivityId): ByteArray =
+        client.requestBytes("${activityUrl(id)}/export_original", HttpTransport.profileHttp) { desktop().from(activityUrl(id)) }
+
     override suspend fun activityGpx(page: ActivityPage): ActivityGpx {
         val id = requireNotNull(page.workout.id)
         val body = streams(page.workout, page.streams, listOf("latlng", "privacy", "time"))

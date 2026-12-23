@@ -35,7 +35,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cmd", choices=["refactor", "activity", "streams", "athlete", "flyby", "labels", "week", "calendar",
                                         "layout", "charts", "store", "segments", "mapsegment", "routes", "star", "mappopup", "media", "routegpx", "effortgpx",
-                                        "activitygpx", "splits", "attempts", "matched", "network", "record", "recordrun", "recordlog", "imucheck", "recordreplay", "tracksmooth", "uploadtrack", "manual", "editactions", "challenge", "clubs", "club", "mentions", "report", "companions", "profilesettings", "gear", "notifications", "comments", "feed", "training", "page", "sports"])
+                                        "activitygpx", "originalfile", "splits", "attempts", "matched", "network", "record", "recordrun", "recordlog", "imucheck", "recordreplay", "tracksmooth", "uploadtrack", "manual", "editactions", "challenge", "clubs", "club", "mentions", "report", "companions", "profilesettings", "gear", "notifications", "comments", "feed", "training", "page", "sports"])
     parser.add_argument("entity", nargs="?", help="activity, athlete, segment or route ID, year for calendar")
     parser.add_argument("--sports", help="week filter (run,ride,walk) or one sport for layout, charts, routes, mapsegment or manual")
     parser.add_argument("--tab", choices=["starred", "created", "hidden"], help="segments tab")

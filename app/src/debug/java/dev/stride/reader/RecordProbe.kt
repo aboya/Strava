@@ -11,6 +11,7 @@ import dev.stride.reader.club.sorted
 import dev.stride.reader.record.ClimbCounter
 import dev.stride.reader.record.FitFileHandle
 import dev.stride.reader.record.FitFileRef
+import dev.stride.reader.record.FitRecord
 import dev.stride.reader.record.FitReader
 import dev.stride.reader.record.FitStorage
 import dev.stride.reader.record.GeoMath
@@ -22,7 +23,9 @@ import dev.stride.reader.record.RecordingMarker
 import dev.stride.reader.record.RecordingNotification
 import dev.stride.reader.record.RecordingPhase
 import dev.stride.reader.record.RecordingPipeline
+import dev.stride.reader.record.SensorRole
 import dev.stride.reader.record.SensorSnapshot
+import dev.stride.reader.record.StrydMetrics
 import dev.stride.reader.record.SensorStore
 import dev.stride.reader.record.TrackLogWriter
 import dev.stride.reader.record.TrackRecorder
@@ -147,7 +150,10 @@ internal fun recordProbe(context: Context): Map<String, Any?> {
                 "distinctHeartRates" to hrs.distinct().size,
                 "hasCadence" to recs.any { it.cadence != null },
                 "hasPower" to recs.any { it.power != null },
-                "hasTemperature" to recs.any { it.temperatureC != null }
+                "hasTemperature" to recs.any { it.temperatureC != null },
+                "minTemperatureC" to recs.mapNotNull { it.temperatureC }.minOrNull(),
+                "maxTemperatureC" to recs.mapNotNull { it.temperatureC }.maxOrNull(),
+                "stryd" to strydReport(recs)
             )
         }
     )
@@ -186,6 +192,64 @@ internal suspend fun uploadTrackProbe(context: Context, offset: Int, source: Str
     }
 }
 
+/** The fields of Stryd in a FIT file: how many records have each one and its lowest, middle and highest value. */
+internal fun strydReport(records: List<FitRecord>): Map<String, Any?>? {
+    val metrics = records.mapNotNull { it.stryd }
+    if (metrics.isEmpty()) return null
+    fun values(name: String, get: (StrydMetrics) -> Number?) = name to metrics.mapNotNull { get(it)?.toDouble() }.sorted()
+        .let { if (it.isEmpty()) null else mapOf("records" to it.size, "min" to it.first(), "median" to it[it.size / 2], "max" to it.last()) }
+    return mapOf("records" to metrics.size, values("groundTimeMs") { it.groundTimeMs }, values("oscillationCm") { it.oscillationCm },
+        values("formWatts") { it.formWatts }, values("stiffness") { it.stiffness }, values("airWatts") { it.airWatts },
+        values("humidity") { it.humidity }, values("temperatureC") { it.temperatureC }, values("impact") { it.impact })
+}
+
+private const val STRYD_CHAR = "aa19"
+
+/** What the own channel of a Stryd pod brought, see docs/stryd.md. */
+private class StrydSummary {
+    private class Range(val first: Double) {
+        var last = first; var min = first; var max = first; var sum = 0.0; var count = 0
+        fun add(value: Double) { last = value; min = minOf(min, value); max = maxOf(max, value); sum += value; count++ }
+        fun report() = mapOf("first" to first, "last" to last, "min" to min, "max" to max,
+            "avg" to (sum / count * 100.0).roundToInt() / 100.0)
+    }
+
+    private val headers = sortedMapOf<Int, Int>()
+    private val values = LinkedHashMap<String, Range>()
+    private val samples = LinkedHashMap<Int, String>()
+    private val links = LinkedHashMap<String, Int>()
+    private var characteristics: List<String>? = null
+    private var firstMs: Long? = null
+    private var lastMs: Long? = null
+
+    fun link(event: JsonObject) {
+        val state = event.get("state")?.asString ?: return
+        val detail = event.get("detail")?.takeIf { !it.isJsonNull }?.asString
+        if (state == "CHARACTERISTICS") characteristics = detail?.split(",")
+        val name = if (state == "SUBSCRIBED") "$state $detail status=${event.get("gattStatus")}" else state
+        links[name] = (links[name] ?: 0) + 1
+    }
+
+    fun packet(event: JsonObject, tsMs: Long?) {
+        val parsed = event.getAsJsonObject("parsed") ?: return
+        val header = parsed.get("header")?.asInt ?: return
+        headers[header] = (headers[header] ?: 0) + 1
+        event.get("hex")?.asString?.let { samples[header] = it }
+        if (parsed.size() < 2) return
+        if (firstMs == null) firstMs = tsMs
+        lastMs = tsMs
+        for ((key, value) in parsed.entrySet()) {
+            if (key == "header" || value.isJsonNull) continue
+            values.getOrPut(key) { Range(value.asDouble) }.add(value.asDouble)
+        }
+    }
+
+    fun report() = mapOf("links" to links, "characteristics" to characteristics, "packetsByHeader" to headers.mapKeys { "${it.key}" },
+        "lastHexByHeader" to samples.mapKeys { "${it.key}" },
+        "seconds" to firstMs?.let { first -> lastMs?.let { (it - first) / 1000 } },
+        "values" to values.mapValues { it.value.report() })
+}
+
 internal fun summarizeTrackLogLines(lines: Sequence<String>, fileName: String, sizeBytes: Long, index: Int, fileCount: Int): Map<String, Any?> {
     val eventCounts = LinkedHashMap<String, Int>()
     val sourceCounts = LinkedHashMap<String, Int>()
@@ -213,6 +277,7 @@ internal fun summarizeTrackLogLines(lines: Sequence<String>, fileName: String, s
     val bleRoles = LinkedHashSet<String>()
     var lineCount = 0
     var parseErrors = 0
+    val stryd = StrydSummary()
     var trackSourceSwitches = 0
     var imuStart: Map<String, Any?>? = null
     var firstTsMs: Long? = null
@@ -337,10 +402,12 @@ internal fun summarizeTrackLogLines(lines: Sequence<String>, fileName: String, s
             "ble_pkt" -> {
                 blePackets++
                 obj.get("role")?.asString?.let { bleRoles.add(it) }
+                if (obj.get("uuid")?.asString == STRYD_CHAR) stryd.packet(obj, tsMs)
             }
             "ble_conn" -> {
                 bleConnections++
                 obj.get("role")?.asString?.let { bleRoles.add(it) }
+                if (obj.get("role")?.asString == SensorRole.STRYD.name) stryd.link(obj)
             }
             "ble_stale" -> bleStale++
             "track_source" -> trackSourceSwitches++
@@ -400,6 +467,7 @@ internal fun summarizeTrackLogLines(lines: Sequence<String>, fileName: String, s
             "staleEvents" to bleStale,
             "roles" to bleRoles.toList()
         ),
+        "stryd" to stryd.report(),
         "recentDecisions" to recentFilter.toList()
     )
 }

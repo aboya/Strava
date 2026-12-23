@@ -114,17 +114,29 @@ class RecordTest {
             logger.enqueue("sensor", mapOf("kind" to "lin_acc", "x" to 0.5f, "y" to 0.4f, "z" to 2.1f, "mag" to 2.19f), t0 + 200L)
             logger.logGnssStatus(24, 16, 32.5f, 41.0f, mapOf("GPS" to mapOf("seen" to 10, "used" to 8)), t0 + 300L)
             logger.logBleEvent(BleDiagnosticEvent.Packet(t0 + 400L, SensorRole.HEART_RATE, "2a37", "0096", mapOf("hr" to 150)))
+            logger.logBleEvent(BleDiagnosticEvent.Connection(t0 + 410L, SensorRole.STRYD, "SUBSCRIBED", 0, "aa19"))
+            logger.logBleEvent(BleDiagnosticEvent.Packet(t0 + 420L, SensorRole.STRYD, "aa19", "32",
+                mapOf("header" to 50, "humidity" to 60.0, "tempC" to 12.5)))
+            logger.logBleEvent(BleDiagnosticEvent.Packet(t0 + 2420L, SensorRole.STRYD, "aa19", "32",
+                mapOf("header" to 50, "humidity" to 62.0, "tempC" to 11.5)))
 
             logger.closeAndFlush()
 
             val lines = tempFile.readLines().filter { it.isNotBlank() }
-            assertEquals(10, lines.size)
+            assertEquals(13, lines.size)
             assertTrue(lines.any { it.contains("\"nanCheck\"") }.not())
             assertTrue(lines.any { it.contains("\"source\":\"gms_fused\"") })
 
             val summary = summarizeTrackLogLines(lines.asSequence(), tempFile.name, tempFile.length(), index = 0, fileCount = 1)
             assertEquals(0, summary["parseErrors"])
-            assertEquals(10, summary["lineCount"])
+            assertEquals(13, summary["lineCount"])
+
+            val stryd = summary["stryd"] as Map<*, *>
+            assertEquals(mapOf("SUBSCRIBED aa19 status=0" to 1), stryd["links"])
+            assertEquals(mapOf("50" to 2), stryd["packetsByHeader"])
+            assertEquals(2L, stryd["seconds"])
+            assertEquals(mapOf("first" to 60.0, "last" to 62.0, "min" to 60.0, "max" to 62.0, "avg" to 61.0),
+                (stryd["values"] as Map<*, *>)["humidity"])
 
             @Suppress("UNCHECKED_CAST")
             val gpsSources = summary["gpsSources"] as Map<String, Any?>

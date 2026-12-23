@@ -36,6 +36,8 @@ internal object BleUuids {
     val TEMP_ENV_CHAR: UUID = UUID.fromString("00002a6e-0000-1000-8000-00805f9b34fb")
     val HEALTH_THERM_SERVICE: UUID = UUID.fromString("00001809-0000-1000-8000-00805f9b34fb")
     val TEMP_HEALTH_CHAR: UUID = UUID.fromString("00002a1c-0000-1000-8000-00805f9b34fb")
+    /** The own channel of Stryd, see docs/stryd.md. Only listened to: the pod gets no commands from here. */
+    val STRYD_METRICS: UUID = UUID.fromString("7e78aa19-72cd-d3b8-a81f-5b7e589bea0f")
 
     val NOTIFY_CHARS = setOf(
         HR_MEASUREMENT, CSC_MEASUREMENT, POWER_MEASUREMENT,
@@ -146,6 +148,45 @@ object BlePacketParser {
         val exp = (raw shr 24).toByte().toInt()
         return (mantissa * 10.0.pow(exp)).roundToInt()
     }
+
+    /** The running metrics of a Stryd pod. Of any other packet only the header is known. */
+    fun parseStryd(data: ByteArray): Map<String, Any?> {
+        if (data.isEmpty()) return emptyMap()
+        val header = data[0].toInt() and 0xFF
+        if (header != STRYD_METRICS_HEADER || data.size < STRYD_METRICS_SIZE) return mapOf("header" to header)
+        return linkedMapOf(
+            "header" to header,
+            "impact" to data[1].toInt(),
+            "humidity" to u16(data, 2) / 2.0,
+            "groundTimeMs" to u16(data, 4),
+            "oscillation" to u16(data, 6) / 10.0,
+            "verticalWatts" to u16(data, 8),
+            "stiffness" to (data[10].toInt() and 0xFF) / 8.0,
+            "elevation" to u32(data, 12).toInt() / 100.0,
+            "tempC" to s16(data, 16) / 100.0,
+            "airWatts" to u16(data, 18)
+        )
+    }
+
+    /** Of [parseStryd], what goes to the FIT file; null for another packet. */
+    fun strydMetrics(parsed: Map<String, Any?>): StrydMetrics? {
+        val humidity = parsed["humidity"] as? Double ?: return null
+        val climate = humidity != 0.0
+        return StrydMetrics(
+            groundTimeMs = parsed["groundTimeMs"] as? Int,
+            oscillationCm = parsed["oscillation"] as? Double,
+            formWatts = parsed["verticalWatts"] as? Int,
+            stiffness = parsed["stiffness"] as? Double,
+            airWatts = parsed["airWatts"] as? Int,
+            // The watch drops the half percent too.
+            humidity = humidity.toInt().takeIf { climate },
+            temperatureC = (parsed["tempC"] as? Double)?.roundToInt().takeIf { climate },
+            impact = (parsed["impact"] as? Int)?.coerceAtLeast(0)
+        )
+    }
+
+    private const val STRYD_METRICS_HEADER = 50
+    private const val STRYD_METRICS_SIZE = 20
 }
 
 data class ScannedBleDevice(
@@ -200,6 +241,19 @@ class BleSensorManager(private val context: Context) {
     @Volatile
     var diagnosticListener: ((BleDiagnosticEvent) -> Unit)? = null
 
+    // How the open links came up. The preview opens them before a recording has a log to write to.
+    private val linkEvents = HashMap<SensorRole, List<BleDiagnosticEvent.Connection>>()
+
+    fun openLinks(): List<BleDiagnosticEvent.Connection> = synchronized(lock) { linkEvents.values.flatten() }
+
+    private fun linkEvent(role: SensorRole, state: String, status: Int, detail: String? = null) {
+        val event = BleDiagnosticEvent.Connection(System.currentTimeMillis(), role, state, status, detail)
+        synchronized(lock) {
+            linkEvents[role] = if (state == "CONNECTED") listOf(event) else linkEvents[role].orEmpty() + event
+        }
+        diagnosticListener?.invoke(event)
+    }
+
     fun refreshFreshness() {
         val expired = readings.expire()
         if (expired.isNotEmpty()) diagnosticListener?.invoke(BleDiagnosticEvent.Stale(System.currentTimeMillis(), expired))
@@ -224,6 +278,7 @@ class BleSensorManager(private val context: Context) {
             gatts.filter { (role, gatt) -> wanted.none { it.role == role && it.address == gatt.device.address } }
                 .onEach { (role, _) ->
                     gatts.remove(role)
+                    linkEvents.remove(role)
                     readings.disconnected(role)
                 }
         }
@@ -269,13 +324,14 @@ class BleSensorManager(private val context: Context) {
                 val now = System.currentTimeMillis()
                 if (newState == BluetoothProfile.STATE_CONNECTED) {
                     readings.connected(role)
-                    diagnosticListener?.invoke(BleDiagnosticEvent.Connection(now, role, "CONNECTED", status))
+                    linkEvent(role, "CONNECTED", status)
                     gatt.discoverServices()
                 } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                     val replaced = synchronized(lock) {
                         val current = gatts[role]
                         if (current != null && current !== gatt) return@synchronized true
                         gatts.remove(role)
+                        linkEvents.remove(role)
                         readings.disconnected(role)
                         false
                     }
@@ -292,9 +348,8 @@ class BleSensorManager(private val context: Context) {
             }
 
             override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
-                val now = System.currentTimeMillis()
                 if (status != BluetoothGatt.GATT_SUCCESS) {
-                    diagnosticListener?.invoke(BleDiagnosticEvent.Connection(now, role, "SERVICES_FAILED", status))
+                    linkEvent(role, "SERVICES_FAILED", status)
                     return
                 }
                 pendingDescriptors.clear()
@@ -307,13 +362,19 @@ class BleSensorManager(private val context: Context) {
                         }
                     }
                 }
-                diagnosticListener?.invoke(
-                    BleDiagnosticEvent.Connection(now, role, "SERVICES", status, foundChars.joinToString(","))
-                )
+                linkEvent(role, "SERVICES", status, foundChars.joinToString(","))
+                if (BuildConfig.DEBUG) {
+                    val characteristics = gatt.services.flatMap { it.characteristics }
+                    linkEvent(role, "CHARACTERISTICS", status, characteristics.joinToString(",") { "${it.uuid}:${it.properties}" })
+                }
+                // Last, so that a refusal cannot hold back the standard ones.
+                gatt.services.flatMap { it.characteristics }.filter { it.uuid == BleUuids.STRYD_METRICS }
+                    .forEach(pendingDescriptors::add)
                 enableNextNotification(gatt)
             }
 
             override fun onDescriptorWrite(gatt: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
+                linkEvent(role, "SUBSCRIBED", status, descriptor.characteristic.uuid.toString().substring(4, 8))
                 enableNextNotification(gatt)
             }
 
@@ -378,7 +439,10 @@ class BleSensorManager(private val context: Context) {
         synchronized(reconnectRunnables) {
             reconnectRunnables.clear()
         }
-        val open = synchronized(lock) { gatts.values.toList().also { gatts.clear() } }
+        val open = synchronized(lock) {
+            linkEvents.clear()
+            gatts.values.toList().also { gatts.clear() }
+        }
         open.forEach(::closeGatt)
         readings.clear()
     }

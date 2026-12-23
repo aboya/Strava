@@ -206,6 +206,14 @@ internal suspend fun probe(arg: (String) -> String?): Map<String, Any?> {
         "media" -> mediaProbe(id)
         "effortgpx" -> effortGpxProbe(id, id("peer"), offset())
         "activitygpx" -> activityGpxProbe(id)
+        "originalfile" -> {
+            val bytes = probeAccount.activities.original(ActivityId(id))
+            // It has coordinates, so the reply only names it. One file, the next call replaces it.
+            java.io.File(requireNotNull(probeAppContext).cacheDir, "original.bin").writeBytes(bytes)
+            mapOf("path" to "cache/original.bin", "bytes" to bytes.size,
+                "fit" to (bytes.size > 12 && String(bytes, 8, 4, Charsets.ISO_8859_1) == ".FIT"),
+                "gzip" to (bytes.size > 2 && bytes[0] == 0x1F.toByte() && bytes[1] == 0x8B.toByte()))
+        }
         "editactions" -> editActionsProbe(id)
         "challenge" -> challengeProbe(id)
         "attempts" -> attemptsProbe(id, id("peer"), arg("time")?.let { probeClock(it) }, offset())

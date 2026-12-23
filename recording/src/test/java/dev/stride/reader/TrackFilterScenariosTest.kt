@@ -110,5 +110,9 @@ class TrackFilterScenariosTest {
         assertEquals(List(5) { 120 } + List(5) { 160 }, points.map { it.heartRate })
         assertEquals(3.0, points[4].speedMps, 0.0)
         assertEquals(listOf(280, 90, 21), points.last().let { listOf(it.power, it.cadence, it.temperatureC) })
+        // A pod on the shoe says nothing about pedalling.
+        val pod = SensorSnapshot(stryd = StrydMetrics(groundTimeMs = 260))
+        assertEquals(260, TrackFilter().apply { go(5, 3.3, WorkoutSport.RUN, sensors = pod) }.currentPoints().last().stryd?.groundTimeMs)
+        assertTrue(TrackFilter().apply { go(5, 3.3, WorkoutSport.BIKE, sensors = pod) }.currentPoints().all { it.stryd == null })
     }
 }

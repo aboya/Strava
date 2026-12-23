@@ -186,4 +186,54 @@ class SensorReadingsTest {
         readings.packet(uuid("2a1c"), bytes(0, *le16(366), 0, 0xFF))
         assertEquals(37, readings.take().temperatureC)
     }
+
+    private fun stryd(centi: Int, halfPercents: Int = 90) = readings.packet(BleUuids.STRYD_METRICS,
+        bytes(50, 7, *le16(halfPercents), *IntArray(12), *le16(centi and 0xFFFF), 0, 0))
+
+    @Test fun temperatureComesFromStrydWithoutAThermometer() {
+        readings.connected(SensorRole.STRYD)
+        stryd(1_960)
+        assertEquals(20, readings.take().temperatureC)
+        assertEquals(20, readings.info.value.temperatureC)
+        // The thermometer wins as soon as it is connected, before its first packet and after a silence.
+        readings.connected(SensorRole.TEMPERATURE)
+        assertNull(readings.take().temperatureC)
+        assertNull(readings.info.value.temperatureC)
+        readings.packet(uuid("2a6e"), bytes(*le16(1_500)))
+        stryd(1_960)
+        assertEquals(15, readings.take().temperatureC)
+        assertEquals(15, readings.info.value.temperatureC)
+        time += SensorReadings.FRESH_MS + 1
+        stryd(1_960)
+        readings.expire()
+        assertNull(readings.take().temperatureC)
+        readings.disconnected(SensorRole.TEMPERATURE)
+        assertEquals(20, readings.take().temperatureC)
+        // A silent or lost pod gives nothing.
+        time += SensorReadings.FRESH_MS + 1
+        assertEquals(listOf("stryd"), readings.expire())
+        assertNull(readings.info.value.temperatureC)
+        stryd(-325)
+        assertEquals(-3, readings.take().temperatureC)
+        readings.disconnected(SensorRole.STRYD)
+        assertNull(readings.take().temperatureC)
+        // A pod without the sensors.
+        stryd(0, halfPercents = 0)
+        assertNull(readings.take().temperatureC)
+        assertNull(readings.take().stryd!!.humidity)
+    }
+
+    @Test fun strydMetrics() {
+        val packet = bytes(50, 7, *le16(121), *le16(245), *le16(63), *le16(80), 76, 0, *le16(-150 and 0xFFFF), 0xFF, 0xFF,
+            *le16(-325 and 0xFFFF), *le16(4))
+        val parsed = readings.packet(BleUuids.STRYD_METRICS, packet)
+        assertEquals(mapOf("header" to 50, "impact" to 7, "humidity" to 60.5, "groundTimeMs" to 245, "oscillation" to 6.3,
+            "verticalWatts" to 80, "stiffness" to 9.5, "elevation" to -1.5, "tempC" to -3.25, "airWatts" to 4), parsed)
+        // Whole units for the file, as the field of Stryd on a watch writes them.
+        assertEquals(StrydMetrics(245, 6.3, 80, 9.5, 4, 60, -3, 7), readings.take().stryd)
+        // Short or unknown packets keep the header, the log has their bytes.
+        assertEquals(mapOf("header" to 50), readings.packet(BleUuids.STRYD_METRICS, packet.copyOf(19)))
+        assertEquals(mapOf("header" to 54), readings.packet(BleUuids.STRYD_METRICS, bytes(54, 1)))
+        assertTrue(readings.packet(BleUuids.STRYD_METRICS, bytes()).isEmpty())
+    }
 }

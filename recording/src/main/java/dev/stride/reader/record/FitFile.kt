@@ -33,7 +33,20 @@ data class FitRecord(
     val cadence: Int? = null,
     val power: Int? = null,
     val temperatureC: Int? = null,
-    val fileOffset: Long = -1L
+    val fileOffset: Long = -1L,
+    val stryd: StrydMetrics? = null
+)
+
+/** What a Stryd pod measures besides speed, cadence and power. */
+data class StrydMetrics(
+    val groundTimeMs: Int? = null,
+    val oscillationCm: Double? = null,
+    val formWatts: Int? = null,
+    val stiffness: Double? = null,
+    val airWatts: Int? = null,
+    val humidity: Int? = null,
+    val temperatureC: Int? = null,
+    val impact: Int? = null
 )
 
 /**
@@ -123,6 +136,7 @@ internal object FitProtocol {
     const val PROFILE_VERSION = 2132
     const val FIT_EPOCH_UNIX_SECONDS = 631065600L
     const val RECORD_DATA_SIZE = 30
+    const val STRYD_DATA_SIZE = RECORD_DATA_SIZE + 4 + 12
 
     private val CRC_TABLE = intArrayOf(
         0x0000, 0xCC01, 0xD801, 0x1400, 0xF001, 0x3C00, 0x2800, 0xE401,
@@ -185,6 +199,25 @@ private val RECORD_FIELDS = listOf(
     FitFieldDef(13, 1, 0x01)
 )
 
+// Ground time and oscillation have standard fields, as cadence does.
+private val STRYD_RECORD_FIELDS = RECORD_FIELDS + listOf(FitFieldDef(41, 2, 0x84), FitFieldDef(39, 2, 0x84))
+
+private class StrydField(val num: Int, val size: Int, val baseType: Int, val title: String, val units: String, val native: Int = 0xFF)
+
+// The rest goes where the Connect IQ field of Stryd puts it on a watch: its application id, field numbers, types
+// and names, read from a file of a Forerunner 965. See docs/stryd.md.
+private val STRYD_APP_ID = "18fb2cf01a4b430dad66988c847421f4".chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+private const val STRYD_APP_VERSION = 165
+private val STRYD_FIELDS = listOf(
+    StrydField(0, 2, 0x84, "Power", "Watts", native = 7),
+    StrydField(8, 2, 0x84, "Form Power", "Watts"),
+    StrydField(9, 4, 0x88, "Leg Spring Stiffness", "kN/m"),
+    StrydField(11, 1, 0x02, "Air Power", "Watts"),
+    StrydField(15, 1, 0x02, "Stryd Humidity", "%"),
+    StrydField(16, 1, 0x01, "Stryd Temperature", "c", native = 13),
+    StrydField(24, 1, 0x02, "Impact Loading Rate", "bw/sec")
+)
+
 private val LAP_FIELDS = listOf(
     FitFieldDef(253, 4, 0x86),
     FitFieldDef(2, 4, 0x86),
@@ -197,6 +230,8 @@ private val LAP_FIELDS = listOf(
     FitFieldDef(20, 2, 0x84),
     FitFieldDef(21, 2, 0x84),
     FitFieldDef(22, 2, 0x84),
+    FitFieldDef(79, 2, 0x84),
+    FitFieldDef(77, 2, 0x84),
     FitFieldDef(0, 1, 0x00),
     FitFieldDef(1, 1, 0x00),
     FitFieldDef(15, 1, 0x02),
@@ -219,6 +254,8 @@ private val SESSION_FIELDS = listOf(
     FitFieldDef(23, 2, 0x84),
     FitFieldDef(25, 2, 0x84),
     FitFieldDef(26, 2, 0x84),
+    FitFieldDef(91, 2, 0x84),
+    FitFieldDef(89, 2, 0x84),
     FitFieldDef(0, 1, 0x00),
     FitFieldDef(1, 1, 0x00),
     FitFieldDef(5, 1, 0x00),
@@ -256,6 +293,8 @@ class FitWriter(
     private var climb = ClimbCounter()
     private val timer = FitTimer(resumeFrom?.timerMs ?: 0L)
     private val crc = RunningCrc(channel)
+    // Written before the first record that needs it: a file without a pod has no fields of Stryd.
+    private var strydDefined = false
 
     init {
         if (resumeFrom != null) {
@@ -300,12 +339,14 @@ class FitWriter(
 
     fun appendRecord(record: FitRecord): FitRecord {
         val offset = dataEndOffset
-        val saved = record.copy(fileOffset = offset)
-        val bytes = encodeRecord(saved)
+        val definitions = if (record.stryd != null && !strydDefined) strydDefinitions() else ByteArray(0)
+        val saved = record.copy(fileOffset = offset + definitions.size)
+        val bytes = definitions + encodeRecord(saved)
         channel.position(offset)
         writeFully(bytes)
         // Counted only once it is in the file: a full disk fails above and leaves the writer as it was.
         dataEndOffset = offset + bytes.size
+        if (record.stryd != null) strydDefined = true
         climb.add(record.altitudeMeters)
         records.add(saved)
         syncHeaderAndTrailerCrc(flush = false)
@@ -318,7 +359,8 @@ class FitWriter(
         // The filter counts one more after a point that could not be written.
         if (existing.timestampMs != updated.timestampMs) return
         if (existing.fileOffset < FitProtocol.HEADER_SIZE) return
-        val replacement = updated.copy(fileOffset = existing.fileOffset)
+        // The metrics decide the size of the record, so they stay.
+        val replacement = updated.copy(fileOffset = existing.fileOffset, stryd = existing.stryd)
         val bytes = encodeRecord(replacement)
         crc.changedAt(existing.fileOffset)
         channel.position(existing.fileOffset)
@@ -369,6 +411,8 @@ class FitWriter(
         val avgPwr = if (pwrs.isNotEmpty()) pwrs.average().roundToInt() else 0xFFFF
         val maxPwr = pwrs.maxOrNull() ?: 0xFFFF
         val avgTemp = if (temps.isNotEmpty()) temps.average().roundToInt() else 0x7F
+        val avgGround = tenths(records.mapNotNull { it.stryd?.groundTimeMs?.takeIf { ms -> ms > 0 } }.average())
+        val avgOscillation = tenths(records.mapNotNull { it.stryd?.oscillationCm?.takeIf { cm -> cm > 0.0 } }.average() * 10.0)
 
         writeDefinition(3, 19, LAP_FIELDS)
         writeLapData(
@@ -376,6 +420,7 @@ class FitWriter(
             avgSpeed, maxSpeed, avgPwr, maxPwr,
             climb.ascentMeters.roundToInt().coerceIn(0, 65534),
             climb.descentMeters.roundToInt().coerceIn(0, 65534),
+            avgGround, avgOscillation,
             avgHr, maxHr, avgCad, sport.fitSport
         )
 
@@ -385,6 +430,7 @@ class FitWriter(
             avgSpeed, maxSpeed, avgPwr, maxPwr,
             climb.ascentMeters.roundToInt().coerceIn(0, 65534),
             climb.descentMeters.roundToInt().coerceIn(0, 65534),
+            avgGround, avgOscillation,
             sport.fitSport, avgHr, maxHr, avgCad, avgTemp
         )
 
@@ -423,8 +469,15 @@ class FitWriter(
     }
 
     private fun writeDefinition(localNum: Int, globalMesgNum: Int, fields: List<FitFieldDef>) {
-        val buf = ByteBuffer.allocate(6 + fields.size * 3).order(ByteOrder.LITTLE_ENDIAN)
-        buf.put((0x40 or (localNum and 0x0F)).toByte())
+        val arr = definition(localNum, globalMesgNum, fields)
+        writeFully(arr)
+        dataEndOffset += arr.size
+    }
+
+    private fun definition(localNum: Int, globalMesgNum: Int, fields: List<FitFieldDef>, developer: List<StrydField> = emptyList()): ByteArray {
+        val developerSize = if (developer.isEmpty()) 0 else 1 + developer.size * 3
+        val buf = ByteBuffer.allocate(6 + fields.size * 3 + developerSize).order(ByteOrder.LITTLE_ENDIAN)
+        buf.put((0x40 or (if (developer.isEmpty()) 0 else 0x20) or (localNum and 0x0F)).toByte())
         buf.put(0) // reserved
         buf.put(0) // little-endian
         buf.putShort(globalMesgNum.toShort())
@@ -434,10 +487,34 @@ class FitWriter(
             buf.put(f.size.toByte())
             buf.put(f.baseType.toByte())
         }
-        val arr = buf.array()
-        writeFully(arr)
-        dataEndOffset += arr.size
+        if (developer.isNotEmpty()) buf.put(developer.size.toByte())
+        for (f in developer) {
+            buf.put(f.num.toByte())
+            buf.put(f.size.toByte())
+            buf.put(0) // developer_data_index
+        }
+        return buf.array()
     }
+
+    /** developer_data_id, a field_description of every field and the definition of the record that has them. */
+    private fun strydDefinitions(): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        out.write(definition(8, 207, listOf(FitFieldDef(1, 16, 0x0D), FitFieldDef(4, 4, 0x86), FitFieldDef(3, 1, 0x02))))
+        out.write(ByteBuffer.allocate(22).order(ByteOrder.LITTLE_ENDIAN)
+            .put(8).put(STRYD_APP_ID).putInt(STRYD_APP_VERSION).put(0).array())
+        out.write(definition(9, 206, listOf(FitFieldDef(3, NAME_SIZE, 0x07), FitFieldDef(8, UNITS_SIZE, 0x07),
+            FitFieldDef(14, 2, 0x84), FitFieldDef(0, 1, 0x02), FitFieldDef(1, 1, 0x02), FitFieldDef(2, 1, 0x02),
+            FitFieldDef(15, 1, 0x02))))
+        for (f in STRYD_FIELDS) {
+            out.write(ByteBuffer.allocate(7 + NAME_SIZE + UNITS_SIZE).order(ByteOrder.LITTLE_ENDIAN)
+                .put(9).put(f.title.toByteArray().copyOf(NAME_SIZE)).put(f.units.toByteArray().copyOf(UNITS_SIZE))
+                .putShort(20).put(0).put(f.num.toByte()).put(f.baseType.toByte()).put(f.native.toByte()).array())
+        }
+        out.write(definition(7, 20, STRYD_RECORD_FIELDS, STRYD_FIELDS))
+        return out.toByteArray()
+    }
+
+    private fun java.io.ByteArrayOutputStream.write(bytes: ByteArray) = write(bytes, 0, bytes.size)
 
     private fun writeFileIdData(timeMs: Long) {
         val buf = ByteBuffer.allocate(14).order(ByteOrder.LITTLE_ENDIAN)
@@ -472,8 +549,10 @@ class FitWriter(
     }
 
     private fun encodeRecord(r: FitRecord): ByteArray {
-        val buf = ByteBuffer.allocate(FitProtocol.RECORD_DATA_SIZE).order(ByteOrder.LITTLE_ENDIAN)
-        buf.put(0x02.toByte()) // local 2
+        val stryd = r.stryd
+        val buf = ByteBuffer.allocate(if (stryd == null) FitProtocol.RECORD_DATA_SIZE else FitProtocol.STRYD_DATA_SIZE)
+            .order(ByteOrder.LITTLE_ENDIAN)
+        buf.put(if (stryd == null) 2 else 7) // local type
         buf.putInt(FitProtocol.toFitTimestamp(r.timestampMs).toInt())
         buf.putInt(FitProtocol.toSemicircles(r.lat))
         buf.putInt(FitProtocol.toSemicircles(r.lon))
@@ -486,15 +565,31 @@ class FitWriter(
         buf.put((r.heartRate?.coerceIn(0, 254) ?: 0xFF).toByte())
         buf.put((r.cadence?.coerceIn(0, 254) ?: 0xFF).toByte())
         buf.put((r.temperatureC?.coerceIn(-127, 126) ?: 0x7F).toByte())
+        if (stryd != null) {
+            // A foot that stands has neither; the standard fields leave that out, as the watch does.
+            buf.putShort(tenths(stryd.groundTimeMs?.takeIf { it > 0 }?.toDouble()).toShort())
+            buf.putShort(tenths(stryd.oscillationCm?.takeIf { it > 0.0 }?.times(10.0)).toShort())
+            buf.putShort((r.power?.coerceIn(0, 65534) ?: 0xFFFF).toShort())
+            buf.putShort((stryd.formWatts?.coerceIn(0, 65534) ?: 0xFFFF).toShort())
+            if (stryd.stiffness != null) buf.putFloat(stryd.stiffness.toFloat()) else buf.putInt(-1)
+            buf.put((stryd.airWatts?.coerceIn(0, 254) ?: 0xFF).toByte())
+            buf.put((stryd.humidity?.coerceIn(0, 254) ?: 0xFF).toByte())
+            buf.put((stryd.temperatureC?.coerceIn(-127, 126) ?: 0x7F).toByte())
+            buf.put((stryd.impact?.coerceIn(0, 254) ?: 0xFF).toByte())
+        }
         return buf.array()
     }
+
+    // The standard fields keep ms and mm in tenths.
+    private fun tenths(value: Double?) =
+        if (value == null || value.isNaN()) 0xFFFF else (value * 10.0).roundToInt().coerceIn(0, 65534)
 
     private fun writeLapData(
         endMs: Long, startMs: Long, elapsedMs: Long, timerMs: Long, distM: Double,
         avgSpd: Double, maxSpd: Double, avgPwr: Int, maxPwr: Int,
-        ascent: Int, descent: Int, avgHr: Int, maxHr: Int, avgCad: Int, fitSport: Int
+        ascent: Int, descent: Int, avgGround: Int, avgOscillation: Int, avgHr: Int, maxHr: Int, avgCad: Int, fitSport: Int
     ) {
-        val buf = ByteBuffer.allocate(43).order(ByteOrder.LITTLE_ENDIAN)
+        val buf = ByteBuffer.allocate(47).order(ByteOrder.LITTLE_ENDIAN)
         buf.put(0x03.toByte())
         buf.putInt(FitProtocol.toFitTimestamp(endMs).toInt())
         buf.putInt(FitProtocol.toFitTimestamp(startMs).toInt())
@@ -507,6 +602,8 @@ class FitWriter(
         buf.putShort(maxPwr.toShort())
         buf.putShort(ascent.toShort())
         buf.putShort(descent.toShort())
+        buf.putShort(avgGround.toShort())
+        buf.putShort(avgOscillation.toShort())
         buf.put(9.toByte()) // lap
         buf.put(1.toByte()) // stop
         buf.put(avgHr.toByte())
@@ -521,9 +618,9 @@ class FitWriter(
     private fun writeSessionData(
         endMs: Long, startMs: Long, elapsedMs: Long, timerMs: Long, distM: Double,
         avgSpd: Double, maxSpd: Double, avgPwr: Int, maxPwr: Int,
-        ascent: Int, descent: Int, fitSport: Int, avgHr: Int, maxHr: Int, avgCad: Int, avgTemp: Int
+        ascent: Int, descent: Int, avgGround: Int, avgOscillation: Int, fitSport: Int, avgHr: Int, maxHr: Int, avgCad: Int, avgTemp: Int
     ) {
-        val buf = ByteBuffer.allocate(49).order(ByteOrder.LITTLE_ENDIAN)
+        val buf = ByteBuffer.allocate(53).order(ByteOrder.LITTLE_ENDIAN)
         buf.put(0x04.toByte())
         buf.putInt(FitProtocol.toFitTimestamp(endMs).toInt())
         buf.putInt(FitProtocol.toFitTimestamp(startMs).toInt())
@@ -538,6 +635,8 @@ class FitWriter(
         buf.putShort(descent.toShort())
         buf.putShort(0.toShort()) // first_lap_index
         buf.putShort(1.toShort()) // num_laps
+        buf.putShort(avgGround.toShort())
+        buf.putShort(avgOscillation.toShort())
         buf.put(9.toByte()) // lap
         buf.put(1.toByte()) // stop
         buf.put(fitSport.toByte())
@@ -570,6 +669,11 @@ class FitWriter(
         while (buf.hasRemaining()) {
             channel.write(buf)
         }
+    }
+
+    private companion object {
+        const val NAME_SIZE = 24
+        const val UNITS_SIZE = 8
     }
 }
 
@@ -619,8 +723,9 @@ internal class RunningCrc(private val channel: FileChannel) {
  * so we can resume appending to it or inspect its contents in tests/probes.
  */
 object FitReader {
-    private data class Def(val globalMesg: Int, val arch: Int, val fields: List<FitFieldDef>) {
-        val dataSize get() = fields.sumOf { it.size }
+    // Developer fields follow the standard ones. The only developer in our files is Stryd.
+    private data class Def(val globalMesg: Int, val arch: Int, val fields: List<FitFieldDef>, val developer: List<FitFieldDef>) {
+        val dataSize get() = fields.sumOf { it.size } + developer.sumOf { it.size }
     }
 
     fun read(channel: FileChannel, fileName: String? = null): FitSummary {
@@ -699,11 +804,20 @@ object FitReader {
                     val base = all[pos++].toInt() and 0xFF
                     fields.add(FitFieldDef(num, fSize, base))
                 }
-                if (hasDev || arch != 0 || global !in setOf(0, 12, 18, 19, 20, 21, 34)) {
+                val developer = ArrayList<FitFieldDef>()
+                if (hasDev) {
+                    val count = if (pos < expectedEnd) all[pos++].toInt() and 0xFF else -1
+                    if (count < 0 || pos + count * 3 > expectedEnd) { pos = msgStart; break }
+                    repeat(count) {
+                        developer.add(FitFieldDef(all[pos].toInt() and 0xFF, all[pos + 1].toInt() and 0xFF, 0))
+                        pos += 3
+                    }
+                }
+                if (hasDev && global != 20 || arch != 0 || global !in setOf(0, 12, 18, 19, 20, 21, 34, 206, 207)) {
                     status = FitReadStatus.UNSUPPORTED
                     break
                 }
-                defs[local] = Def(global, arch, fields)
+                defs[local] = Def(global, arch, fields, developer)
                 if (global in setOf(18, 19, 34)) {
                     wasFinalized = true
                 } else if (!wasFinalized) {
@@ -760,6 +874,8 @@ object FitReader {
                         var hr: Int? = null
                         var cad: Int? = null
                         var temp: Int? = null
+                        var ground: Int? = null
+                        var oscillation: Double? = null
                         var off = 0
                         for (f in def.fields) {
                             when (f.num) {
@@ -800,11 +916,37 @@ object FitReader {
                                     val raw = dataBuf.get(off).toInt()
                                     if (raw != 0x7F) temp = raw
                                 }
+                                41 -> if (f.size == 2) {
+                                    val raw = dataBuf.getShort(off).toInt() and 0xFFFF
+                                    if (raw != 0xFFFF) ground = (raw / 10.0).roundToInt()
+                                }
+                                39 -> if (f.size == 2) {
+                                    val raw = dataBuf.getShort(off).toInt() and 0xFFFF
+                                    if (raw != 0xFFFF) oscillation = raw / 100.0
+                                }
                             }
                             off += f.size
                         }
+                        // Null only for a record without these fields: the writer tells the two sizes apart by it.
+                        val stryd = if (def.developer.isEmpty()) null else {
+                            var metrics = StrydMetrics(groundTimeMs = ground, oscillationCm = oscillation)
+                            for (f in def.developer) {
+                                val u8 = if (f.size == 1) (dataBuf.get(off).toInt() and 0xFF).takeIf { it != 0xFF } else null
+                                metrics = when {
+                                    f.num == 8 && f.size == 2 -> metrics.copy(formWatts = (dataBuf.getShort(off).toInt() and 0xFFFF).takeIf { it != 0xFFFF })
+                                    f.num == 9 && f.size == 4 -> metrics.copy(stiffness = dataBuf.getFloat(off).takeIf { !it.isNaN() }?.toDouble())
+                                    f.num == 11 -> metrics.copy(airWatts = u8)
+                                    f.num == 15 -> metrics.copy(humidity = u8)
+                                    f.num == 16 && f.size == 1 -> metrics.copy(temperatureC = dataBuf.get(off).toInt().takeIf { it != 0x7F })
+                                    f.num == 24 -> metrics.copy(impact = u8)
+                                    else -> metrics
+                                }
+                                off += f.size
+                            }
+                            metrics
+                        }
                         if (!lat.isNaN() && !lon.isNaN()) {
-                            records.add(FitRecord(ts, lat, lon, alt, dist, spd, hr, cad, pwr, temp, msgStart.toLong()))
+                            records.add(FitRecord(ts, lat, lon, alt, dist, spd, hr, cad, pwr, temp, msgStart.toLong(), stryd))
                         } else status = FitReadStatus.UNSUPPORTED
                     }
                     18, 19 -> { // session or lap

@@ -237,6 +237,7 @@ class TrackRecorderService : Service(), RecordingSession.Host {
             resumedRecords = opened.resumed?.records?.size ?: 0,
             resumedDistanceM = opened.resumed?.totalDistanceMeters ?: 0.0
         )
+        if (BuildConfig.DEBUG) ble.openLinks().forEach { log?.logBleEvent(it) }
     }
 
     // The foreground service, GPS and the sensors stay on during a pause.
