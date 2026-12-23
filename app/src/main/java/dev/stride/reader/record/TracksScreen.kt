@@ -1,22 +1,48 @@
 package dev.stride.reader.record
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.stride.reader.Orange
@@ -26,62 +52,18 @@ import dev.stride.reader.TimelineState
 import dev.stride.reader.TopBar
 import dev.stride.reader.geoPoint
 import dev.stride.reader.localized
+import dev.stride.reader.map.HighlightBlue
 import dev.stride.reader.map.RouteMap
 import dev.stride.reader.map.rememberTileSource
 import dev.stride.reader.upload.UploadUiState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
-
-internal data class RunSplit(val lap: Int, val durationMs: Long)
-
-internal fun FitSummary.activeRecords(): List<FitRecord> {
-    if (timerEvents.isEmpty()) return records
-    val timer = FitTimer()
-    var next = 0
-    var prev: Long? = null
-    return records.map { point ->
-        while (next < timerEvents.size && timerEvents[next].timeMs <= point.timestampMs) {
-            val event = timerEvents[next++]
-            timer.event(event.timeMs, event.start, prev)
-        }
-        prev = point.timestampMs
-        point.copy(timestampMs = timer.value(point.timestampMs))
-    }
-}
-
-internal fun computeRunSplits(records: List<FitRecord>, splitMeters: Double = 1000.0): List<RunSplit> {
-    if (records.size < 2) return emptyList()
-    val splits = mutableListOf<RunSplit>()
-    var lapNum = 1
-    var nextTarget = splitMeters
-    var lapStartMs = records.first().timestampMs
-
-    for (i in 1 until records.size) {
-        val prev = records[i - 1]
-        val curr = records[i]
-        while (curr.distanceMeters >= nextTarget && curr.distanceMeters > prev.distanceMeters) {
-            val frac = ((nextTarget - prev.distanceMeters) / (curr.distanceMeters - prev.distanceMeters))
-                .coerceIn(0.0, 1.0)
-            val crossMs = prev.timestampMs + ((curr.timestampMs - prev.timestampMs) * frac).toLong()
-            splits.add(RunSplit(lapNum, (crossMs - lapStartMs).coerceAtLeast(0L)))
-            lapNum++
-            lapStartMs = crossMs
-            nextTarget += splitMeters
-        }
-    }
-    val totalDist = records.last().distanceMeters
-    val lastMs = records.last().timestampMs
-    val remDist = totalDist - (nextTarget - splitMeters)
-    if (splits.isEmpty() || remDist >= 10.0) {
-        splits.add(RunSplit(lapNum, (lastMs - lapStartMs).coerceAtLeast(0L)))
-    }
-    return splits
-}
 
 @Composable
 internal fun TracksScreen(timeline: TimelineState) {
@@ -92,6 +74,14 @@ internal fun TracksScreen(timeline: TimelineState) {
     var selectedRef by remember { mutableStateOf<FitFileRef?>(null) }
     var selectedSummary by remember { mutableStateOf<FitSummary?>(null) }
     var loadError by remember { mutableStateOf<String?>(null) }
+    val shown = files.filter { it.uploadKey !in timeline.trackDeletion.hidden }
+    val deletion = remember(context) {
+        val app = context.applicationContext
+        object : TrackDeletion.Files {
+            override suspend fun busy(ref: FitFileRef) = TrackRecorder.uses(app, ref)
+            override suspend fun delete(ref: FitFileRef) = TrackRecorder.delete(app, ref)
+        }
+    }
     fun startUpload(ref: FitFileRef) = timeline.uploads.start(ref.uploadFile(context))
 
     LaunchedEffect(Unit) {
@@ -147,7 +137,7 @@ internal fun TracksScreen(timeline: TimelineState) {
                         loadingList -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             CircularProgressIndicator(color = Orange)
                         }
-                        files.isEmpty() -> Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                        shown.isEmpty() -> Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
                             Text(
                                 stringResource(R.string.tracks_empty),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -156,54 +146,59 @@ internal fun TracksScreen(timeline: TimelineState) {
                         else -> {
                             val dateFmt = remember { SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault()) }
                             LazyColumn(Modifier.fillMaxSize()) {
-                                items(files, key = { it.uploadKey }) { ref ->
+                                items(shown, key = { it.uploadKey }) { ref ->
                                     val upState = timeline.uploads[ref.uploadKey]
-                                    Row(
-                                        Modifier.fillMaxWidth()
-                                            .clickable { selectedRef = ref }
-                                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                                        verticalAlignment = Alignment.CenterVertically
+                                    SwipeToDelete(
+                                        enabled = upState !is UploadUiState.Uploading,
+                                        onDelete = { timeline.trackDeletion.delete(ref, deletion) }
                                     ) {
-                                        Icon(
-                                            painterResource(R.drawable.ic_folded_map),
-                                            contentDescription = null,
-                                            modifier = Modifier.size(24.dp),
-                                            tint = Orange
-                                        )
-                                        Spacer(Modifier.width(12.dp))
-                                        Column(Modifier.weight(1f)) {
-                                            Text(
-                                                ref.displayName,
-                                                fontWeight = FontWeight.Medium,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
+                                        Row(
+                                            Modifier.fillMaxWidth()
+                                                .clickable { selectedRef = ref }
+                                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(
+                                                painterResource(R.drawable.ic_folded_map),
+                                                contentDescription = null,
+                                                modifier = Modifier.size(24.dp),
+                                                tint = Orange
                                             )
-                                            Text(
-                                                stringResource(R.string.track_date_size, dateFmt.format(Date(ref.modifiedMs)), (ref.sizeBytes / 1024).coerceAtLeast(1)),
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                            when (upState) {
-                                                is UploadUiState.Uploaded -> Text(
-                                                    stringResource(R.string.track_uploaded, upState.activityId),
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = Orange,
+                                            Spacer(Modifier.width(12.dp))
+                                            Column(Modifier.weight(1f)) {
+                                                Text(
+                                                    ref.displayName,
+                                                    fontWeight = FontWeight.Medium,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis
                                                 )
-                                                is UploadUiState.Failed -> Text(
-                                                    upState.message,
+                                                Text(
+                                                    stringResource(R.string.track_date_size, dateFmt.format(Date(ref.modifiedMs)), (ref.sizeBytes / 1024).coerceAtLeast(1)),
                                                     style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.error,
-                                                    maxLines = 2,
-                                                    overflow = TextOverflow.Ellipsis
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
-                                                else -> Unit
+                                                when (upState) {
+                                                    is UploadUiState.Uploaded -> Text(
+                                                        stringResource(R.string.track_uploaded, upState.activityId),
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = Orange,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    is UploadUiState.Failed -> Text(
+                                                        upState.message,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.error,
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    else -> Unit
+                                                }
                                             }
-                                        }
-                                        UploadIconButton(upState, onClick = { startUpload(ref) })
-                                        IconButton(onClick = { FitStorage.share(context, ref) }) {
-                                            Icon(Icons.Default.Share, contentDescription = stringResource(R.string.share_fit))
+                                            UploadIconButton(upState, onClick = { startUpload(ref) })
+                                            IconButton(onClick = { FitStorage.share(context, ref) }) {
+                                                Icon(Icons.Default.Share, contentDescription = stringResource(R.string.share_fit))
+                                            }
                                         }
                                     }
                                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
@@ -272,32 +267,43 @@ private fun TrackDetailContent(
                 else -> {
                     val mapPoints = remember(summary) { summary.records.filter { it.hasPosition }.map { geoPoint(it.lat, it.lon) } }
                     val route = remember(mapPoints) { Route(listOf(mapPoints)) }
-                    val splits = remember(summary) {
-                        if (summary.sport == WorkoutSport.RUN && summary.totalDistanceMeters > 0) computeRunSplits(summary.activeRecords()) else emptyList()
+                    // The laps are cut when the recording is finished; the screen only shows them.
+                    val laps = if (summary.sport == WorkoutSport.RUN) summary.laps else emptyList()
+                    var selected by remember(summary) { mutableStateOf<Int?>(null) }
+                    val highlight = remember(summary, selected) {
+                        selected?.let { lapPath(summary.records, laps[it]).map { (lat, lon) -> geoPoint(lat, lon) } }
+                            ?.takeIf { it.size >= 2 }?.let { Route(listOf(it)) }
                     }
+                    var panelOpen by rememberSaveable { mutableStateOf(true) }
+                    var zoomToLap by rememberSaveable { mutableStateOf(false) }
+                    var panelSize by remember { mutableStateOf(IntSize.Zero) }
+                    var cardHeight by remember { mutableIntStateOf(0) }
+                    val density = LocalDensity.current.density.toDouble()
                     // A recording without GPS has only its numbers.
                     if (mapPoints.size >= 2) RouteMap(
                         route = route,
                         source = tileSource,
                         expand = null,
                         modifier = Modifier.fillMaxSize(),
-                        rotatable = true
+                        rotatable = true,
+                        highlight = highlight,
+                        focusRoute = highlight.takeIf { zoomToLap },
+                        focusAreas = lapAreas(panelOpen, panelSize.width / density, panelSize.height / density, cardHeight / density)
                     )
 
                     // Top statistics overlay
                     TrackStatsCard(
                         summary = summary,
-                        modifier = Modifier.align(Alignment.TopCenter).padding(10.dp).fillMaxWidth()
+                        modifier = Modifier.align(Alignment.TopCenter).onSizeChanged { cardHeight = it.height }
+                            .padding(10.dp).fillMaxWidth()
                     )
 
-                    // Bottom-left splits overlay for Running (12 rows visible, smooth scroll if more)
-                    if (summary.sport == WorkoutSport.RUN && splits.isNotEmpty()) {
-                        RunSplitsOverlay(
-                            splits = splits,
-                            modifier = Modifier
-                                .align(Alignment.BottomStart)
-                                .padding(start = 10.dp, bottom = 36.dp)
-                        )
+                    if (laps.isNotEmpty()) {
+                        LapsPanel(laps, selected, onSelect = { selected = it },
+                            open = panelOpen, onOpen = { panelOpen = it },
+                            // Without a track there is nothing to zoom.
+                            zoom = zoomToLap.takeIf { mapPoints.size >= 2 }, onZoom = { zoomToLap = it },
+                            onSize = { panelSize = it }, modifier = Modifier.align(Alignment.BottomStart))
                     }
                 }
             }
@@ -360,42 +366,129 @@ private fun StatCell(label: String, value: String) {
     }
 }
 
+/** The laps of the file: a tap on one marks it on the map, the icon puts the panel away behind the left edge. */
 @Composable
-private fun RunSplitsOverlay(splits: List<RunSplit>, modifier: Modifier = Modifier) {
-    val rowHeight = 22.dp
-    val headerHeight = 24.dp
-    val maxListHeight = rowHeight * 12
+private fun LapsPanel(laps: List<FitLap>, selected: Int?, onSelect: (Int?) -> Unit, open: Boolean, onOpen: (Boolean) -> Unit,
+                      zoom: Boolean?, onZoom: (Boolean) -> Unit, onSize: (IntSize) -> Unit, modifier: Modifier = Modifier) {
+    Box(modifier, contentAlignment = Alignment.BottomStart) {
+        AnimatedVisibility(open, enter = slideInHorizontally { -it } + fadeIn(), exit = slideOutHorizontally { -it } + fadeOut()) {
+            LapsTable(laps, selected, onSelect, zoom, onZoom, onCollapse = { onOpen(false) },
+                Modifier.onSizeChanged(onSize).padding(start = 10.dp))
+        }
+        AnimatedVisibility(!open, enter = slideInHorizontally { -it } + fadeIn(), exit = slideOutHorizontally { -it } + fadeOut()) {
+            val label = stringResource(R.string.splits_expand)
+            Surface(
+                onClick = { onOpen(true) },
+                // The edge also belongs to the system gesture "back".
+                modifier = Modifier.padding(bottom = 36.dp).systemGestureExclusion().size(width = 40.dp, height = 60.dp)
+                    .draggable(rememberDraggableState { if (it > 0) onOpen(true) }, Orientation.Horizontal)
+                    .semantics { contentDescription = label },
+                shape = RoundedCornerShape(topEnd = 14.dp, bottomEnd = 14.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                shadowElevation = 3.dp
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    SidePanelIcon(if (selected != null) HighlightBlue else Orange, opens = true, Modifier.size(22.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LapsTable(laps: List<FitLap>, selected: Int?, onSelect: (Int?) -> Unit,
+                      zoom: Boolean?, onZoom: (Boolean) -> Unit, onCollapse: () -> Unit, modifier: Modifier) {
+    val rowHeight = 28.dp
+    val hasHeart = laps.any { it.heartRate != null }
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    @Composable
+    fun RowScope.Cell(text: String, weight: Float, header: Boolean = false, end: Boolean = true) = Text(
+        text, Modifier.weight(weight), maxLines = 1, textAlign = if (end) TextAlign.End else TextAlign.Start,
+        fontSize = if (header) 11.sp else 13.sp, fontWeight = if (header) FontWeight.Bold else FontWeight.Medium,
+        color = if (header) muted else LocalContentColor.current
+    )
     Surface(
-        modifier = modifier.width(142.dp),
-        shape = RoundedCornerShape(12.dp),
+        modifier = modifier.width(if (hasHeart) 184.dp else 156.dp),
+        // The panel stands on the lower edge of the map.
+        shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp),
         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
         shadowElevation = 3.dp
     ) {
-        Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
-            Row(
-                Modifier.fillMaxWidth().height(headerHeight),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(stringResource(R.string.lap), fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(stringResource(R.string.time), fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Column(Modifier.padding(bottom = 6.dp)) {
+            Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(stringResource(R.string.splits), Modifier.weight(1f), fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                if (zoom != null) {
+                    val zoomLabel = stringResource(R.string.splits_zoom)
+                    IconToggleButton(zoom, onZoom, Modifier.size(36.dp, 40.dp).semantics { contentDescription = zoomLabel }) {
+                        Box(Modifier.size(28.dp).background(if (zoom) Orange else Color.Transparent, CircleShape), contentAlignment = Alignment.Center) {
+                            FocusIcon(if (zoom) Color.White else Orange, Modifier.size(20.dp))
+                        }
+                    }
+                }
+                val label = stringResource(R.string.splits_collapse)
+                IconButton(onCollapse, Modifier.size(40.dp).semantics { contentDescription = label }) {
+                    SidePanelIcon(Orange, opens = false, Modifier.size(22.dp))
+                }
+            }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 4.dp)) {
+                Cell(stringResource(R.string.lap), 1f, header = true, end = false)
+                Cell(stringResource(R.string.time), 1.3f, header = true)
+                if (hasHeart) Cell(stringResource(R.string.heart_rate), 1.2f, header = true)
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-            LazyColumn(
-                Modifier.fillMaxWidth().heightIn(max = maxListHeight)
-            ) {
-                items(splits, key = { it.lap }) { split ->
+            // 12 laps are visible, the rest scrolls.
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = rowHeight * 12)) {
+                itemsIndexed(laps) { index, lap ->
+                    val marked = index == selected
                     Row(
-                        Modifier.fillMaxWidth().height(rowHeight),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        Modifier.fillMaxWidth().height(rowHeight)
+                            .background(if (marked) HighlightBlue.copy(alpha = 0.28f) else Color.Transparent)
+                            .selectable(marked) { onSelect(if (marked) null else index) }
+                            .padding(horizontal = 12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("${split.lap}", fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                        Text(formatSplitClock(split.durationMs), fontSize = 12.sp)
+                        Cell("${index + 1}", 1f, end = false)
+                        Cell(formatSplitClock(lap.timerMs), 1.3f)
+                        if (hasHeart) Cell(lap.heartRate?.toString() ?: "—", 1.2f)
                     }
                 }
             }
         }
+    }
+}
+
+/** A row that a swipe to the right deletes, as in a mail client. */
+@Composable
+private fun SwipeToDelete(enabled: Boolean, onDelete: () -> Unit, content: @Composable () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val shift = remember { Animatable(0f) }
+    var width by remember { mutableIntStateOf(0) }
+    val delete by rememberUpdatedState(onDelete)
+    LaunchedEffect(enabled) { if (!enabled) shift.snapTo(0f) }
+    Box(
+        Modifier.fillMaxWidth().onSizeChanged { width = it.width }
+            .semantics {
+                if (enabled) customActions = listOf(CustomAccessibilityAction(localized(R.string.delete)) { delete(); true })
+            }
+            .draggable(rememberDraggableState { dx ->
+                scope.launch { shift.snapTo((shift.value + dx).coerceIn(0f, width.toFloat())) }
+            }, Orientation.Horizontal, enabled = enabled, onDragStopped = { velocity ->
+                if (shift.value > width * 0.35f && velocity > -1800f || shift.value > 0f && velocity > 1800f) {
+                    shift.animateTo(width.toFloat())
+                    delete()
+                } else shift.animateTo(0f)
+            })
+    ) {
+        if (shift.value > 0f) {
+            Row(
+                Modifier.matchParentSize().background(Color(0xFFB3261E)).padding(horizontal = 20.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Default.Delete, null, tint = Color.White)
+                Text(stringResource(R.string.delete), Modifier.padding(start = 8.dp), color = Color.White)
+            }
+        }
+        Box(Modifier.offset { IntOffset(shift.value.roundToInt(), 0) }.background(MaterialTheme.colorScheme.surface)) { content() }
     }
 }
 

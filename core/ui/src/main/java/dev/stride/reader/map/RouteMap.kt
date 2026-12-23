@@ -4,7 +4,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
@@ -22,7 +21,6 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -39,12 +37,12 @@ import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+val HighlightBlue = Color(0xFF1E73E8)
+
 private data class TileImage(val image: ImageBitmap? = null, val failed: Boolean = false)
 
 // Pictures of the base map. The map itself makes no requests.
 interface MapTiles {
-    // The provider decides the logo and the copyright line.
-    val mapy: Boolean
     suspend fun tile(tile: MapTile): ImageBitmap?
 }
 
@@ -87,6 +85,10 @@ fun RouteMap(route: Route?, source: MapTiles?, expand: (() -> Unit)?, modifier: 
                       state: MapState? = null,
                       overlay: MapOverlay? = null,
                       focusRoute: Route? = null,
+                      // The free parts of a map under panels. focusRoute goes to the one where it is larger.
+                      focusAreas: List<MapInsets> = emptyList(),
+                      // A part of the route drawn over it in blue.
+                      highlight: Route? = null,
                       cameraPosition: MutableState<Camera?>? = null,
                       onUserGesture: (() -> Unit)? = null,
                       onCenter: (() -> Unit)? = null,
@@ -94,7 +96,6 @@ fun RouteMap(route: Route?, source: MapTiles?, expand: (() -> Unit)?, modifier: 
                       belowCenterControls: @Composable ColumnScope.() -> Unit = {},
                       controls: @Composable ColumnScope.() -> Unit = {}) {
     val density = LocalDensity.current.density
-    val uri = LocalUriHandler.current
     BoxWithConstraints(modifier.clipToBounds().background(Color(0xFFE9E9E4))) {
         val width = constraints.maxWidth
         val height = constraints.maxHeight
@@ -104,9 +105,12 @@ fun RouteMap(route: Route?, source: MapTiles?, expand: (() -> Unit)?, modifier: 
         }
         // The fit follows the viewport size until the user moves the map, so a resize keeps their view.
         var moved by (state?.position ?: cameraPosition ?: remember(route) { mutableStateOf<Camera?>(null) })
-        LaunchedEffect(focusRoute, width, height, density) {
+        LaunchedEffect(focusRoute, focusAreas, width, height, density) {
             if (focusRoute != null && width > 0 && height > 0) {
-                moved = focusRoute.fit(width.toDouble() / density, height.toDouble() / density)
+                val w = width.toDouble() / density
+                val h = height.toDouble() / density
+                moved = if (focusAreas.isEmpty()) focusRoute.fit(w, h)
+                    else focusRoute.fitBeside(w, h, focusAreas, moved?.bearing ?: 0.0)
             }
         }
         val camera = moved ?: initial
@@ -189,20 +193,27 @@ fun RouteMap(route: Route?, source: MapTiles?, expand: (() -> Unit)?, modifier: 
                     }
                 }
                 if (route == null || routeLayer != null) return@Canvas
-                val path = Path()
-                for (line in route.segments) {
-                    var previous = project(line.first())
-                    path.moveTo(previous.x, previous.y)
-                    for (i in 1 until line.size) {
-                        val point = project(line[i])
-                        if (i != line.lastIndex && abs(point.x - previous.x) + abs(point.y - previous.y) < 1f) continue
-                        path.lineTo(point.x, point.y)
-                        previous = point
+                fun pathOf(route: Route) = Path().apply {
+                    for (line in route.segments) {
+                        var previous = project(line.first())
+                        moveTo(previous.x, previous.y)
+                        for (i in 1 until line.size) {
+                            val point = project(line[i])
+                            if (i != line.lastIndex && abs(point.x - previous.x) + abs(point.y - previous.y) < 1f) continue
+                            lineTo(point.x, point.y)
+                            previous = point
+                        }
                     }
                 }
+                val path = pathOf(route)
                 fun stroke(dp: Float) = Stroke(dp * density, cap = StrokeCap.Round, join = StrokeJoin.Round)
                 drawPath(path, Color.White, style = stroke(6f))
                 drawPath(path, Orange, style = stroke(3.5f))
+                highlight?.let {
+                    val part = pathOf(it)
+                    drawPath(part, Color.White, style = stroke(8f))
+                    drawPath(part, HighlightBlue, style = stroke(5f))
+                }
                 fun marker(point: MapPoint, color: Color) {
                     drawCircle(Color.White, 7.dp.toPx(), project(point))
                     drawCircle(color, 5.dp.toPx(), project(point))
@@ -228,16 +239,6 @@ fun RouteMap(route: Route?, source: MapTiles?, expand: (() -> Unit)?, modifier: 
                 TextButton(onClick = { retry++ }, modifier = Modifier.align(if (state == null && routeLayer == null) Alignment.TopStart else Alignment.CenterStart)
                     .padding(8.dp).background(Color.White, RoundedCornerShape(12.dp))) { Text(stringResource(R.string.ui_retry_map_download)) }
             }
-            if (source?.mapy == true) {
-                Image(painterResource(R.drawable.mapy_logo), "Mapy.com",
-                    Modifier.align(Alignment.BottomStart).padding(6.dp).size(96.dp, 32.dp)
-                        .clickable { uri.openUri("https://mapy.com/") })
-            }
-            if (source != null) Text(if (source.mapy) "© Seznam.cz a.s. and others" else "© OpenStreetMap contributors",
-                Modifier.align(Alignment.BottomEnd).fillMaxWidth(.62f).wrapContentWidth(Alignment.End)
-                .background(Color.White.copy(alpha = .92f)).clickable {
-                    uri.openUri(if (source.mapy) "https://api.mapy.com/copyright" else "https://www.openstreetmap.org/copyright")
-                }.padding(horizontal = 6.dp, vertical = 2.dp), color = Color.Black, fontSize = 11.sp, lineHeight = 14.sp)
         }
         Column(Modifier.align(Alignment.CenterEnd).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             controls()

@@ -27,7 +27,12 @@ data class ActiveRecording(
     val endMs: Long = 0L, val activeMs: Long = 0L, val smoothFrom: Int = 0,
     // Without GPS. Absent, that is false, in the marker of an earlier version.
     val indoor: Boolean = false
-)
+) {
+    /** Whether the recording still needs this file. */
+    fun uses(ref: FitFileRef) = (replaces + file).any {
+        it.name == ref.displayName || it.uri != null && it.uri == ref.uri?.toString()
+    }
+}
 
 class RecordingMarker(private val load: () -> String?, private val save: (String?) -> Unit) {
     @Synchronized fun read(): ActiveRecording? = try {

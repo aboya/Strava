@@ -163,6 +163,7 @@ internal suspend fun probe(arg: (String) -> String?): Map<String, Any?> {
         return trackCompareProbe(requireNotNull(probeAppContext), offset(), peer)
     }
     if (arg("cmd") == "tracksmooth") return trackSmoothProbe(requireNotNull(probeAppContext), offset(), arg("source") == "send")
+    if (arg("cmd") == "tracklaps") return trackLapsProbe(requireNotNull(probeAppContext), offset(), arg("source") == "send")
     if (arg("cmd") == "uploadtrack") return uploadTrackProbe(requireNotNull(probeAppContext), offset(), arg("source"))
     if (arg("cmd") == "manual") return manualProbe(arg("sports"), arg("source"))
     if (arg("cmd") == "profilesettings") return if (arg("source") == "send") settingsRoundTrip() else profileSettingsProbe()

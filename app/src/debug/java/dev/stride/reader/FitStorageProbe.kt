@@ -65,7 +65,9 @@ internal fun fitStorageProbe(context: Context): Map<String, Any> {
         val remaining = files()
         val published = remaining.single()
         val verified = FitStorage.openForAppend(context, published).use { FitReader.read(it.channel) }
-        return mapOf("failedFitPreserved" to failedSafely, "remaining" to remaining.size,
+        // The same deletion as the swipe on the screen of tracks.
+        FitStorage.delete(context, published)
+        return mapOf("trackDeleted" to files().isEmpty(), "failedFitPreserved" to failedSafely, "remaining" to remaining.size,
             "originalDeleted" to (published.uri != uri), "nameKept" to (published.displayName == name),
             "records" to verified.records.size, "timerMs" to verified.timerMs, "crcValid" to verified.crcValid)
     } finally {

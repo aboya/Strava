@@ -9,6 +9,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
 
@@ -90,6 +91,40 @@ internal fun ResumeLastIcon(color: Color, modifier: Modifier = Modifier) {
             close()
         }
         drawPath(play, color)
+    }
+}
+
+/** The ring with a dot of the map button that shows the whole route. */
+@Composable
+internal fun FocusIcon(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier) {
+        drawCircle(color, size.minDimension * 0.42f, style = Stroke(1.7.dp.toPx()))
+        drawCircle(color, size.minDimension * 0.2f, style = Stroke(1.7.dp.toPx()))
+    }
+}
+
+/** A window with rows in its side panel and an arrow the way the panel goes. */
+@Composable
+internal fun SidePanelIcon(color: Color, opens: Boolean, modifier: Modifier = Modifier) {
+    Canvas(modifier) {
+        val w = size.width
+        val h = size.height
+        val stroke = 1.7.dp.toPx()
+        val corner = CornerRadius(w * 0.18f)
+        drawRoundRect(color, Offset(w * 0.06f, h * 0.12f), Size(w * 0.88f, h * 0.76f), corner, style = Stroke(stroke))
+        val divider = w * 0.42f
+        drawLine(color, Offset(divider, h * 0.12f), Offset(divider, h * 0.88f), stroke)
+        for (y in listOf(0.34f, 0.50f, 0.66f)) {
+            drawLine(color, Offset(w * 0.19f, h * y), Offset(w * 0.30f, h * y), stroke, StrokeCap.Round)
+        }
+        val tip = if (opens) w * 0.76f else w * 0.60f
+        val back = if (opens) w * 0.62f else w * 0.74f
+        val arrow = Path().apply {
+            moveTo(back, h * 0.36f)
+            lineTo(tip, h * 0.50f)
+            lineTo(back, h * 0.64f)
+        }
+        drawPath(arrow, color, style = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
     }
 }
 

@@ -219,6 +219,12 @@ object FitStorage {
         }
     }
 
+    fun delete(context: Context, ref: FitFileRef) {
+        // An entry that is already gone is what was asked for.
+        if (ref.file != null) check(ref.file.delete() || !ref.file.exists())
+        else context.contentResolver.delete(requireNotNull(ref.uri), null, null)
+    }
+
     fun share(context: Context, ref: FitFileRef) {
         val uri = ref.uri ?: return
         val intent = Intent(Intent.ACTION_SEND).apply {

@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import dev.stride.reader.feed.FeedStore
+import dev.stride.reader.record.TrackDeletion
 import dev.stride.reader.training.TrainingState
 import dev.stride.reader.upload.TrackUploadState
 import kotlinx.coroutines.CoroutineScope
@@ -23,6 +24,7 @@ internal class TimelineState(
     val nav = Navigator(store, demo, scope, account.clubs)
     val social = SocialActions(workouts, nav, snackbar, demo, scope, account.social::likers, send)
     val uploads = UploadCoordinator(store, nav, snackbar, scope, TrackUploadState(account.activities))
+    val trackDeletion = TrackDeletion(snackbar, scope)
     val notifications = NotificationState(demo, account.social::notifications)
     val training = TrainingState(workouts)
     val pages = PageProgress()

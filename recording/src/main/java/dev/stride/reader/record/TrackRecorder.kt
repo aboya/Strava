@@ -35,6 +35,15 @@ object TrackRecorder {
         update { it.copy(lastFile = latest) }
     }
 
+    suspend fun uses(context: Context, ref: FitFileRef): Boolean = withContext(Dispatchers.IO) {
+        RecordingMarker.of(context).read()?.uses(ref) == true
+    }
+
+    suspend fun delete(context: Context, ref: FitFileRef) {
+        withContext(Dispatchers.IO) { FitStorage.delete(context, ref) }
+        refreshLastFile(context)
+    }
+
     fun start(context: Context, sport: WorkoutSport, gps: Boolean = true) {
         val intent = Intent(context, TrackRecorderService::class.java).apply {
             action = TrackRecorderService.ACTION_START

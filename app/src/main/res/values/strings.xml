@@ -345,6 +345,13 @@
     <string name="ascent_value">+%1$s м</string>
     <string name="power_average_max">⚡ %1$s / %2$s Вт</string>
     <string name="lap">Круг</string>
+    <string name="splits_collapse">Свернуть отрезки</string>
+    <string name="splits_expand">Показать отрезки</string>
+    <string name="splits_zoom">Приближать выбранный отрезок</string>
+    <!-- TrackDeletion -->
+    <string name="track_deleted">Трек удалён</string>
+    <string name="track_busy">Этот файл нужен незавершённой записи</string>
+    <string name="track_delete_failed">Не удалось удалить трек</string>
     <!-- EffortHistory -->
     <string name="chosen_of">Выбрано %1$s из %2$s</string>
     <string name="choose_to_compare">Выбрать для сравнения</string>

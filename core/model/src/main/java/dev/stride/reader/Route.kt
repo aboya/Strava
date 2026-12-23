@@ -7,6 +7,9 @@ data class MapPoint(val x: Double, val y: Double, val index: Int = 0)
 data class MapTile(val z: Int, val x: Int, val y: Int)
 data class TileBox(val tile: MapTile, val x: Int, val y: Int, val width: Int, val height: Int)
 
+// What panels take from each side of a map, in dp.
+data class MapInsets(val left: Double, val top: Double, val right: Double, val bottom: Double)
+
 // Web Mercator coordinates, in fractions of a world. Keep doubles until the camera origin is subtracted.
 class Route(val segments: List<List<MapPoint>>) {
     private val west = segments.minOf { line -> line.minOf { it.x } }
@@ -35,6 +38,21 @@ class Route(val segments: List<List<MapPoint>>) {
         val camera = Camera((west + east) / 2, (north + south) / 2, log2(scale / 256).coerceIn(1.0, 19.0))
         return camera.copy(x = camera.x + (right - left) / (2 * camera.scale),
             y = camera.y + (bottom - top) / (2 * camera.scale))
+    }
+
+    // The free area that shows the route larger wins. The bearing of the map stays.
+    fun fitBeside(width: Double, height: Double, areas: List<MapInsets>, bearing: Double = 0.0): Camera {
+        val a = Math.toRadians(bearing)
+        val xs = segments.flatten().map { it.x * cos(a) - it.y * sin(a) }
+        val ys = segments.flatten().map { it.x * sin(a) + it.y * cos(a) }
+        return areas.map { area ->
+            val scale = min((width - area.left - area.right).coerceAtLeast(1.0) / (xs.max() - xs.min()),
+                (height - area.top - area.bottom).coerceAtLeast(1.0) / (ys.max() - ys.min()))
+            val camera = Camera(0.0, 0.0, log2(scale / 256).coerceIn(1.0, 18.0), bearing)
+            val (x, y) = camera.unturn((xs.min() + xs.max()) / 2 - (area.left - area.right) / 2 / camera.scale,
+                (ys.min() + ys.max()) / 2 - (area.top - area.bottom) / 2 / camera.scale)
+            camera.copy(x = x, y = y)
+        }.maxBy { it.zoom }
     }
 
     private val steps by lazy { segments.map { line -> line.zipWithNext { a, b -> hypot(b.x - a.x, b.y - a.y) } } }

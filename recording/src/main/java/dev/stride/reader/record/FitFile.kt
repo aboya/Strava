@@ -97,7 +97,8 @@ data class FitSummary(
     val status: FitReadStatus = FitReadStatus.COMPLETE,
     val stopOffset: Long? = null,
     // Recorded without GPS.
-    val indoor: Boolean = false
+    val indoor: Boolean = false,
+    val laps: List<FitLap> = emptyList()
 ) {
     fun requireReadable() {
         when (status) {
@@ -226,6 +227,7 @@ private val STRYD_FIELDS = listOf(
 )
 
 private val LAP_FIELDS = listOf(
+    FitFieldDef(254, 2, 0x84),
     FitFieldDef(253, 4, 0x86),
     FitFieldDef(2, 4, 0x86),
     FitFieldDef(7, 4, 0x86),
@@ -244,6 +246,7 @@ private val LAP_FIELDS = listOf(
     FitFieldDef(15, 1, 0x02),
     FitFieldDef(16, 1, 0x02),
     FitFieldDef(17, 1, 0x02),
+    FitFieldDef(24, 1, 0x00),
     FitFieldDef(25, 1, 0x00)
 )
 
@@ -304,6 +307,7 @@ class FitWriter(
     private val records = mutableListOf<FitRecord>()
     private var climb = ClimbCounter()
     private val timer = FitTimer(resumeFrom?.timerMs ?: 0L)
+    private val events = mutableListOf<TimerEvent>()
     private val crc = RunningCrc(channel)
     // Written before the first record that needs it: a file without a pod has no fields of Stryd.
     private var strydDefined = false
@@ -321,6 +325,9 @@ class FitWriter(
             )
             dataEndOffset = if (resumedAtMs == null) resumeFrom.stopOffset ?: resumeFrom.appendOffset
                 else resumeFrom.appendOffset
+            // The final stop is cut off with the rest and written again.
+            events.addAll(if (resumedAtMs == null && resumeFrom.stopOffset != null) resumeFrom.timerEvents.dropLast(1)
+                else resumeFrom.timerEvents)
             channel.truncate(dataEndOffset)
             channel.position(dataEndOffset)
             // Finalizing a working copy must not insert a new timer start.
@@ -423,18 +430,15 @@ class FitWriter(
         val avgPwr = if (pwrs.isNotEmpty()) pwrs.average().roundToInt() else 0xFFFF
         val maxPwr = pwrs.maxOrNull() ?: 0xFFFF
         val avgTemp = if (temps.isNotEmpty()) temps.average().roundToInt() else 0x7F
-        val avgGround = tenths(records.mapNotNull { it.stryd?.groundTimeMs?.takeIf { ms -> ms > 0 } }.average())
-        val avgOscillation = tenths(records.mapNotNull { it.stryd?.oscillationCm?.takeIf { cm -> cm > 0.0 } }.average() * 10.0)
+        val avgGround = averageGround(records)
+        val avgOscillation = averageOscillation(records)
 
+        // Only here: smoothing has changed the distance by now.
+        val laps = if (sport == WorkoutSport.RUN) cutLaps(records, events, startTimeMs, endTimeMs, timerTimeMs).dropEmptyTail()
+            else listOf(LapCut(startTimeMs, endTimeMs, timerTimeMs, totalDist, records,
+                climb.ascentMeters, climb.descentMeters, byDistance = false))
         writeDefinition(3, 19, LAP_FIELDS)
-        writeLapData(
-            endTimeMs, startTimeMs, elapsedMs, timerTimeMs, totalDist,
-            avgSpeed, maxSpeed, avgPwr, maxPwr,
-            climb.ascentMeters.roundToInt().coerceIn(0, 65534),
-            climb.descentMeters.roundToInt().coerceIn(0, 65534),
-            avgGround, avgOscillation,
-            avgHr, maxHr, avgCad, sport.fitSport
-        )
+        laps.forEachIndexed(::writeLap)
 
         writeDefinition(4, 18, SESSION_FIELDS)
         writeSessionData(
@@ -443,7 +447,7 @@ class FitWriter(
             climb.ascentMeters.roundToInt().coerceIn(0, 65534),
             climb.descentMeters.roundToInt().coerceIn(0, 65534),
             avgGround, avgOscillation,
-            sport.fitSport, avgHr, maxHr, avgCad, avgTemp
+            sport.fitSport, avgHr, maxHr, avgCad, avgTemp, laps.size
         )
 
         writeDefinition(5, 34, ACTIVITY_FIELDS)
@@ -557,6 +561,7 @@ class FitWriter(
         val arr = buf.array()
         writeFully(arr)
         timer.event(timeMs, eventType == 0)
+        events += TimerEvent(timeMs, eventType == 0)
         dataEndOffset += arr.size
     }
 
@@ -596,32 +601,44 @@ class FitWriter(
     private fun tenths(value: Double?) =
         if (value == null || value.isNaN()) 0xFFFF else (value * 10.0).roundToInt().coerceIn(0, 65534)
 
-    private fun writeLapData(
-        endMs: Long, startMs: Long, elapsedMs: Long, timerMs: Long, distM: Double,
-        avgSpd: Double, maxSpd: Double, avgPwr: Int, maxPwr: Int,
-        ascent: Int, descent: Int, avgGround: Int, avgOscillation: Int, avgHr: Int, maxHr: Int, avgCad: Int, fitSport: Int
-    ) {
-        val buf = ByteBuffer.allocate(47).order(ByteOrder.LITTLE_ENDIAN)
+    private fun averageGround(records: List<FitRecord>) =
+        tenths(records.mapNotNull { it.stryd?.groundTimeMs?.takeIf { ms -> ms > 0 } }.average())
+
+    private fun averageOscillation(records: List<FitRecord>) =
+        tenths(records.mapNotNull { it.stryd?.oscillationCm?.takeIf { cm -> cm > 0.0 } }.average() * 10.0)
+
+    // A stop right at a kilometer leaves nothing for one more lap.
+    private fun List<LapCut>.dropEmptyTail(): List<LapCut> =
+        if (size > 1 && last().meters < 0.01 && last().timerMs < 1_000L) dropLast(1) else this
+
+    private fun writeLap(index: Int, lap: LapCut) {
+        val hrs = lap.records.mapNotNull { it.heartRate }
+        val pwrs = lap.records.mapNotNull { it.power }
+        val avgSpd = if (lap.timerMs > 0) lap.meters / (lap.timerMs / 1000.0) else 0.0
+        val maxSpd = lap.records.maxOfOrNull { it.speedMps } ?: 0.0
+        val buf = ByteBuffer.allocate(1 + LAP_FIELDS.sumOf { it.size }).order(ByteOrder.LITTLE_ENDIAN)
         buf.put(0x03.toByte())
-        buf.putInt(FitProtocol.toFitTimestamp(endMs).toInt())
-        buf.putInt(FitProtocol.toFitTimestamp(startMs).toInt())
-        buf.putInt(elapsedMs.toInt())
-        buf.putInt(timerMs.toInt())
-        buf.putInt((distM * 100.0).roundToLong().toInt())
+        buf.putShort(index.toShort())
+        buf.putInt(FitProtocol.toFitTimestamp(lap.endMs).toInt())
+        buf.putInt(FitProtocol.toFitTimestamp(lap.startMs).toInt())
+        buf.putInt((lap.endMs - lap.startMs).coerceAtLeast(lap.timerMs).toInt())
+        buf.putInt(lap.timerMs.toInt())
+        buf.putInt((lap.meters * 100.0).roundToLong().toInt())
         buf.putInt((avgSpd * 1000.0).roundToLong().toInt())
         buf.putInt((maxSpd * 1000.0).roundToLong().toInt())
-        buf.putShort(avgPwr.toShort())
-        buf.putShort(maxPwr.toShort())
-        buf.putShort(ascent.toShort())
-        buf.putShort(descent.toShort())
-        buf.putShort(avgGround.toShort())
-        buf.putShort(avgOscillation.toShort())
+        buf.putShort((pwrs.averageOrNull() ?: 0xFFFF).toShort())
+        buf.putShort((pwrs.maxOrNull() ?: 0xFFFF).toShort())
+        buf.putShort(lap.ascentMeters.roundToInt().coerceIn(0, 65534).toShort())
+        buf.putShort(lap.descentMeters.roundToInt().coerceIn(0, 65534).toShort())
+        buf.putShort(averageGround(lap.records).toShort())
+        buf.putShort(averageOscillation(lap.records).toShort())
         buf.put(9.toByte()) // lap
         buf.put(1.toByte()) // stop
-        buf.put(avgHr.toByte())
-        buf.put(maxHr.toByte())
-        buf.put(avgCad.toByte())
-        buf.put(fitSport.toByte())
+        buf.put((hrs.averageOrNull() ?: 0xFF).toByte())
+        buf.put((hrs.maxOrNull() ?: 0xFF).toByte())
+        buf.put((lap.records.mapNotNull { it.cadence }.averageOrNull() ?: 0xFF).toByte())
+        buf.put((if (lap.byDistance) 2 else 7).toByte()) // lap_trigger: distance or session_end
+        buf.put(sport.fitSport.toByte())
         val arr = buf.array()
         writeFully(arr)
         dataEndOffset += arr.size
@@ -630,7 +647,7 @@ class FitWriter(
     private fun writeSessionData(
         endMs: Long, startMs: Long, elapsedMs: Long, timerMs: Long, distM: Double,
         avgSpd: Double, maxSpd: Double, avgPwr: Int, maxPwr: Int,
-        ascent: Int, descent: Int, avgGround: Int, avgOscillation: Int, fitSport: Int, avgHr: Int, maxHr: Int, avgCad: Int, avgTemp: Int
+        ascent: Int, descent: Int, avgGround: Int, avgOscillation: Int, fitSport: Int, avgHr: Int, maxHr: Int, avgCad: Int, avgTemp: Int, laps: Int
     ) {
         val buf = ByteBuffer.allocate(53).order(ByteOrder.LITTLE_ENDIAN)
         buf.put(0x04.toByte())
@@ -646,7 +663,7 @@ class FitWriter(
         buf.putShort(ascent.toShort())
         buf.putShort(descent.toShort())
         buf.putShort(0.toShort()) // first_lap_index
-        buf.putShort(1.toShort()) // num_laps
+        buf.putShort(laps.toShort()) // num_laps
         buf.putShort(avgGround.toShort())
         buf.putShort(avgOscillation.toShort())
         buf.put(9.toByte()) // lap
@@ -781,6 +798,7 @@ object FitReader {
         }
         val timer = FitTimer()
         val events = mutableListOf<TimerEvent>()
+        val laps = mutableListOf<FitLap>()
         var hasSportMessage = false
         var subSport = 0
         var sessionTimer: Long? = null
@@ -967,6 +985,7 @@ object FitReader {
                     }
                     18, 19 -> { // session or lap
                         wasFinalized = true
+                        if (def.globalMesg == 19) laps += readLap(def, dataBuf, laps.lastOrNull()?.endMeters ?: 0.0)
                         var off = 0
                         for (f in def.fields) {
                             if (def.globalMesg == 18 && f.num == 8 && f.size == 4) {
@@ -1004,7 +1023,33 @@ object FitReader {
             timerMs = sessionTimer?.takeIf { hasSportMessage } ?: if (events.isEmpty()) recordsTimerMs(records)
                 else timer.value(records.lastOrNull()?.timestampMs ?: startTimeMs),
             timerEvents = events, status = status, stopOffset = stopOffset,
-            indoor = subSport != 0 && subSport == sport.indoorSubSport
+            indoor = subSport != 0 && subSport == sport.indoorSubSport,
+            laps = laps
         )
+    }
+
+    private fun readLap(def: Def, data: ByteBuffer, startMeters: Double): FitLap {
+        var start = 0L
+        var end = 0L
+        var timer = 0L
+        var meters = 0.0
+        var heart: Int? = null
+        var off = 0
+        for (f in def.fields) {
+            val value = when (f.size) {
+                4 -> (data.getInt(off).toLong() and 0xFFFFFFFFL).takeIf { it != 0xFFFFFFFFL }
+                1 -> (data.get(off).toLong() and 0xFF).takeIf { it != 0xFFL }
+                else -> null
+            }
+            if (value != null) when (f.num) {
+                253 -> end = FitProtocol.fromFitTimestamp(value)
+                2 -> start = FitProtocol.fromFitTimestamp(value)
+                8 -> timer = value
+                9 -> meters = value / 100.0
+                15 -> heart = value.toInt()
+            }
+            off += f.size
+        }
+        return FitLap(start, end, timer, startMeters, meters, heart)
     }
 }

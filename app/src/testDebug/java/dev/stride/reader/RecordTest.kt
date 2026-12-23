@@ -16,7 +16,6 @@ import dev.stride.reader.record.WorkoutSport
 import dev.stride.reader.workout.ChartBar
 import dev.stride.reader.workout.ChartView
 import dev.stride.reader.workout.defaultChartView
-import dev.stride.reader.record.computeRunSplits
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -199,22 +198,5 @@ class RecordTest {
         val json = com.google.gson.Gson().toJson(auto)
         assertTrue(!json.contains("10.0003"))
         assertTrue(!json.contains("\"lat\""))
-    }
-
-    @Test
-    fun runSplitsComputation() {
-        val t0 = 1_700_000_000_000L
-        val records = listOf(
-            FitRecord(t0, 55.75, 37.61, 140.0, 0.0, 3.33),
-            FitRecord(t0 + 150_000L, 55.754, 37.61, 140.0, 500.0, 3.33),
-            FitRecord(t0 + 300_000L, 55.759, 37.61, 140.0, 1000.0, 3.33),
-            FitRecord(t0 + 620_000L, 55.768, 37.61, 140.0, 2000.0, 3.125),
-            FitRecord(t0 + 700_000L, 55.770, 37.61, 140.0, 2250.0, 3.125)
-        )
-        val splits = computeRunSplits(records)
-        assertEquals(3, splits.size)
-        assertEquals(1 to 300_000L, splits[0].lap to splits[0].durationMs)
-        assertEquals(2 to 320_000L, splits[1].lap to splits[1].durationMs)
-        assertEquals(3 to 80_000L, splits[2].lap to splits[2].durationMs)
     }
 }

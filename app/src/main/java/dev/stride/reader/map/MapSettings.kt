@@ -28,7 +28,6 @@ internal class MapSettings(val record: Account? = null) {
 }
 
 private class NetworkTiles(private val source: TileSource) : MapTiles {
-    override val mapy get() = source.mapy
     override suspend fun tile(tile: MapTile) = BaseMap.tile(tile, source)
 }
 
