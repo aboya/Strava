@@ -26,7 +26,7 @@ internal suspend fun TimelineState.handle(command: DebugCommand, screen: Screen)
     val target = FeedType.entries.firstOrNull { it.name.equals(command.personName, true) }?.let { store[it] } ?: nav.feed
     try {
         when (command.name) {
-            "state" -> Debug.log("screen=$screen demo=$demo tab=${nav.tab} " +
+            "state" -> Debug.log("screen=$screen demo=$demo tab=${nav.tab} calendar=${store.calendar.month} monthOpen=${store.calendar.monthOpen} " +
                 "opened=${opened.map { "${it.id} kudos=${it.kudos} comments=${it.comments}" }} pending=${social.pending?.id} layers=" +
                 nav.layers.map { it.label } + store.tabs.joinToString("") {
                     "\n${it.type}: ${it.feed?.workouts?.size} тренировок, next=${it.feed?.next}, " +
@@ -112,6 +112,19 @@ internal suspend fun TimelineState.handle(command: DebugCommand, screen: Screen)
             "calendar_open" -> if (command.id == null) Debug.log(DebugCommands.USAGE) else {
                 nav.openFromCalendar(CalendarEntry(command.id, command.personName ?: "?", "Бег"), java.time.LocalDate.now())
                 Debug.log("Открыта ${command.id}, вне ленты=${store.find(Workout.ref(command.id)) == null}")
+            }
+            // Opens the calendar on a year (2026) or on a month (202612), the current year without an id.
+            "calendar_show" -> {
+                val number = command.id?.toIntOrNull()
+                nav.tab = Tab.CALENDAR
+                store.calendar.home()
+                when {
+                    number == null -> Unit
+                    number in 1990..2200 -> store.calendar.move((number - store.calendar.month.year) * 12L)
+                    number / 100 in 1990..2200 && number % 100 in 1..12 -> store.calendar.open(java.time.YearMonth.of(number / 100, number % 100))
+                    else -> Debug.log(DebugCommands.USAGE)
+                }
+                Debug.log("calendar=${store.calendar.month} monthOpen=${store.calendar.monthOpen}")
             }
             "segment_check" -> if (!demo) checkSegment(store[FeedType.MINE].feed ?: account.activities.feed(FeedType.MINE))
             "workout_results" -> {

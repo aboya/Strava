@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import dev.stride.reader.*
+import dev.stride.reader.R
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
@@ -36,8 +37,8 @@ internal class FollowState(
         scope.launch {
             var message: String? = null
             try {
-                if (viewer == null) message = "Не удалось определить данные сессии."
-                else action("Не удалось изменить подписку", { message = it }) { toggle(person, AthleteId(viewer), current) }
+                if (viewer == null) message = localized(R.string.session_data_missing)
+                else action(localized(R.string.follow_change_failed), { message = it }) { toggle(person, AthleteId(viewer), current) }
                     ?.let { status = it }
             } finally {
                 busy = false

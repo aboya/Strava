@@ -15,7 +15,7 @@ import androidx.core.content.ContextCompat
 import com.google.android.gms.common.ConnectionResult
 import com.google.android.gms.common.GoogleApiAvailability
 import dev.stride.reader.Debug
-import dev.stride.reader.geoPoint
+import dev.stride.reader.localized
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -59,6 +59,7 @@ class TrackRecorderService : Service(), RecordingSession.Host {
     private val files = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     private lateinit var marker: RecordingMarker
     private lateinit var session: RecordingSession
+    private lateinit var intake: TrackIntake
     @Volatile
     private var trackLog: TrackLogWriter? = null
 
@@ -98,6 +99,7 @@ class TrackRecorderService : Service(), RecordingSession.Host {
         locations = LocationSources(this, { gpsPollMs }, { trackLog }, onFix = ::handleLocation)
         motion = MotionSensors(this)
         if (BuildConfig.DEBUG) imuLogger = ImuLogger(this) { imuLog }
+        intake = TrackIntake(session, { TrackRecorder.state.value }, TrackRecorder::update, inputs)
         notification = RecordingNotification(this, sensorStore)
         TrackRecorder.update { it.copy(hasCompass = motion.hasCompass) }
         notification.createChannel()
@@ -158,7 +160,7 @@ class TrackRecorderService : Service(), RecordingSession.Host {
             Debug.log("Запись: ${Debug.failure(e)}")
             if (session.stage != RecordingStage.IDLE) return true
             if (marker.read() != null) notification.askToContinue()
-            else TrackRecorder.update { it.copy(error = "Система не разрешила начать запись. Откройте Stride и повторите.") }
+            else TrackRecorder.update { it.copy(error = localized(R.string.recording_start_denied)) }
             stopSelf()
             return false
         }
@@ -208,30 +210,12 @@ class TrackRecorderService : Service(), RecordingSession.Host {
         if (BuildConfig.DEBUG) openLogs(recording)
     }
 
+    override fun turns() = motion.turns.track()
+
     override fun started(recording: OpenedRecording, elapsedMs: Long) {
-        val summary = recording.resumed
-        val records = summary?.records.orEmpty()
-        val last = records.lastOrNull()
         // Before the phase changes: the preview lets the sensors go when it does.
         ensureSensorsAndPollingActive()
-        TrackRecorder.update {
-            it.copy(
-                phase = RecordingPhase.RECORDING,
-                sport = recording.sport,
-                points = records,
-                currentLocation = last?.let { p -> geoPoint(p.lat, p.lon) } ?: it.currentLocation,
-                trackBearingDeg = if (records.size >= 2) {
-                    val prev = records[records.lastIndex - 1]
-                    GeoMath.bearingDegrees(prev.lat, prev.lon, records.last().lat, records.last().lon)
-                } else if (summary != null) 0f else it.trackBearingDeg,
-                elapsedMs = elapsedMs,
-                distanceMeters = summary?.totalDistanceMeters ?: 0.0,
-                speedMps = last?.speedMps ?: 0.0,
-                currentFile = recording.handle.ref,
-                lastFile = recording.handle.ref,
-                error = null
-            )
-        }
+        TrackRecorder.update { it.begun(recording.handle.ref, recording.sport, recording.resumed, elapsedMs) }
         startTimerLoop()
         notification.update()
     }
@@ -272,7 +256,7 @@ class TrackRecorderService : Service(), RecordingSession.Host {
     override fun resumed() {
         acquireWakeLock()
         // The wheel may have turned during the pause.
-        ble.snapshotAndConsumeBikeDistance()
+        ble.restartWheel()
         if (BuildConfig.DEBUG) {
             motion.imuTracker.snapshotAndReset()
             logEvent("lifecycle") {
@@ -304,7 +288,7 @@ class TrackRecorderService : Service(), RecordingSession.Host {
     }
 
     override fun finished(error: String?, latest: FitFileRef?, activeMs: Long?) {
-        showIdle(error, latest, activeMs)
+        TrackRecorder.update { it.ended(error, latest, activeMs) }
         leave()
     }
 
@@ -313,21 +297,6 @@ class TrackRecorderService : Service(), RecordingSession.Host {
         RecorderDiagnostics.service(false, null)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
-    }
-
-    private fun showIdle(error: String?, latest: FitFileRef?, activeMs: Long? = null) = TrackRecorder.update {
-        it.copy(
-            phase = RecordingPhase.IDLE,
-            elapsedMs = activeMs ?: it.elapsedMs,
-            currentFile = null,
-            lastFile = latest ?: it.lastFile,
-            connectedSensors = emptySet(),
-            heartRate = null,
-            cadence = null,
-            power = null,
-            temperatureC = null,
-            error = error
-        )
     }
 
     // A recording goes on without the sensor file; the event log then says why it is missing.
@@ -411,20 +380,12 @@ class TrackRecorderService : Service(), RecordingSession.Host {
         if (btGranted) {
             SensorLinks.hold(this, this)
             // What the wheel did before the start is not part of the recording.
-            ble.snapshotAndConsumeBikeDistance()
+            ble.restartWheel()
         }
         bleCollectJob?.cancel()
         bleCollectJob = scope.launch {
             ble.info.collect { info ->
-                TrackRecorder.update {
-                    it.copy(
-                        connectedSensors = info.connectedRoles,
-                        heartRate = info.heartRate,
-                        cadence = info.cadence,
-                        power = info.power,
-                        temperatureC = info.temperatureC
-                    )
-                }
+                TrackRecorder.update { it.withSensors(info) }
                 if (TrackRecorder.state.value.phase == RecordingPhase.PAUSED) {
                     notification.update()
                 }
@@ -455,14 +416,34 @@ class TrackRecorderService : Service(), RecordingSession.Host {
         }
     }
 
+    private val inputs = object : TrackIntake.Inputs {
+        override val pollMs get() = gpsPollMs
+        override fun sensors() = ble.snapshotAndConsumeBikeDistance()
+        override fun moving(nowMs: Long) = motion.moving(nowMs)
+
+        override fun sourceChanged(from: String?, to: String, nowMs: Long) {
+            if (!BuildConfig.DEBUG) return
+            RecorderDiagnostics.trackSource = to
+            logEvent("track_source", nowMs) { mapOf("from" to from, "to" to to) }
+        }
+
+        override fun filterLog(nowMs: Long): ((GpsSample, FilterInput, FilterTrace) -> Unit)? {
+            if (!BuildConfig.DEBUG) return null
+            val motionAgeMs = motion.lastMotionAgeMs(nowMs)
+            val imu = motion.imuTracker.snapshotAndReset()
+            val log = trackLog ?: return null
+            return { sample, input, trace ->
+                log.logFilter(sample, input.sport, input.pollMs, input.moving, motionAgeMs, imu, input.sensors, trace)
+            }
+        }
+    }
+
     private fun handleLocation(location: Location, source: String, isPrimary: Boolean) {
         val nowMs = System.currentTimeMillis()
         val monoNs = SystemClock.elapsedRealtimeNanos()
-        val state = TrackRecorder.state.value
         if (BuildConfig.DEBUG) {
-            trackLog?.logLocation(source, isPrimary, state.phase, location, nowMs, monoNs)
+            trackLog?.logLocation(source, isPrimary, TrackRecorder.state.value.phase, location, nowMs, monoNs)
         }
-
         val fix = LocationFix(
             source = source,
             lat = location.latitude,
@@ -476,77 +457,18 @@ class TrackRecorderService : Service(), RecordingSession.Host {
             speedMps = if (location.hasSpeed()) location.speed.toDouble() else null,
             bearingDeg = if (location.hasBearing()) location.bearing else null
         )
-        val current = session.pipeline
-        val decision = current.select(fix)
-        if (!decision.taken) return
-        if (BuildConfig.DEBUG && decision.switched(source)) {
-            RecorderDiagnostics.trackSource = source
-            logEvent("track_source", nowMs) { mapOf("from" to decision.previous, "to" to source) }
-        }
+        intake.offer(fix) { seaLevelOf(Location(location)) }
+    }
 
-        val currentMapPoint = geoPoint(location.latitude, location.longitude)
-        val prevLoc = state.points.lastOrNull()
-        val bearing = when {
-            location.hasBearing() && location.speed > 0.8f -> location.bearing
-            prevLoc != null && location.speed > 0.8f &&
-                GeoMath.distanceMeters(prevLoc.lat, prevLoc.lon, location.latitude, location.longitude) > 3.5 ->
-                GeoMath.bearingDegrees(prevLoc.lat, prevLoc.lon, location.latitude, location.longitude)
-            else -> state.trackBearingDeg
-        }
-        TrackRecorder.update {
-            it.copy(currentLocation = currentMapPoint, trackBearingDeg = bearing)
-        }
-
-        if (state.phase != RecordingPhase.RECORDING) return
-
-        val lastMotionAgeMs = motion.lastMotionAgeMs(nowMs)
-        val accelMoving = motion.moving(nowMs)
-        val imuSummary = if (BuildConfig.DEBUG) motion.imuTracker.snapshotAndReset() else null
-
-        val sample = current.sample(fix)
-        val geoidFallback = if (current.needsGeoid(sample, fix)) Location(location) else null
-        val sensors = ble.snapshotAndConsumeBikeDistance()
-        val pollMs = gpsPollMs
-        val log = trackLog
-
-        // In arrival order even when the geoid lookup below blocks.
-        session.withFile { writer ->
-            // The platform geoid model reads files and may block; without it the altitude stays empty.
-            val resolvedSample = geoidFallback?.let { copy ->
-                runCatching {
-                    AltitudeConverter().addMslAltitudeToLocation(this@TrackRecorderService, copy)
-                    current.withSeaLevel(sample, copy.altitude, copy.mslAltitudeMeters)
-                }.onFailure { logEvent("geoid_failed", nowMs) { mapOf("error" to it.javaClass.simpleName) } }.getOrNull()
-            } ?: sample
-            // A new recording may have replaced the pipeline since the fix was selected.
-            val active = session.pipeline
-            val filter = active.filter
-            val trace = active.offer(resolvedSample, state.sport, sensors, accelMoving, pollMs)
-            if (BuildConfig.DEBUG) {
-                log?.logFilter(resolvedSample, state.sport, pollMs, accelMoving, lastMotionAgeMs, imuSummary, sensors, trace)
-            }
-            val accepted = trace.accepted
-            if (accepted == null) {
-                TrackRecorder.update { it.copy(speedMps = filter.smoothedSpeedMps()) }
-                return@withFile
-            }
-            session.writing {
-                writer.appendRecord(accepted)
-                for ((idx, fixed) in trace.splineUpdates) {
-                    writer.updateRecordInPlace(idx, fixed)
-                }
-                if (writer.recordCount % 5 == 0 || trace.splineUpdates.isNotEmpty()) {
-                    writer.flushHeaderAndCrc()
-                }
-            }
-            val points = filter.currentPoints()
-            TrackRecorder.update {
-                it.copy(
-                    points = points,
-                    distanceMeters = filter.totalDistanceMeters(),
-                    speedMps = accepted.speedMps
-                )
-            }
+    // The converter writes its answer into the location, so it gets a copy.
+    private fun seaLevelOf(copy: Location): Double? {
+        if (!mslSupported) return null
+        return try {
+            AltitudeConverter().addMslAltitudeToLocation(this, copy)
+            if (copy.hasMslAltitude()) copy.mslAltitudeMeters else null
+        } catch (e: Exception) {
+            logEvent("geoid_failed") { mapOf("error" to e.javaClass.simpleName) }
+            null
         }
     }
 
@@ -557,10 +479,10 @@ class TrackRecorderService : Service(), RecordingSession.Host {
         ble.diagnosticListener = null
         releaseWakeLock()
         RecorderDiagnostics.service(false, null)
-        session.abandon { failure -> showIdle(failure ?: INTERRUPTED, null) }
+        session.abandon { failure -> TrackRecorder.update { it.ended(failure ?: INTERRUPTED, null, null) } }
         scope.cancel()
         super.onDestroy()
     }
 }
 
-internal const val INTERRUPTED = "Запись прервана системой. Запись можно продолжить."
+internal val INTERRUPTED get() = localized(R.string.recording_interrupted_by_system)

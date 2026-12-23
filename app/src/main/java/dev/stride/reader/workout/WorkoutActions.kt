@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import dev.stride.reader.*
+import dev.stride.reader.R
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
@@ -42,12 +43,12 @@ internal class WorkoutActions(
     }
 
     fun exportGpx(page: ActivityPage, title: String, save: suspend (String, GpxTrack) -> String) =
-        run("Не удалось получить трек тренировки с отметками времени") { save(title, api.activityGpx(page).track) }
+        run(localized(R.string.workout_track_failed)) { save(title, api.activityGpx(page).track) }
 
     // [upload] returns whether anything new was sent; only then the page is read again.
-    fun addMedia(upload: suspend () -> Boolean) = run("Не удалось добавить медиа") {
+    fun addMedia(upload: suspend () -> Boolean) = run(localized(R.string.media_add_failed)) {
         if (!demo && upload()) reload()
-        "Медиа добавлено"
+        localized(R.string.media_added)
     }
 
     fun elevationSource(page: ActivityPage?) = if (demo) demoElevation else page?.elevationSource
@@ -55,26 +56,26 @@ internal class WorkoutActions(
     // Lookup means the elevation was replaced by the map's; the swap goes back or forth.
     fun swapElevation(activity: Workout, page: ActivityPage?, done: () -> Unit) {
         val corrected = elevationSource(page) == "lookup"
-        run("Не удалось изменить коррекцию высоты", done) {
+        run(localized(R.string.elevation_change_failed), done) {
             if (demo) demoElevation = if (corrected) "device" else "lookup"
             else {
                 api.swapElevationStream(activity.activityId, if (corrected) "lookup" else "device", page?.streams?.token)
                 reload()
             }
-            if (corrected) "Коррекция высоты отменена" else "Высота скорректирована"
+            if (corrected) localized(R.string.elevation_reverted) else localized(R.string.elevation_corrected)
         }
     }
 
-    fun refreshAchievements(activity: Workout, page: ActivityPage?) = run("Не удалось обновить достижения") {
+    fun refreshAchievements(activity: Workout, page: ActivityPage?) = run(localized(R.string.achievements_failed)) {
         if (!demo) api.refreshAchievements(activity.activityId, page?.streams?.token)
         reload()
-        "Достижения обновлены"
+        localized(R.string.achievements_updated)
     }
 
     // [removed] runs only after Strava deleted the activity.
     fun delete(activity: Workout, page: ActivityPage?, done: () -> Unit, removed: () -> Unit) {
         var deleted = false
-        run("Не удалось удалить тренировку", { done(); if (deleted) removed() }) {
+        run(localized(R.string.workout_delete_failed), { done(); if (deleted) removed() }) {
             if (!demo) api.deleteActivity(activity.activityId, page?.streams?.token)
             deleted = true
             null

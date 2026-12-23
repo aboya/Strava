@@ -10,6 +10,7 @@ import dev.stride.reader.activity.SqliteActivityTable
 import dev.stride.reader.feed.FeedCache
 import dev.stride.reader.feed.FeedStore
 import dev.stride.reader.map.MapPopupApi
+import dev.stride.reader.settings.FavoriteSports
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -77,6 +78,8 @@ internal class AppGraph private constructor(private val app: Context) {
     val signIn = SignIn()
     val cookies: StravaCookies
     private val table: ActivityTable
+    // A choice for this phone, the same for every account.
+    val sports = FavoriteSports.read(app)
 
     init {
         HttpTransport.configure(NetworkSettings(app).readConfig())

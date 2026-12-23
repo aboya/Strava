@@ -23,6 +23,9 @@ import dev.stride.reader.map.MapViewState
 import dev.stride.reader.segment.withPersonalResult
 import dev.stride.reader.settings.AccountSettingsState
 import dev.stride.reader.settings.GearState
+import dev.stride.reader.training.TrainingResults
+import dev.stride.reader.training.family
+import dev.stride.reader.training.journalNote
 import dev.stride.reader.workout.Channel
 import dev.stride.reader.workout.Curve
 import dev.stride.reader.workout.DETAIL_MAP_HEIGHT
@@ -47,6 +50,39 @@ internal val probeAccount get() = AppGraph.of(requireNotNull(probeAppContext)).a
 private fun Failure?.orLogin() = also { if (it?.kind == FailureKind.LOGIN) throw LoginRequired() }
 
 private const val PAGE_SIZE = 200
+
+// How an activity page is built when its parser refuses it: tags, components and JSON keys, no texts.
+private fun pageShape(html: String): Map<String, Any?> {
+    val page = org.jsoup.Jsoup.parse(html)
+    fun shape(value: com.google.gson.JsonElement?, depth: Int): Any? = when {
+        value == null || value.isJsonNull -> "null"
+        value.isJsonObject -> if (depth == 0) "object" else value.asJsonObject.entrySet().take(60).associate { it.key to shape(it.value, depth - 1) }
+        value.isJsonArray -> listOf(value.asJsonArray.size(), shape(value.asJsonArray.firstOrNull(), depth - 1))
+        value.asJsonPrimitive.isString -> "text"
+        value.asJsonPrimitive.isBoolean -> value.asBoolean
+        else -> "number"
+    }
+    return mapOf("bytes" to html.length, "summary" to page.select(".activity-summary").size, "name" to page.select(".activity-name").size,
+        "canonical" to page.selectFirst("link[rel=canonical]")?.attr("href")?.replace(Regex("[0-9]+"), "N")?.takeIf { it.length < 80 },
+        "body" to page.body().let { it.id() + "." + it.className() },
+        "headings" to page.select("h1,h2").map { it.tagName() + "." + it.className() }.take(20),
+        "components" to page.select("[data-react-class]").map { it.attr("data-react-class") }.distinct(),
+        "blocks" to page.select("body [id]").map { it.tagName() + "#" + it.id().replace(Regex("[0-9]+"), "N") }.distinct().take(40),
+        "next" to page.selectFirst("script#__NEXT_DATA__")?.data()?.let { shape(JsonParser.parseString(it), 6) })
+}
+
+// The first pages of the list of workouts with the same state and texts as the screen, no names.
+private suspend fun trainingProbe(pages: Int): Map<String, Any?> {
+    if (pages > 10) throw BadProbe("offset")
+    val results = TrainingResults(TrainingFilter())
+    repeat(pages + 1) { results.more(probeAccount.activities::training) }
+    return mapOf("total" to results.total, "loaded" to results.rows.size, "more" to (results.next != null), "error" to results.error,
+        "rows" to results.rows.mapIndexed { i, workout ->
+            mapOf("id" to workout.id, "date" to results.date(workout)?.toString(), "monthStart" to results.monthStart(i)?.toString(),
+                "sport" to workout.kind?.family?.name?.lowercase(), "race" to workout.race, "distance" to workout.stat(MetricLabel.DISTANCE),
+                "seconds" to workout.stats.movingSeconds, "note" to journalNote(workout).takeIf { it != workout.sport })
+        }.take(PAGE_SIZE))
+}
 
 internal suspend fun probe(arg: (String) -> String?): Map<String, Any?> {
     fun id(key: String) = arg(key)?.takeIf(flybyId::matches) ?: throw BadProbe(key)
@@ -89,6 +125,14 @@ internal suspend fun probe(arg: (String) -> String?): Map<String, Any?> {
         } ?: ClubSport.ALL
         return clubsProbe(query, sport)
     }
+    if (arg("cmd") == "sports") {
+        val favorites = AppGraph.of(requireNotNull(probeAppContext)).sports
+        val filter = probeAccount.activities.trainingOptions().sports.keys.toList()
+        val edit = arg("id")?.let { probeAccount.activities.editor(Workout.ref(id("id"), mine = true)) }
+        return mapOf("favorites" to favorites.codes.sorted(), "filterTotal" to filter.size, "filter" to favorites.of(filter),
+            "editTotal" to edit?.sports?.size, "edit" to edit?.let { favorites.of(it.sports, it.initial.sport) })
+    }
+    if (arg("cmd") == "training") return trainingProbe(offset())
     if (arg("cmd") == "notifications") return notificationsProbe(offset())
     if (arg("cmd") == "comments" && arg("id") == null) return commentHeartReport()
     if (arg("cmd") == "feed") {
@@ -169,18 +213,27 @@ internal suspend fun probe(arg: (String) -> String?): Map<String, Any?> {
             val file = probeAccount.routes.gpx(id)
             mapOf("points" to file.points, "bytes" to file.xml.toByteArray().size)
         }
+        "page" -> pageShape(probeAccount.activities.activityHtml(id))
         "calendar" -> {
             val year = id.toIntOrNull()?.takeIf { it in 1990..2200 } ?: throw BadProbe("year")
             val start = offset()
             // The same request and the same marks as the screen: tiles from the site, races from the store.
             val yearData = probeAccount.activities.calendar(year)
             val stored = probeAccount.facts.read(yearData.days.values.flatten().map { it.id })
-            val days = yearData.marked(stored.filterValues { it.race == true }.keys).days
+            val marked = yearData.marked(stored.filterValues { it.race == true }.keys)
+            val days = marked.days
             val rows = days.flatMap { (date, entries) ->
                 entries.map { mapOf("day" to date.dayOfYear, "id" to it.id, "race" to it.race,
                     "known" to (stored[it.id]?.race != null)) }
             }
-            mapOf("total" to rows.size, "races" to rows.count { it["race"] == true },
+            val months = (1..12).map { number ->
+                val month = marked.month(java.time.YearMonth.of(year, number))
+                val entries = month.values.flatten()
+                mapOf("month" to number, "workouts" to entries.size, "activeDays" to month.size,
+                    "races" to entries.count { it.race }, "sports" to entries.groupingBy { it.family.name.lowercase() }.eachCount())
+            }
+            mapOf("total" to rows.size, "races" to marked.races, "activeDays" to marked.activeDays,
+                "longestStreak" to marked.longestStreak, "months" to months,
                 "known" to rows.count { it["known"] == true }, "offset" to start, "tiles" to rows.drop(start).take(PAGE_SIZE))
         }
         "store" -> {

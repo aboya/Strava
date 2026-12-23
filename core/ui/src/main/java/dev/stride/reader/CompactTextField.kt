@@ -17,12 +17,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.stride.reader.ui.R
 
 @Composable
 fun CompactTextField(
@@ -76,7 +78,7 @@ fun RoundedSearch(
         leading = { Icon(Icons.Default.Search, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) },
         trailing = {
             if (query.isNotEmpty()) IconButton(onClick = { edit("") }) {
-                Icon(Icons.Default.Close, "Очистить", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Icon(Icons.Default.Close, stringResource(R.string.ui_clear), Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         })
 }

@@ -54,6 +54,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -104,7 +105,7 @@ internal fun GearScreen(timeline: TimelineState) {
             TopBar("Gear", { if (!busy) timeline.nav.pop() }) {
                 if (!timeline.demo) {
                     IconButton(onClick = { state.lists.reload() }, enabled = !loading && !busy) {
-                        Icon(Icons.Default.Refresh, "Обновить", tint = Orange)
+                        Icon(Icons.Default.Refresh, stringResource(R.string.refresh), tint = Orange)
                     }
                 }
             }
@@ -113,23 +114,23 @@ internal fun GearScreen(timeline: TimelineState) {
 
             Box(Modifier.widthIn(max = 680.dp).fillMaxSize()) {
                 when {
-                    timeline.demo -> ProfileNotice("Войдите в Strava, чтобы управлять велосипедами и кроссовками.")
+                    timeline.demo -> ProfileNotice(stringResource(R.string.sign_in_for_gear))
                     gear == null && !state.lists.failed -> Unit
                     state.lists.failed && gear == null -> Column(
                         Modifier.fillMaxWidth().padding(20.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text("Не удалось загрузить снаряжение (${state.lists.failure?.message})", color = colors.error)
+                        Text(stringResource(R.string.gear_load_failed, state.lists.failure?.message.orEmpty()), color = colors.error)
                         Button(
                             onClick = { state.lists.reload() },
                             colors = ButtonDefaults.buttonColors(containerColor = Orange, contentColor = Color.White),
                             shape = ButtonShape
-                        ) { Text("Повторить") }
+                        ) { Text(stringResource(R.string.retry)) }
                     }
                     else -> {
                         val data = gear ?: return@Box
-                        val distUnit = if (data.metric) "км" else "миль"
+                        val distUnit = if (data.metric) stringResource(R.string.unit_km) else stringResource(R.string.unit_miles)
                         val activeBikes = data.bikes.filter { it.active }
                         val retiredBikes = data.bikes.filterNot { it.active }
                         val activeShoes = data.shoes.filter { it.active }
@@ -141,12 +142,12 @@ internal fun GearScreen(timeline: TimelineState) {
                                 .verticalScroll(rememberScrollState())
                                 .padding(bottom = 24.dp)
                         ) {
-                            GearSectionHeader("Велосипеды", R.drawable.ic_ride, !busy) {
+                            GearSectionHeader(stringResource(R.string.bikes), R.drawable.ic_ride, !busy) {
                                 dialog = GearDialogState.AddBike
                             }
                             if (activeBikes.isEmpty()) {
                                 Text(
-                                    "Нет активных велосипедов.",
+                                    stringResource(R.string.bikes_empty),
                                     Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                                     color = colors.onSurfaceVariant,
                                     fontSize = 14.sp
@@ -159,7 +160,7 @@ internal fun GearScreen(timeline: TimelineState) {
                                         distUnit = distUnit,
                                         enabled = !busy,
                                         onToggleRetire = {
-                                            change("Велосипед убран в архив") { setBikeRetired(it.csrfToken, bike.id, true) }
+                                            change(localized(R.string.bike_archived)) { setBikeRetired(it.csrfToken, bike.id, true) }
                                         },
                                         onDelete = {
                                             dialog = GearDialogState.ConfirmDelete(bike.name, isBike = true, id = bike.id)
@@ -179,7 +180,7 @@ internal fun GearScreen(timeline: TimelineState) {
                                             distUnit = distUnit,
                                             enabled = !busy,
                                             onToggleRetire = {
-                                                change("Велосипед возвращён из архива") { setBikeRetired(it.csrfToken, bike.id, false) }
+                                                change(localized(R.string.bike_restored)) { setBikeRetired(it.csrfToken, bike.id, false) }
                                             },
                                             onDelete = {
                                                 dialog = GearDialogState.ConfirmDelete(bike.name, isBike = true, id = bike.id)
@@ -191,12 +192,12 @@ internal fun GearScreen(timeline: TimelineState) {
 
                             HorizontalDivider(Modifier.padding(top = 4.dp), thickness = 6.dp, color = colors.surfaceVariant)
 
-                            GearSectionHeader("Кроссовки", R.drawable.ic_shoe, !busy) {
+                            GearSectionHeader(stringResource(R.string.shoes), R.drawable.ic_shoe, !busy) {
                                 dialog = GearDialogState.EditShoe(null)
                             }
                             if (activeShoes.isEmpty()) {
                                 Text(
-                                    "Нет активных кроссовок.",
+                                    stringResource(R.string.shoes_empty),
                                     Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                                     color = colors.onSurfaceVariant,
                                     fontSize = 14.sp
@@ -211,7 +212,7 @@ internal fun GearScreen(timeline: TimelineState) {
                                         enabled = !busy,
                                         onEdit = { dialog = GearDialogState.EditShoe(shoe) },
                                         onToggleRetire = {
-                                            change("Кроссовки убраны в архив") { setShoeRetired(it.athleteId, it.csrfToken, shoe.id, true) }
+                                            change(localized(R.string.shoes_archived)) { setShoeRetired(it.athleteId, it.csrfToken, shoe.id, true) }
                                         },
                                         onDelete = {
                                             dialog = GearDialogState.ConfirmDelete(shoe.displayName, isBike = false, id = shoe.id)
@@ -233,7 +234,7 @@ internal fun GearScreen(timeline: TimelineState) {
                                             enabled = !busy,
                                             onEdit = { dialog = GearDialogState.EditShoe(shoe) },
                                             onToggleRetire = {
-                                                change("Кроссовки возвращены из архива") { setShoeRetired(it.athleteId, it.csrfToken, shoe.id, false) }
+                                                change(localized(R.string.shoes_restored)) { setShoeRetired(it.athleteId, it.csrfToken, shoe.id, false) }
                                             },
                                             onDelete = {
                                                 dialog = GearDialogState.ConfirmDelete(shoe.displayName, isBike = false, id = shoe.id)
@@ -259,7 +260,7 @@ internal fun GearScreen(timeline: TimelineState) {
                 busy = busy,
                 onDismiss = { if (!busy) dialog = null },
                 onSubmit = { draft ->
-                    change("Велосипед добавлен") { createBike(it.csrfToken, draft) }
+                    change(localized(R.string.bike_added)) { createBike(it.csrfToken, draft) }
                 }
             )
         }
@@ -274,31 +275,31 @@ internal fun GearScreen(timeline: TimelineState) {
                 onSubmit = { draft ->
                     val shoe = currentDialog.shoe
                     if (shoe == null) {
-                        change("Кроссовки добавлены") { createShoe(it.athleteId, it.csrfToken, draft) }
+                        change(localized(R.string.shoes_added)) { createShoe(it.athleteId, it.csrfToken, draft) }
                     } else {
-                        change("Кроссовки обновлены") { updateShoe(it.athleteId, it.csrfToken, shoe.id, draft) }
+                        change(localized(R.string.shoes_updated)) { updateShoe(it.athleteId, it.csrfToken, shoe.id, draft) }
                     }
                 }
             )
         }
         is GearDialogState.ConfirmDelete -> AlertDialog(
             onDismissRequest = { if (!busy) dialog = null },
-            title = { Text("Удалить снаряжение?") },
-            text = { Text("Удалить «${currentDialog.title}»? Это действие нельзя отменить.") },
+            title = { Text(stringResource(R.string.delete_gear_question)) },
+            text = { Text(stringResource(R.string.delete_gear_warning, currentDialog.title)) },
             dismissButton = {
-                TextButton(onClick = { dialog = null }, enabled = !busy) { Text("Отмена") }
+                TextButton(onClick = { dialog = null }, enabled = !busy) { Text(stringResource(R.string.cancel)) }
             },
             confirmButton = {
                 TextButton(
                     enabled = !busy,
                     onClick = {
                         if (currentDialog.isBike) {
-                            change("Велосипед удалён") { deleteBike(it.csrfToken, currentDialog.id) }
+                            change(localized(R.string.bike_deleted)) { deleteBike(it.csrfToken, currentDialog.id) }
                         } else {
-                            change("Кроссовки удалены") { deleteShoe(it.athleteId, it.csrfToken, currentDialog.id) }
+                            change(localized(R.string.shoes_deleted)) { deleteShoe(it.athleteId, it.csrfToken, currentDialog.id) }
                         }
                     }
-                ) { Text("Удалить", color = MaterialTheme.colorScheme.error) }
+                ) { Text(stringResource(R.string.delete), color = MaterialTheme.colorScheme.error) }
             }
         )
         null -> Unit
@@ -321,7 +322,7 @@ private fun GearSectionHeader(title: String, iconRes: Int, enabled: Boolean, onA
         ) {
             Icon(Icons.Default.Add, null, Modifier.size(16.dp))
             Spacer(Modifier.width(4.dp))
-            Text("Добавить", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text(stringResource(R.string.add), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
         }
     }
 }
@@ -329,7 +330,7 @@ private fun GearSectionHeader(title: String, iconRes: Int, enabled: Boolean, onA
 @Composable
 private fun ArchiveToggleRow(expanded: Boolean, count: Int, enabled: Boolean, onClick: () -> Unit) {
     Text(
-        if (expanded) "Скрыть архив ($count)" else "Показать архив ($count)",
+        if (expanded) stringResource(R.string.archive_hide, count) else stringResource(R.string.archive_show, count),
         Modifier
             .fillMaxWidth()
             .clickable(enabled = enabled, onClick = onClick)
@@ -375,7 +376,7 @@ private fun BikeItemRow(
             Text("${bike.totalDistance} $distUnit", fontSize = 13.sp, color = colors.onSurfaceVariant)
         }
         val subtitle = listOfNotNull(
-            bike.defaultSports.takeIf { it.isNotEmpty() }?.joinToString(", ", prefix = "По умолчанию: ", transform = GearLabels::sportName),
+            bike.defaultSports.takeIf { it.isNotEmpty() }?.joinToString(", ", prefix = stringResource(R.string.default_prefix), transform = GearLabels::sportName),
             bike.description.takeIf { it.isNotBlank() }
         )
         if (subtitle.isNotEmpty()) {
@@ -387,8 +388,8 @@ private fun BikeItemRow(
             )
         }
         Row(Modifier.padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            GearInlineAction(if (bike.active) "В архив (Retire)" else "Вернуть", colors.onSurfaceVariant, enabled, onToggleRetire)
-            GearInlineAction("Удалить", colors.error, enabled, onDelete)
+            GearInlineAction(if (bike.active) stringResource(R.string.archive) else stringResource(R.string.restore), colors.onSurfaceVariant, enabled, onToggleRetire)
+            GearInlineAction(stringResource(R.string.delete), colors.error, enabled, onDelete)
         }
     }
 }
@@ -417,23 +418,23 @@ private fun ShoeItemRow(
         }
         if (shoe.defaultSports.isNotEmpty()) {
             Text(
-                "По умолчанию: " + shoe.defaultSports.joinToString(", ", transform = GearLabels::sportName),
+                stringResource(R.string.default_prefix) + shoe.defaultSports.joinToString(", ", transform = GearLabels::sportName),
                 fontSize = 12.sp,
                 lineHeight = 16.sp,
                 color = colors.primary
             )
         }
         val meta = listOfNotNull(
-            shoe.notificationDistanceMeters?.let { "Напоминание: ${GearLabels.formatNotificationDistance(it, metric)}" },
+            shoe.notificationDistanceMeters?.let { stringResource(R.string.reminder, GearLabels.formatNotificationDistance(it, metric)) },
             shoe.description.takeIf { it.isNotBlank() }
         )
         if (meta.isNotEmpty()) {
             Text(meta.joinToString(" · "), fontSize = 12.sp, lineHeight = 16.sp, color = colors.onSurfaceVariant)
         }
         Row(Modifier.padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            GearInlineAction("Изменить", colors.primary, enabled, onEdit)
-            GearInlineAction(if (shoe.active) "В архив (Retire)" else "Вернуть", colors.onSurfaceVariant, enabled, onToggleRetire)
-            GearInlineAction("Удалить", colors.error, enabled, onDelete)
+            GearInlineAction(stringResource(R.string.change), colors.primary, enabled, onEdit)
+            GearInlineAction(if (shoe.active) stringResource(R.string.archive) else stringResource(R.string.restore), colors.onSurfaceVariant, enabled, onToggleRetire)
+            GearInlineAction(stringResource(R.string.delete), colors.error, enabled, onDelete)
         }
     }
 }
@@ -478,7 +479,7 @@ private fun AddBikeDialog(
 ) {
     val minWeight = if (metric) 2.3 else 5.0
     val maxWeight = if (metric) 68.7 else 151.4
-    val weightUnit = if (metric) "кг" else "фунтов"
+    val weightUnit = if (metric) stringResource(R.string.unit_kg) else stringResource(R.string.unit_pounds)
 
     var name by remember { mutableStateOf("") }
     var frameType by remember { mutableStateOf("3") }
@@ -493,15 +494,15 @@ private fun AddBikeDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Добавить велосипед") },
+        title = { Text(stringResource(R.string.add_bike)) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                CompactTextField(name, { name = it; error = null }, "Название *", enabled = !busy,
+                CompactTextField(name, { name = it; error = null }, stringResource(R.string.name_field), enabled = !busy,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next))
                 CompactPillDropdown(
                     options = frameOptions,
                     selected = frameType,
-                    prefix = "Рама: ",
+                    prefix = stringResource(R.string.frame_prefix),
                     enabled = !busy,
                     modifier = Modifier.fillMaxWidth(),
                     onSelect = { frameType = it }
@@ -509,18 +510,18 @@ private fun AddBikeDialog(
                 CompactTextField(
                     weightText,
                     { weightText = it.filter { ch -> ch.isDigit() || ch == '.' || ch == ',' }; error = null },
-                    "Вес ($weightUnit) *",
+                    stringResource(R.string.weight_field, weightUnit),
                     enabled = !busy,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Next)
                 )
-                CompactTextField(brand, { brand = it }, "Марка", enabled = !busy,
+                CompactTextField(brand, { brand = it }, stringResource(R.string.brand), enabled = !busy,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next))
-                CompactTextField(model, { model = it }, "Модель", enabled = !busy,
+                CompactTextField(model, { model = it }, stringResource(R.string.model), enabled = !busy,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next))
-                CompactTextField(notes, { notes = it }, "Заметки", enabled = !busy, minLines = 2, maxLines = 4)
+                CompactTextField(notes, { notes = it }, stringResource(R.string.notes), enabled = !busy, minLines = 2, maxLines = 4)
 
                 Text(
-                    "Спорт по умолчанию",
+                    stringResource(R.string.default_sport),
                     Modifier.padding(top = 4.dp, bottom = 2.dp),
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -532,7 +533,7 @@ private fun AddBikeDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !busy) { Text("Отмена") }
+            TextButton(onClick = onDismiss, enabled = !busy) { Text(stringResource(R.string.cancel)) }
         },
         confirmButton = {
             TextButton(
@@ -541,11 +542,11 @@ private fun AddBikeDialog(
                     val trimmedName = name.trim()
                     val weight = weightText.trim().replace(',', '.').toDoubleOrNull()
                     if (trimmedName.isEmpty()) {
-                        error = "Введите название велосипеда."
+                        error = localized(R.string.bike_name_required)
                         return@TextButton
                     }
                     if (weight == null || weight < minWeight || weight > maxWeight) {
-                        error = "Введите вес от $minWeight до $maxWeight $weightUnit."
+                        error = localized(R.string.weight_between, minWeight, maxWeight, weightUnit)
                         return@TextButton
                     }
                     onSubmit(
@@ -560,7 +561,7 @@ private fun AddBikeDialog(
                         )
                     )
                 }
-            ) { Text("Сохранить") }
+            ) { Text(stringResource(R.string.save)) }
         }
     )
 }
@@ -602,18 +603,18 @@ private fun ShoeDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (existing == null) "Добавить кроссовки" else "Редактировать кроссовки") },
+        title = { Text(if (existing == null) stringResource(R.string.add_shoes) else stringResource(R.string.edit_shoes)) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 CompactTextField(
                     brand,
                     { brand = it; showBrandSuggestions = it.isNotBlank(); error = null },
-                    "Бренд *",
+                    stringResource(R.string.brand_field),
                     enabled = !busy,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                     trailing = if (brands.isNotEmpty()) ({
                         IconButton(onClick = { showBrandPicker = true; showBrandSuggestions = false }, enabled = !busy) {
-                            Icon(Icons.Default.ArrowDropDown, "Выбрать бренд")
+                            Icon(Icons.Default.ArrowDropDown, stringResource(R.string.choose_brand))
                         }
                     }) else null
                 )
@@ -638,21 +639,21 @@ private fun ShoeDialog(
                         }
                     }
                 }
-                CompactTextField(model, { model = it; error = null }, "Модель *", enabled = !busy,
+                CompactTextField(model, { model = it; error = null }, stringResource(R.string.shoe_model_field), enabled = !busy,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next))
-                CompactTextField(nickname, { nickname = it }, "Название (необязательно)", enabled = !busy,
+                CompactTextField(nickname, { nickname = it }, stringResource(R.string.name_optional), enabled = !busy,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next))
-                CompactTextField(description, { description = it }, "Заметки", enabled = !busy, minLines = 2, maxLines = 4)
+                CompactTextField(description, { description = it }, stringResource(R.string.notes), enabled = !busy, minLines = 2, maxLines = 4)
 
                 Row(Modifier.fillMaxWidth().padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Напоминание о пробеге", Modifier.weight(1f), fontSize = 13.sp)
+                    Text(stringResource(R.string.mileage_reminder), Modifier.weight(1f), fontSize = 13.sp)
                     Switch(checked = notifyEnabled, onCheckedChange = { notifyEnabled = it }, enabled = !busy)
                 }
                 if (notifyEnabled) {
                     CompactPillDropdown(
                         options = notificationOptions,
                         selected = notifyMeters,
-                        prefix = "Порог: ",
+                        prefix = stringResource(R.string.threshold_prefix),
                         enabled = !busy,
                         modifier = Modifier.fillMaxWidth(),
                         onSelect = { notifyMeters = it }
@@ -660,7 +661,7 @@ private fun ShoeDialog(
                 }
 
                 Text(
-                    "Спорт по умолчанию",
+                    stringResource(R.string.default_sport),
                     Modifier.padding(top = 4.dp, bottom = 2.dp),
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -672,7 +673,7 @@ private fun ShoeDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !busy) { Text("Отмена") }
+            TextButton(onClick = onDismiss, enabled = !busy) { Text(stringResource(R.string.cancel)) }
         },
         confirmButton = {
             TextButton(
@@ -681,11 +682,11 @@ private fun ShoeDialog(
                     val trimmedBrand = brand.trim()
                     val trimmedModel = model.trim()
                     if (trimmedBrand.isEmpty()) {
-                        error = "Укажите бренд."
+                        error = localized(R.string.brand_required)
                         return@TextButton
                     }
                     if (trimmedModel.isEmpty()) {
-                        error = "Укажите модель."
+                        error = localized(R.string.shoe_model_required)
                         return@TextButton
                     }
                     onSubmit(
@@ -699,7 +700,7 @@ private fun ShoeDialog(
                         )
                     )
                 }
-            ) { Text("Сохранить") }
+            ) { Text(stringResource(R.string.save)) }
         }
     )
 
@@ -746,14 +747,14 @@ private fun BrandPickerDialog(
             Column(Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        "Бренд кроссовок (${filtered.size})",
+                        stringResource(R.string.shoe_brands, filtered.size),
                         Modifier.weight(1f),
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold
                     )
-                    TextButton(onClick = onDismiss) { Text("Закрыть") }
+                    TextButton(onClick = onDismiss) { Text(stringResource(R.string.close)) }
                 }
-                RoundedSearch(query, "Поиск бренда", "Название бренда", modifier = Modifier.fillMaxWidth()) {
+                RoundedSearch(query, stringResource(R.string.brand_search), stringResource(R.string.brand_name), modifier = Modifier.fillMaxWidth()) {
                     query = it
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)

@@ -56,6 +56,14 @@ class PageSectionsTest {
         assertThrows(IllegalArgumentException::class.java) { WorkoutHtml.details("<p>x</p>", Workout.ref("42")) }
     }
 
+    @Test fun anEmptyNameKeepsTheActivityAndItsComments() {
+        val html = page(stats, social).replace("Утро", " ")
+        val unnamed = WorkoutHtml.details(html, Workout.ref("42"))
+        assertEquals("Тренировка", unnamed.workout.title)
+        assertEquals(4, unnamed.workout.kudos)
+        assertEquals("Из ленты", WorkoutHtml.details(html, Workout.ref("42", title = "Из ленты")).workout.title)
+    }
+
     // The same activity in the feed, in a list and on its page.
     @Test fun unitsGiveTheSameNumbersEverywhere() {
         fun of(distance: String, gain: String) = ActivityStats.of(listOf(Metric(MetricLabel.DISTANCE, siteUnits(distance)),

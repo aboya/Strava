@@ -16,9 +16,8 @@ import android.content.Context
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import kotlinx.coroutines.flow.MutableStateFlow
+import dev.stride.reader.localized
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import java.util.UUID
 import kotlin.math.pow
 import kotlin.math.roundToInt
@@ -157,16 +156,6 @@ data class ScannedBleDevice(
     val servicesLabel: String = ""
 )
 
-data class BleConnectionInfo(
-    val connectedRoles: Set<SensorRole> = emptySet(),
-    val heartRate: Int? = null,
-    val cadence: Int? = null,
-    val power: Int? = null,
-    val temperatureC: Int? = null,
-    val bikeSpeedMps: Double? = null,
-    val runSpeedMps: Double? = null
-)
-
 /**
  * The sensor links shared by the map preview and the recording. The recording takes them over while the
  * preview still holds them, so Start does not drop and reopen a connection.
@@ -202,83 +191,26 @@ class BleSensorManager(private val context: Context) {
     private val mainHandler = Handler(Looper.getMainLooper())
     @Volatile
     private var keepConnected = false
-    private val _info = MutableStateFlow(BleConnectionInfo())
-    val info: StateFlow<BleConnectionInfo> = _info.asStateFlow()
+    private val readings = SensorReadings(store::wheelCircumferenceMm)
+    val info: StateFlow<BleConnectionInfo> = readings.info
 
     private val lock = Any()
-    private var hrValue: Pair<Int, Long>? = null
-    private var cadValue: Pair<Int, Long>? = null
-    private var pwrValue: Pair<Int, Long>? = null
-    private var tempValue: Pair<Int, Long>? = null
-    private var bikeSpeedValue: Pair<Double, Long>? = null
-    private var runSpeedValue: Pair<Double, Long>? = null
-    private var pendingBikeDistanceDelta = 0.0
-
-    private var prevWheelRevs: Long? = null
-    private var prevWheelTime: Int? = null
-    private var prevCrankRevs: Int? = null
-    private var prevCrankTime: Int? = null
-
     private var scanCallback: ScanCallback? = null
 
     @Volatile
     var diagnosticListener: ((BleDiagnosticEvent) -> Unit)? = null
 
     fun refreshFreshness() {
-        val now = System.currentTimeMillis()
-        val staleEvent = synchronized(lock) {
-            pruneStaleLocked(now)
-        }
-        staleEvent?.let { diagnosticListener?.invoke(it) }
+        val expired = readings.expire()
+        if (expired.isNotEmpty()) diagnosticListener?.invoke(BleDiagnosticEvent.Stale(System.currentTimeMillis(), expired))
     }
 
-    private fun pruneStaleLocked(now: Long): BleDiagnosticEvent.Stale? {
-        fun <T> fresh(pair: Pair<T, Long>?): Pair<T, Long>? = pair?.takeIf { now - it.second <= 5_000L }
-        val expired = mutableListOf<String>()
-        val nextHr = fresh(hrValue).also { if (hrValue != null && it == null) expired.add("hr") }
-        val nextCad = fresh(cadValue).also { if (cadValue != null && it == null) expired.add("cad") }
-        val nextPwr = fresh(pwrValue).also { if (pwrValue != null && it == null) expired.add("pwr") }
-        val nextTemp = fresh(tempValue).also { if (tempValue != null && it == null) expired.add("temp") }
-        val nextBikeSpd = fresh(bikeSpeedValue).also { if (bikeSpeedValue != null && it == null) expired.add("bikeSpeed") }
-        val nextRunSpd = fresh(runSpeedValue).also { if (runSpeedValue != null && it == null) expired.add("runSpeed") }
-        hrValue = nextHr
-        cadValue = nextCad
-        pwrValue = nextPwr
-        tempValue = nextTemp
-        bikeSpeedValue = nextBikeSpd
-        runSpeedValue = nextRunSpd
-        val cur = _info.value
-        val next = cur.copy(
-            heartRate = hrValue?.first,
-            cadence = cadValue?.first,
-            power = pwrValue?.first,
-            temperatureC = tempValue?.first,
-            bikeSpeedMps = bikeSpeedValue?.first,
-            runSpeedMps = runSpeedValue?.first
-        )
-        if (next != cur) _info.value = next
-        return if (expired.isNotEmpty()) BleDiagnosticEvent.Stale(now, expired) else null
-    }
+    /** What the wheel did until now is not part of the recording. */
+    fun restartWheel() = readings.restart()
 
     fun snapshotAndConsumeBikeDistance(): SensorSnapshot {
-        val now = System.currentTimeMillis()
-        var staleEvent: BleDiagnosticEvent.Stale? = null
-        val snap = synchronized(lock) {
-            staleEvent = pruneStaleLocked(now)
-            val delta = pendingBikeDistanceDelta
-            pendingBikeDistanceDelta = 0.0
-            SensorSnapshot(
-                heartRate = hrValue?.first,
-                cadence = cadValue?.first,
-                power = pwrValue?.first,
-                temperatureC = tempValue?.first,
-                bikeSpeedMps = bikeSpeedValue?.first,
-                bikeDistanceDeltaM = delta.takeIf { it > 0.0 },
-                runSpeedMps = runSpeedValue?.first
-            )
-        }
-        staleEvent?.let { diagnosticListener?.invoke(it) }
-        return snap
+        refreshFreshness()
+        return readings.take()
     }
 
     /** Connects the saved sensors. Links that are already open or opening stay as they are. */
@@ -292,7 +224,7 @@ class BleSensorManager(private val context: Context) {
             gatts.filter { (role, gatt) -> wanted.none { it.role == role && it.address == gatt.device.address } }
                 .onEach { (role, _) ->
                     gatts.remove(role)
-                    forgetLocked(role)
+                    readings.disconnected(role)
                 }
         }
         dropped.values.forEach(::closeGatt)
@@ -336,9 +268,7 @@ class BleSensorManager(private val context: Context) {
             override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
                 val now = System.currentTimeMillis()
                 if (newState == BluetoothProfile.STATE_CONNECTED) {
-                    synchronized(lock) {
-                        _info.value = _info.value.copy(connectedRoles = _info.value.connectedRoles + role)
-                    }
+                    readings.connected(role)
                     diagnosticListener?.invoke(BleDiagnosticEvent.Connection(now, role, "CONNECTED", status))
                     gatt.discoverServices()
                 } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
@@ -346,7 +276,7 @@ class BleSensorManager(private val context: Context) {
                         val current = gatts[role]
                         if (current != null && current !== gatt) return@synchronized true
                         gatts.remove(role)
-                        forgetLocked(role)
+                        readings.disconnected(role)
                         false
                     }
                     if (replaced) {
@@ -432,155 +362,13 @@ class BleSensorManager(private val context: Context) {
         runCatching { gatt.close() }
     }
 
-    private fun forgetLocked(role: SensorRole) {
-        when (role) {
-            SensorRole.HEART_RATE -> hrValue = null
-            SensorRole.TEMPERATURE -> tempValue = null
-            SensorRole.BIKE_SPEED -> bikeSpeedValue = null
-            SensorRole.STRYD -> {
-                runSpeedValue = null
-                pwrValue = null
-                cadValue = null
-            }
-            SensorRole.BIKE_POWER_CADENCE -> {
-                pwrValue = null
-                cadValue = null
-            }
-        }
-        _info.value = _info.value.copy(
-            connectedRoles = _info.value.connectedRoles - role,
-            heartRate = hrValue?.first,
-            cadence = cadValue?.first,
-            power = pwrValue?.first,
-            temperatureC = tempValue?.first,
-            bikeSpeedMps = bikeSpeedValue?.first,
-            runSpeedMps = runSpeedValue?.first
-        )
-    }
-
     private fun handleCharacteristic(role: SensorRole, uuid: UUID, data: ByteArray) {
-        val now = System.currentTimeMillis()
-        val parsed = LinkedHashMap<String, Any?>()
-        synchronized(lock) {
-            when (uuid) {
-                BleUuids.HR_MEASUREMENT -> {
-                    val hr = BlePacketParser.parseHeartRate(data)
-                    parsed["hr"] = hr
-                    hr?.let {
-                        hrValue = it to now
-                        _info.value = _info.value.copy(heartRate = it)
-                    }
-                }
-                BleUuids.CSC_MEASUREMENT -> {
-                    val csc = BlePacketParser.parseCsc(data)
-                    if (csc != null) {
-                        csc.wheelRevs?.let { parsed["wheelRevs"] = it }
-                        csc.wheelEventTime1024?.let { parsed["wheelTime1024"] = it }
-                        csc.crankRevs?.let { parsed["crankRevs"] = it }
-                        csc.crankEventTime1024?.let { parsed["crankTime1024"] = it }
-                        if (csc.wheelRevs != null && csc.wheelEventTime1024 != null) {
-                            val prevR = prevWheelRevs
-                            val prevT = prevWheelTime
-                            if (prevR != null && prevT != null) {
-                                val dRevs = (csc.wheelRevs - prevR).coerceAtLeast(0L)
-                                val dTimeTicks = (csc.wheelEventTime1024 - prevT) and 0xFFFF
-                                parsed["dWheelRevs"] = dRevs
-                                parsed["dWheelTicks"] = dTimeTicks
-                                if (dTimeTicks > 0 && dRevs in 1..200) {
-                                    val distM = dRevs * (store.wheelCircumferenceMm() / 1000.0)
-                                    val spd = distM / (dTimeTicks / 1024.0)
-                                    bikeSpeedValue = spd to now
-                                    pendingBikeDistanceDelta += distM
-                                    _info.value = _info.value.copy(bikeSpeedMps = spd)
-                                    parsed["bikeSpeedMps"] = spd
-                                    parsed["bikeDistDeltaM"] = distM
-                                } else if (dRevs == 0L) {
-                                    bikeSpeedValue = 0.0 to now
-                                    _info.value = _info.value.copy(bikeSpeedMps = 0.0)
-                                    parsed["bikeSpeedMps"] = 0.0
-                                }
-                            }
-                            prevWheelRevs = csc.wheelRevs
-                            prevWheelTime = csc.wheelEventTime1024
-                        }
-                        if (csc.crankRevs != null && csc.crankEventTime1024 != null) {
-                            updateCrankCadence(csc.crankRevs, csc.crankEventTime1024, now)?.let {
-                                parsed["cadence"] = it
-                            }
-                        }
-                    }
-                }
-                BleUuids.POWER_MEASUREMENT -> {
-                    val pwr = BlePacketParser.parseCyclingPower(data)
-                    if (pwr != null) {
-                        parsed["watts"] = pwr.watts
-                        pwr.crankRevs?.let { parsed["crankRevs"] = it }
-                        pwr.crankEventTime1024?.let { parsed["crankTime1024"] = it }
-                        pwrValue = pwr.watts to now
-                        _info.value = _info.value.copy(power = pwr.watts)
-                        if (pwr.crankRevs != null && pwr.crankEventTime1024 != null) {
-                            updateCrankCadence(pwr.crankRevs, pwr.crankEventTime1024, now)?.let {
-                                parsed["cadence"] = it
-                            }
-                        }
-                    }
-                }
-                BleUuids.RSC_MEASUREMENT -> {
-                    val rsc = BlePacketParser.parseRsc(data)
-                    if (rsc != null) {
-                        parsed["runSpeedMps"] = rsc.speedMps
-                        parsed["cadence"] = rsc.cadenceSpm
-                        runSpeedValue = rsc.speedMps to now
-                        cadValue = rsc.cadenceSpm to now
-                        _info.value = _info.value.copy(runSpeedMps = rsc.speedMps, cadence = rsc.cadenceSpm)
-                    }
-                }
-                BleUuids.TEMP_ENV_CHAR -> {
-                    val t = BlePacketParser.parseEnvTemperatureC(data)
-                    parsed["tempC"] = t
-                    t?.let {
-                        tempValue = it to now
-                        _info.value = _info.value.copy(temperatureC = it)
-                    }
-                }
-                BleUuids.TEMP_HEALTH_CHAR -> {
-                    val t = BlePacketParser.parseHealthTemperatureC(data)
-                    parsed["tempC"] = t
-                    t?.let {
-                        tempValue = it to now
-                        _info.value = _info.value.copy(temperatureC = it)
-                    }
-                }
-            }
-        }
+        val parsed = readings.packet(uuid, data)
         diagnosticListener?.let { cb ->
             val shortUuid = uuid.toString().substring(4, 8)
             val hex = data.joinToString("") { "%02x".format(it) }
-            cb(BleDiagnosticEvent.Packet(now, role, shortUuid, hex, parsed))
+            cb(BleDiagnosticEvent.Packet(System.currentTimeMillis(), role, shortUuid, hex, parsed))
         }
-    }
-
-    private fun updateCrankCadence(crankRevs: Int, crankTime1024: Int, now: Long): Int? {
-        val prevR = prevCrankRevs
-        val prevT = prevCrankTime
-        var computed: Int? = null
-        if (prevR != null && prevT != null) {
-            val dRevs = (crankRevs - prevR) and 0xFFFF
-            val dTime = (crankTime1024 - prevT) and 0xFFFF
-            if (dTime > 0 && dRevs in 1..60) {
-                val rpm = ((dRevs / (dTime / 1024.0)) * 60.0).roundToInt().coerceIn(0, 254)
-                cadValue = rpm to now
-                _info.value = _info.value.copy(cadence = rpm)
-                computed = rpm
-            } else if (dRevs == 0) {
-                cadValue = 0 to now
-                _info.value = _info.value.copy(cadence = 0)
-                computed = 0
-            }
-        }
-        prevCrankRevs = crankRevs
-        prevCrankTime = crankTime1024
-        return computed
     }
 
     @SuppressLint("MissingPermission")
@@ -592,20 +380,7 @@ class BleSensorManager(private val context: Context) {
         }
         val open = synchronized(lock) { gatts.values.toList().also { gatts.clear() } }
         open.forEach(::closeGatt)
-        synchronized(lock) {
-            hrValue = null
-            cadValue = null
-            pwrValue = null
-            tempValue = null
-            bikeSpeedValue = null
-            runSpeedValue = null
-            pendingBikeDistanceDelta = 0.0
-            prevWheelRevs = null
-            prevWheelTime = null
-            prevCrankRevs = null
-            prevCrankTime = null
-            _info.value = BleConnectionInfo()
-        }
+        readings.clear()
     }
 
     @SuppressLint("MissingPermission")
@@ -620,7 +395,7 @@ class BleSensorManager(private val context: Context) {
                 val addr = dev.address ?: return
                 val recordName = result.scanRecord?.deviceName?.takeIf { it.isNotBlank() }
                 val cachedName = runCatching { dev.name }.getOrNull()?.takeIf { it.isNotBlank() }
-                val name = recordName ?: cachedName ?: "Без имени"
+                val name = recordName ?: cachedName ?: localized(R.string.recording_ble_unnamed)
                 val uuids = result.scanRecord?.serviceUuids?.map { it.uuid }.orEmpty()
                 val matches = targetUuid in uuids ||
                     (role == SensorRole.STRYD && BleUuids.POWER_SERVICE in uuids) ||
@@ -628,18 +403,18 @@ class BleSensorManager(private val context: Context) {
                     (role == SensorRole.TEMPERATURE && BleUuids.HEALTH_THERM_SERVICE in uuids)
                 val serviceNames = uuids.mapNotNull { uuid ->
                     when (uuid) {
-                        BleUuids.HR_SERVICE -> "Пульс"
-                        BleUuids.CSC_SERVICE -> "Скорость/каденс"
-                        BleUuids.POWER_SERVICE -> "Мощность"
-                        BleUuids.RSC_SERVICE -> "Бег (RSC)"
-                        BleUuids.ENV_SERVICE, BleUuids.HEALTH_THERM_SERVICE -> "Температура"
+                        BleUuids.HR_SERVICE -> localized(R.string.recording_ble_heart)
+                        BleUuids.CSC_SERVICE -> localized(R.string.recording_ble_speed_cadence)
+                        BleUuids.POWER_SERVICE -> localized(R.string.recording_ble_power)
+                        BleUuids.RSC_SERVICE -> localized(R.string.recording_ble_run)
+                        BleUuids.ENV_SERVICE, BleUuids.HEALTH_THERM_SERVICE -> localized(R.string.recording_ble_temperature)
                         else -> null
                     }
                 }.distinct().joinToString(", ")
                 val item = ScannedBleDevice(addr, name, result.rssi, matches, serviceNames)
                 val prev = seen[addr]
                 if (prev == null || item.matchesRole != prev.matchesRole ||
-                    (prev.name == "Без имени" && item.name != "Без имени")
+                    (prev.name == localized(R.string.recording_ble_unnamed) && item.name != localized(R.string.recording_ble_unnamed))
                 ) {
                     seen[addr] = item
                     onFound(item)

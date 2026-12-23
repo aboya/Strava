@@ -6,14 +6,18 @@ import java.io.Writer
 import java.util.Locale
 import kotlin.math.*
 
-enum class ExploreMode(val label: String) {
-    ROUTES("Маршруты"), SEGMENTS("Сегменты"), NONE("Ничего")
+enum class ExploreMode(private val labelText: ModelText) {
+    ROUTES(ModelText.ROUTES), SEGMENTS(ModelText.SEGMENTS), NONE(ModelText.NOTHING);
+
+    val label get() = localized(labelText)
 }
 
-enum class ExploreSport(val label: String, val wire: String, val segmentType: Int? = null) {
-    ALL("Все виды", ""), RUN("Бег", "Run", 9), RIDE("Вело", "Ride", 1),
-    TRAIL("Трейл", "TrailRun"), WALK("Ходьба", "Walk"), HIKE("Поход", "Hike"),
-    MTB("Маунтинбайк", "MountainBikeRide"), GRAVEL("Гравий", "GravelRide");
+enum class ExploreSport(private val labelText: ModelText, val wire: String, val segmentType: Int? = null) {
+    ALL(ModelText.ALL_SPORTS, ""), RUN(ModelText.RUN, "Run", 9), RIDE(ModelText.CYCLING_SHORT, "Ride", 1),
+    TRAIL(ModelText.TRAIL, "TrailRun"), WALK(ModelText.WALK, "Walk"), HIKE(ModelText.HIKE, "Hike"),
+    MTB(ModelText.MOUNTAIN_BIKE, "MountainBikeRide"), GRAVEL(ModelText.GRAVEL, "GravelRide");
+
+    val label get() = localized(labelText)
 
     fun matches(line: ExploreLine) = this == ALL || line.sport == wire
 }

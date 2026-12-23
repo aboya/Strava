@@ -18,11 +18,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.stride.reader.*
+import dev.stride.reader.R
 import dev.stride.reader.feed.FeedStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -47,7 +49,7 @@ internal fun ChallengesScreen(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 BackButton(back)
                 Text("Challenges", Modifier.weight(1f), fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                IconButton({ gallery.cards.reload(clear = true) }, enabled = pending == null) { Icon(Icons.Default.Refresh, "Обновить") }
+                IconButton({ gallery.cards.reload(clear = true) }, enabled = pending == null) { Icon(Icons.Default.Refresh, stringResource(R.string.refresh)) }
             }
             LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(ChallengeSport.entries) { choice ->
@@ -60,9 +62,9 @@ internal fun ChallengesScreen(
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 val list = cards
                 when {
-                    failed != null -> RetryButton("Не удалось загрузить", failed) { gallery.cards.reload(clear = true) }
+                    failed != null -> RetryButton(stringResource(R.string.load_failed), failed) { gallery.cards.reload(clear = true) }
                     list == null -> CircularProgressIndicator(color = Orange)
-                    list.isEmpty() -> Text("Нет доступных челленджей")
+                    list.isEmpty() -> Text(stringResource(R.string.challenges_empty))
                     else -> key(sport) {
                         LazyVerticalGrid(GridCells.Adaptive(154.dp), Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -108,7 +110,7 @@ private fun ChallengeTile(card: GalleryChallenge, pending: Long?, open: () -> Un
                     contentColor = if (card.joined) Orange else Color.White),
                 border = if (card.joined) androidx.compose.foundation.BorderStroke(1.dp, Orange) else null) {
                 if (busy) CircularProgressIndicator(Modifier.size(18.dp), color = Orange, strokeWidth = 2.dp)
-                else Text(if (card.joined) "Покинуть" else "Вступить")
+                else Text(if (card.joined) stringResource(R.string.leave) else stringResource(R.string.join))
             }
         }
     }

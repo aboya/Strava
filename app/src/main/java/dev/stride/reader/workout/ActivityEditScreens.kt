@@ -21,10 +21,12 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.stride.reader.*
+import dev.stride.reader.R
 import dev.stride.reader.activity.ActivityApi
 import dev.stride.reader.activity.ActivityEditorStreams
 import dev.stride.reader.activity.CreateSegmentData
@@ -73,7 +75,7 @@ internal fun CropActivityScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     BackButton(onBack)
-                    Text("Обрезать тренировку", fontSize = 19.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    Text(stringResource(R.string.crop_workout), fontSize = 19.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                     TextButton(
                         enabled = data != null && !edit.saving && (startIndex > 0 || endIndex < lastIndex) && startIndex < endIndex,
                         onClick = {
@@ -81,7 +83,7 @@ internal fun CropActivityScreen(
                                 if (edits.crop(edit, startIndex, endIndex)) onDone()
                             }
                         }
-                    ) { Text("Обрезать", fontWeight = FontWeight.Bold) }
+                    ) { Text(stringResource(R.string.crop), fontWeight = FontWeight.Bold) }
                 }
                 HorizontalDivider()
                 if ((data == null && edit.error == null) || edit.saving) {
@@ -90,7 +92,7 @@ internal fun CropActivityScreen(
                 edit.error?.let { msg ->
                     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(msg, color = MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f))
-                        if (data == null) TextButton(onClick = { edit.form.reload() }) { Text("Повторить") }
+                        if (data == null) TextButton(onClick = { edit.form.reload() }) { Text(stringResource(R.string.retry)) }
                     }
                 }
                 if (streams == null || streams.points.size < 2) return@Column
@@ -138,7 +140,7 @@ internal fun CropActivityScreen(
                     val keptSec = ((streams.time.getOrNull(endIndex) ?: 0) - (streams.time.getOrNull(startIndex) ?: 0)).coerceAtLeast(0)
 
                     Text(
-                        "Оранжевый — останется (${formatSec(keptSec)}) · Синий — удалится",
+                        stringResource(R.string.crop_legend, formatSec(keptSec)),
                         fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -164,8 +166,8 @@ internal fun CropActivityScreen(
                     )
 
                     TrimControlRow(
-                        label = "Начало",
-                        valueText = "-$startCutSec с",
+                        label = stringResource(R.string.start),
+                        valueText = stringResource(R.string.cut_seconds, startCutSec),
                         canMinus = !edit.saving && startIndex > 0,
                         canPlus = !edit.saving && startIndex + 1 < endIndex,
                         onMinus = {
@@ -181,8 +183,8 @@ internal fun CropActivityScreen(
                     )
 
                     TrimControlRow(
-                        label = "Конец",
-                        valueText = "-$endCutSec с",
+                        label = stringResource(R.string.end),
+                        valueText = stringResource(R.string.cut_seconds, endCutSec),
                         canMinus = !edit.saving && endIndex - 1 > startIndex,
                         canPlus = !edit.saving && endIndex < lastIndex,
                         onMinus = {
@@ -198,7 +200,7 @@ internal fun CropActivityScreen(
                     )
 
                     RangeChart(
-                        title = if (isRunPace) "Темп" else "Скорость",
+                        title = if (isRunPace) stringResource(R.string.pace) else stringResource(R.string.speed),
                         values = streams.speedKmh,
                         window = window,
                         keepStart = startIndex,
@@ -211,7 +213,7 @@ internal fun CropActivityScreen(
                             if (isRunPace) {
                                 if (v > 0.3) formatPaceSeconds(3600.0 / v) else "—"
                             } else {
-                                String.format(java.util.Locale.US, "%.1f км/ч", v)
+                                localized(R.string.speed_value, String.format(java.util.Locale.US, "%.1f", v))
                             }
                         },
                         onDragStart = { next ->
@@ -264,7 +266,7 @@ internal fun CreateSegmentScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     BackButton(onBack)
-                    Text("Создать сегмент", fontSize = 19.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    Text(stringResource(R.string.create_segment), fontSize = 19.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                     TextButton(
                         enabled = data != null && !edit.saving && name.isNotBlank() && startIndex < endIndex,
                         onClick = {
@@ -272,7 +274,7 @@ internal fun CreateSegmentScreen(
                                 edits.createSegment(edit, name, startIndex..endIndex, privateSegment, onCreated)
                             }
                         }
-                    ) { Text("Создать", fontWeight = FontWeight.Bold) }
+                    ) { Text(stringResource(R.string.create), fontWeight = FontWeight.Bold) }
                 }
                 HorizontalDivider()
                 if ((data == null && edit.error == null) || edit.saving) {
@@ -281,7 +283,7 @@ internal fun CreateSegmentScreen(
                 edit.error?.let { msg ->
                     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(msg, color = MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f))
-                        if (data == null) TextButton(onClick = { edit.form.reload() }) { Text("Повторить") }
+                        if (data == null) TextButton(onClick = { edit.form.reload() }) { Text(stringResource(R.string.retry)) }
                     }
                 }
                 if (streams == null || streams.points.size < 2) return@Column
@@ -327,20 +329,20 @@ internal fun CreateSegmentScreen(
                     CompactTextField(
                         value = name,
                         onValueChange = { name = it },
-                        label = "Название сегмента",
+                        label = stringResource(R.string.segment_name),
                         enabled = !edit.saving,
                         isError = name.isBlank()
                     )
 
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("Приватный сегмент", Modifier.weight(1f), fontSize = 14.sp)
+                        Text(stringResource(R.string.private_segment), Modifier.weight(1f), fontSize = 14.sp)
                         Switch(checked = privateSegment, onCheckedChange = { privateSegment = it }, enabled = !edit.saving)
                     }
 
                     val segDistM = ((streams.distance.getOrNull(endIndex) ?: 0.0) - (streams.distance.getOrNull(startIndex) ?: 0.0)).coerceAtLeast(0.0)
                     val segSec = ((streams.time.getOrNull(endIndex) ?: 0) - (streams.time.getOrNull(startIndex) ?: 0)).coerceAtLeast(0)
                     Text(
-                        "Участок: ${formatDistanceMeters(segDistM)} · ${formatSec(segSec)}",
+                        stringResource(R.string.segment_part, formatDistanceMeters(segDistM), formatSec(segSec)),
                         fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -368,7 +370,7 @@ internal fun CreateSegmentScreen(
                     val startDistM = streams.distance.getOrNull(startIndex) ?: 0.0
                     val endDistM = streams.distance.getOrNull(endIndex) ?: 0.0
                     TrimControlRow(
-                        label = "Старт",
+                        label = stringResource(R.string.start_point),
                         valueText = formatDistanceMeters(startDistM),
                         canMinus = !edit.saving && startIndex > 0,
                         canPlus = !edit.saving && startIndex + 1 < endIndex,
@@ -385,7 +387,7 @@ internal fun CreateSegmentScreen(
                     )
 
                     TrimControlRow(
-                        label = "Финиш",
+                        label = stringResource(R.string.finish_point),
                         valueText = formatDistanceMeters(endDistM),
                         canMinus = !edit.saving && endIndex - 1 > startIndex,
                         canPlus = !edit.saving && endIndex < lastIndex,
@@ -402,7 +404,7 @@ internal fun CreateSegmentScreen(
                     )
 
                     RangeChart(
-                        title = if (isRunPace) "Темп" else "Скорость",
+                        title = if (isRunPace) stringResource(R.string.pace) else stringResource(R.string.speed),
                         values = streams.speedKmh,
                         window = window,
                         keepStart = startIndex,
@@ -415,7 +417,7 @@ internal fun CreateSegmentScreen(
                             if (isRunPace) {
                                 if (v > 0.3) formatPaceSeconds(3600.0 / v) else "—"
                             } else {
-                                String.format(java.util.Locale.US, "%.1f км/ч", v)
+                                localized(R.string.speed_value, String.format(java.util.Locale.US, "%.1f", v))
                             }
                         },
                         onDragStart = { next ->
@@ -432,7 +434,7 @@ internal fun CreateSegmentScreen(
 
                     if (streams.altitude.any { it != null }) {
                         RangeChart(
-                            title = "Высота",
+                            title = stringResource(R.string.height),
                             values = streams.altitude,
                             window = window,
                             keepStart = startIndex,
@@ -441,7 +443,7 @@ internal fun CreateSegmentScreen(
                             lastIndex = lastIndex,
                             keepColor = AltitudeGreen,
                             otherColor = MutedTrack,
-                            formatValue = { v -> "${v.roundToInt()} м" },
+                            formatValue = { v -> localized(R.string.meters_value, v.roundToInt()) },
                             onDragStart = { next ->
                                 if (frozenWindow == null) frozenWindow = window
                                 activeHandle = TrimHandle.START
@@ -457,7 +459,7 @@ internal fun CreateSegmentScreen(
 
                     if (streams.heartrate.any { it != null }) {
                         RangeChart(
-                            title = "Пульс",
+                            title = stringResource(R.string.heart_rate),
                             values = streams.heartrate.map { it?.toDouble() },
                             window = window,
                             keepStart = startIndex,
@@ -466,7 +468,7 @@ internal fun CreateSegmentScreen(
                             lastIndex = lastIndex,
                             keepColor = HeartRateRed,
                             otherColor = MutedTrack,
-                            formatValue = { v -> "${v.roundToInt()} уд/мин" },
+                            formatValue = { v -> localized(R.string.heart_value, v.roundToInt()) },
                             onDragStart = { next ->
                                 if (frozenWindow == null) frozenWindow = window
                                 activeHandle = TrimHandle.START
@@ -514,7 +516,7 @@ internal fun EditMapVisibilityScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     BackButton(onBack)
-                    Text("Видимость карты", fontSize = 19.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    Text(stringResource(R.string.map_visibility), fontSize = 19.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                     TextButton(
                         enabled = data != null && !edit.saving,
                         onClick = {
@@ -523,7 +525,7 @@ internal fun EditMapVisibilityScreen(
                                 if (edits.saveVisibility(edit, part.hidden(lastIndex))) onDone()
                             }
                         }
-                    ) { Text("Сохранить", fontWeight = FontWeight.Bold) }
+                    ) { Text(stringResource(R.string.save), fontWeight = FontWeight.Bold) }
                 }
                 HorizontalDivider()
                 if ((data == null && edit.error == null) || edit.saving) {
@@ -532,7 +534,7 @@ internal fun EditMapVisibilityScreen(
                 edit.error?.let { msg ->
                     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(msg, color = MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f))
-                        if (data == null) TextButton(onClick = { edit.form.reload() }) { Text("Повторить") }
+                        if (data == null) TextButton(onClick = { edit.form.reload() }) { Text(stringResource(R.string.retry)) }
                     }
                 }
                 if (data == null || data.points.size < 2) return@Column
@@ -562,7 +564,7 @@ internal fun EditMapVisibilityScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("Скрыть всю карту", Modifier.weight(1f), fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                        Text(stringResource(R.string.hide_whole_map), Modifier.weight(1f), fontSize = 15.sp, fontWeight = FontWeight.Medium)
                         Switch(checked = hideAll, onCheckedChange = { hideAll = it }, enabled = !edit.saving)
                     }
 
@@ -571,7 +573,7 @@ internal fun EditMapVisibilityScreen(
                         val totalM = data.distance.lastOrNull() ?: 0.0
                         val hiddenEndM = (totalM - (data.distance.getOrNull(visibleEnd) ?: totalM)).coerceAtLeast(0.0)
                         Text(
-                            "Скрыть начало: ${formatDistanceMeters(hiddenStartM)} · Скрыть конец: ${formatDistanceMeters(hiddenEndM)}",
+                            stringResource(R.string.hide_ends, formatDistanceMeters(hiddenStartM), formatDistanceMeters(hiddenEndM)),
                             fontSize = 13.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -596,7 +598,7 @@ internal fun EditMapVisibilityScreen(
                                 onClick = { visibleStart = 0; visibleEnd = lastIndex },
                                 enabled = !edit.saving,
                                 modifier = Modifier.weight(1f)
-                            ) { Text("Показать всё") }
+                            ) { Text(stringResource(R.string.show_all)) }
                         }
                     }
                 }
@@ -882,7 +884,7 @@ private fun formatPaceSeconds(secPerKm: Double): String {
     val total = secPerKm.roundToInt().coerceAtLeast(0)
     val m = total / 60
     val s = total % 60
-    return "$m:%02d /км".format(s)
+    return localized(R.string.pace_value, "%d:%02d".format(m, s))
 }
 
 private fun formatSec(seconds: Int): String {
@@ -893,8 +895,8 @@ private fun formatSec(seconds: Int): String {
 }
 
 private fun formatDistanceMeters(meters: Double): String {
-    return if (meters >= 1000.0) String.format(java.util.Locale.US, "%.2f км", meters / 1000.0)
-    else "${meters.roundToInt()} м"
+    return if (meters >= 1000.0) localized(R.string.km_value, String.format(java.util.Locale.US, "%.2f", meters / 1000.0))
+    else localized(R.string.meters_value, meters.roundToInt())
 }
 
 internal fun demoTruncateData(): TruncateLoadData {

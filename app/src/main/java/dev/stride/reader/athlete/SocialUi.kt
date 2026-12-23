@@ -16,6 +16,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
@@ -43,7 +44,7 @@ internal fun remoteThumbnail(url: String?): ImageBitmap? {
 @Composable
 internal fun AuthorAvatar(workout: Workout, author: Person?, open: (Person) -> Unit, modifier: Modifier) {
     val clickable = if (author == null) modifier else modifier.clip(CircleShape)
-        .clickable(onClickLabel = "Открыть профиль") { open(author) }
+        .clickable(onClickLabel = stringResource(R.string.open_profile)) { open(author) }
     Avatar(workout.author, workout.avatar, clickable)
 }
 
@@ -52,7 +53,7 @@ internal fun Avatar(name: String, url: String?, modifier: Modifier, fontSize: Te
     val colors = MaterialTheme.colorScheme
     val photo = remoteThumbnail(url)
     Box(modifier.clip(CircleShape).background(colors.secondaryContainer), contentAlignment = Alignment.Center) {
-        if (photo != null) Image(photo, "Аватар", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        if (photo != null) Image(photo, stringResource(R.string.avatar), Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         else Text(name.split(' ').filter(String::isNotBlank).take(2).joinToString("") { it.take(1).uppercase() },
             color = colors.primary, fontWeight = FontWeight.Bold, fontSize = fontSize)
     }
@@ -61,7 +62,7 @@ internal fun Avatar(name: String, url: String?, modifier: Modifier, fontSize: Te
 @Composable
 internal fun KudosIcon(liked: Boolean, modifier: Modifier, tint: Color = if (liked) Orange else LocalContentColor.current) {
     Icon(painterResource(if (liked) R.drawable.ic_kudos_filled else R.drawable.ic_kudos),
-        if (liked) "Лайк поставлен" else "Лайк", modifier, tint)
+        if (liked) stringResource(R.string.liked) else stringResource(R.string.like), modifier, tint)
 }
 
 // A thumb that cannot add a kudo opens the list of athletes who gave one. The counter always opens the list.
@@ -82,23 +83,23 @@ internal fun SocialButtons(item: Workout, busy: Boolean, like: () -> Unit, liker
             }
             val counter = compact || item.kudos > 0
             Box(Modifier.heightIn(min = 48.dp).widthIn(min = 48.dp)
-                .clickable(enabled = !canLike || !busy, onClickLabel = if (canLike) "Поставить лайк" else "Кто поставил лайк",
+                .clickable(enabled = !canLike || !busy, onClickLabel = if (canLike) stringResource(R.string.give_kudos) else stringResource(R.string.kudos_people),
                     onClick = if (canLike) like else likers)
                 .padding(start = 12.dp, end = if (counter) 6.dp else 12.dp), contentAlignment = Alignment.Center) {
                 KudosIcon(item.liked, Modifier.size(iconSize), tint)
             }
-            if (counter) Box(Modifier.heightIn(min = 48.dp).clickable(onClickLabel = "Кто поставил лайк", onClick = likers)
+            if (counter) Box(Modifier.heightIn(min = 48.dp).clickable(onClickLabel = stringResource(R.string.kudos_people), onClick = likers)
                 .padding(end = 12.dp), contentAlignment = Alignment.Center) {
                 Text(item.kudos.toString(), fontSize = 14.sp, color = tint)
             }
         }
         Row(Modifier.heightIn(min = 48.dp).widthIn(min = 48.dp).clickable(onClick = comments)
             .padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(painterResource(R.drawable.ic_comments), "Комментарии", Modifier.size(iconSize))
+            Icon(painterResource(R.drawable.ic_comments), stringResource(R.string.comments), Modifier.size(iconSize))
             if (compact || item.comments > 0) Text(item.comments.toString(), Modifier.padding(start = 6.dp), fontSize = 14.sp)
         }
         if (share != null) IconButton(onClick = share) {
-            Icon(Icons.Default.Share, "Поделиться", Modifier.size(24.dp))
+            Icon(Icons.Default.Share, stringResource(R.string.share), Modifier.size(24.dp))
         }
     }
 }

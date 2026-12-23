@@ -6,7 +6,9 @@ import android.provider.OpenableColumns
 import androidx.compose.runtime.mutableStateMapOf
 import dev.stride.reader.HttpFailure
 import dev.stride.reader.LoginRequired
+import dev.stride.reader.R
 import dev.stride.reader.activity.ActivityApi
+import dev.stride.reader.localized
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -46,12 +48,12 @@ internal class TrackUploadState(private val requests: TrackUploadRequests,
         states[key] = UploadUiState.Uploading(0, file.name)
         try {
             val previous = pending[key]
-            if (previous == null && file.size == 0L) throw TrackUploadException("Файл трека пустой")
+            if (previous == null && file.size == 0L) throw TrackUploadException(localized(R.string.track_file_empty))
             var entry = if (previous == null) requests.startUpload(file) else requests.uploadProgress(previous)
             val id = previous ?: entry.uploadId
             pending[key] = id
             for (attempt in 0..45) {
-                if (entry.uploadId != id) throw TrackUploadException("Не совпадает ID загрузки")
+                if (entry.uploadId != id) throw TrackUploadException(localized(R.string.upload_id_mismatch))
                 if (entry.workflow == "error" || entry.workflow == "empty" || entry.error != null) {
                     pending.remove(key)
                     throw TrackUploadException(TrackUploadParser.formatFailure(entry))
@@ -67,16 +69,16 @@ internal class TrackUploadState(private val requests: TrackUploadRequests,
                 waitForPoll()
                 entry = requests.uploadProgress(id)
             }
-            throw TrackUploadException("Превышено время ожидания обработки трека")
+            throw TrackUploadException(localized(R.string.upload_timeout))
         } catch (e: CancellationException) {
             states.remove(key)
             throw e
         } catch (e: Exception) {
             val message = when (e) {
-                is LoginRequired -> "Требуется вход в Strava"
-                is HttpFailure -> "Ошибка сервера (${e.status})"
-                is TrackUploadException -> e.message ?: "Ошибка загрузки трека"
-                else -> "Не удалось загрузить файл"
+                is LoginRequired -> localized(R.string.login_required)
+                is HttpFailure -> localized(R.string.server_error, e.status)
+                is TrackUploadException -> e.message ?: localized(R.string.track_upload_error)
+                else -> localized(R.string.file_upload_failed)
             }
             states[key] = UploadUiState.Failed(message, canCheckAgain = key in pending)
             throw e

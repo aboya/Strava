@@ -22,6 +22,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import dev.stride.reader.*
+import dev.stride.reader.R
 
 internal class SplitSelection {
     var marked by mutableStateOf(emptySet<Int>())
@@ -74,7 +75,7 @@ internal fun Modifier.splitGestures(selection: SplitSelection, count: Int) = poi
 internal fun Modifier.splitHighlight(selection: SplitSelection, index: Int, color: Color) =
     semantics(mergeDescendants = true) {
         selected = index in selection.marked
-        onClick(if (index in selection.marked) "Снять выделение" else "Выделить отрезок") {
+        onClick(if (index in selection.marked) localized(R.string.selection_clear) else localized(R.string.split_select)) {
             selection.finish(index)
             true
         }

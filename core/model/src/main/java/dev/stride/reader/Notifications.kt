@@ -38,8 +38,8 @@ private fun notificationDate(value: String): String {
     if (parts.size != 2) return value
     return try {
         val day = when (parts[0]) {
-            "Today" -> "Сегодня"
-            "Yesterday" -> "Вчера"
+            "Today" -> localized(ModelText.TODAY)
+            "Yesterday" -> localized(ModelText.YESTERDAY)
             else -> LocalDate.parse(parts[0], englishDate).format(localDate)
         }
         "$day · " + LocalTime.parse(parts[1], englishTime)
@@ -68,7 +68,7 @@ fun parseNotifications(body: String): List<FeedNotification> {
                 "gave-kudos", "comment-created", "comment-mentioned", "reaction-received" -> message.selectFirst("strong")?.text()
                 else -> null
             }
-            Person(id, name.orEmpty().ifBlank { "Спортсмен" }, icon)
+            Person(id, name.orEmpty().ifBlank { localized(ModelText.ATHLETE) }, icon)
         }
         val activityId = activityLink.matchEntire(path)?.groupValues?.get(1)
         val opensComments = activityId != null && (fragment == "comments" || category in commentCategories)

@@ -16,6 +16,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -53,7 +54,7 @@ internal fun Summary(item: Workout, profile: Profile?, pending: Boolean, busy: B
         try {
             context.startActivity(Intent(Intent.ACTION_VIEW, link.toUri()))
         } catch (_: android.content.ActivityNotFoundException) {
-            android.widget.Toast.makeText(context, "Не удалось открыть Strava", android.widget.Toast.LENGTH_SHORT).show()
+            android.widget.Toast.makeText(context, localized(R.string.strava_open_error), android.widget.Toast.LENGTH_SHORT).show()
         }
     }
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 16.dp)) {
@@ -88,7 +89,7 @@ internal fun Summary(item: Workout, profile: Profile?, pending: Boolean, busy: B
                 if (challenge.url.startsWith("$ORIGIN/challenges/")) {
                     Button(onClick = { open(challenge.url) }, enabled = !pending, colors = ButtonDefaults.buttonColors(
                         containerColor = Orange, contentColor = Color.White), contentPadding = PaddingValues(horizontal = 12.dp)) {
-                        Text("Ещё", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text(stringResource(R.string.more), fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -147,7 +148,7 @@ internal fun Summary(item: Workout, profile: Profile?, pending: Boolean, busy: B
         Box(Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp)) {
             SocialButtons(item, busy, like, likers, comments, compact = false, share = if (url == null) null else ({
                 val intent = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, url)
-                context.startActivity(Intent.createChooser(intent, "Поделиться тренировкой"))
+                context.startActivity(Intent.createChooser(intent, localized(R.string.share_workout)))
             }))
         }
     }

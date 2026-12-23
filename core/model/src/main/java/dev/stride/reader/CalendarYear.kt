@@ -4,6 +4,7 @@ import com.google.gson.JsonParser
 import com.google.gson.stream.JsonReader
 import java.io.StringReader
 import java.time.LocalDate
+import java.time.YearMonth
 
 data class CalendarEntry(val id: String, val name: String, val sport: String, val race: Boolean = false)
 
@@ -11,10 +12,28 @@ data class CalendarYear(val year: Int, val days: Map<LocalDate, List<CalendarEnt
     fun marked(ids: Set<String>) = copy(days = days.mapValues { (_, entries) ->
         entries.map { it.copy(race = it.id in ids) }
     })
+
+    val activeDays get() = days.values.count { it.isNotEmpty() }
+    val races get() = days.values.sumOf { entries -> entries.count { it.race } }
+
+    // The most days in a row with a workout, within this year.
+    val longestStreak: Int get() {
+        var best = 0
+        var length = 0
+        var last: LocalDate? = null
+        for (date in days.filterValues { it.isNotEmpty() }.keys.sorted()) {
+            length = if (last?.plusDays(1) == date) length + 1 else 1
+            best = maxOf(best, length)
+            last = date
+        }
+        return best
+    }
+
+    fun month(month: YearMonth) = days.filterKeys { YearMonth.from(it) == month }
 }
 
-private val monthsOf = listOf("января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа",
-    "сентября", "октября", "ноября", "декабря")
+private val monthsOf get() = listOf(localized(ModelText.OF_JANUARY), localized(ModelText.OF_FEBRUARY), localized(ModelText.OF_MARCH), localized(ModelText.OF_APRIL), localized(ModelText.OF_MAY), localized(ModelText.OF_JUNE), localized(ModelText.OF_JULY), localized(ModelText.OF_AUGUST),
+    localized(ModelText.OF_SEPTEMBER), localized(ModelText.OF_OCTOBER), localized(ModelText.OF_NOVEMBER), localized(ModelText.OF_DECEMBER))
 
 fun calendarDate(date: LocalDate) = "${date.dayOfMonth} ${monthsOf[date.monthValue - 1]} ${date.year}"
 
@@ -48,7 +67,7 @@ object CalendarParser {
                     fun text(name: String) = activity.text(name)
                     val id = text("id").takeIf { it.matches(numericId) } ?: return@mapNotNull null
                     val type = text("type")
-                    val sport = Sport.labels[type] ?: type.ifEmpty { "Тренировка" }
+                    val sport = Sport.labels[type] ?: type.ifEmpty { localized(ModelText.WORKOUT) }
                     CalendarEntry(id, text("name").ifEmpty { sport }, sport)
                 }
                 if (entries.isNotEmpty()) days[date] = entries

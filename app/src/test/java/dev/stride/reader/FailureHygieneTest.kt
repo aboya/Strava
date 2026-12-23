@@ -38,7 +38,7 @@ class FailureHygieneTest {
         "core/strava/VpnTransport.kt" to 3,
         "recording/record/BleSensors.kt" to 3,
         "recording/record/LocationSources.kt" to 5,
-        "recording/record/TrackRecorderService.kt" to 3
+        "recording/record/TrackRecorderService.kt" to 2
     )
 
     @Test fun noNewSilentFailures() {

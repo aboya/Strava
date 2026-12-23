@@ -9,9 +9,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.google.gson.JsonParser
 import dev.stride.reader.*
+import dev.stride.reader.R
 import dev.stride.reader.map.MapTiles
 import dev.stride.reader.activity.ActivityApi
 import dev.stride.reader.athlete.Avatar
@@ -32,11 +34,11 @@ internal fun attemptGap(leader: AttemptPath, other: AttemptPath): (Double) -> In
 private class AttemptSource(private val segmentId: String, private val page: ActivityPage,
                             private val analysis: AnalysisState, private val activities: ActivityApi) : ReplaySource<Attempt> {
     override val title = "Analyze Effort"
-    override val listTitle = "Мои попытки"
-    override val rowTitle = "Попытка"
-    override val mainLabel = "Эталон"
-    override val footnote = "Время — на сегменте. Δ — разница на финише с эталоном, первой строкой списка.\n" +
-        "Time Ahead сравнивает попытки в одну и ту же секунду от старта каждой."
+    override val listTitle = localized(R.string.my_attempts)
+    override val rowTitle = localized(R.string.attempt)
+    override val mainLabel = localized(R.string.reference)
+    override val footnote = localized(R.string.replay_note_time) +
+        localized(R.string.replay_note_ahead)
 
     override fun avatar(track: ReplayTrack<Attempt>) = track.item.avatar
 
@@ -65,7 +67,7 @@ private class AttemptSource(private val segmentId: String, private val page: Act
     lateinit var reference: SegmentEffort
 
     @Composable override fun ColumnTitles() {
-        ReplayCell("Время", width = 52)
+        ReplayCell(stringResource(R.string.time), width = 52)
         ReplayCell("Δ", width = 48)
     }
 
@@ -122,7 +124,7 @@ internal fun AttemptReplay(segmentId: String, page: ActivityPage, sport: String,
         if (main.track == null || tiles == null) {
             TopBar("Analyze Effort", back)
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                if (failed != null) RetryButton("Не удалось загрузить трек попытки", failed) { retry++ }
+                if (failed != null) RetryButton(stringResource(R.string.attempt_track_failed), failed) { retry++ }
                 else CircularProgressIndicator(color = Orange)
             }
             return@Overlay

@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import dev.stride.reader.*
+import dev.stride.reader.R
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -95,7 +96,7 @@ internal class HideAddressState(
     var chosen by mutableStateOf<LocationSuggestion?>(null)
         private set
     var radius by mutableIntStateOf(600)
-    val search = PlaceSearch("", "Ошибка поиска адреса", ::parseCoordinateSuggestion) {
+    val search = PlaceSearch("", localized(R.string.address_search_failed), ::parseCoordinateSuggestion) {
         api.searchLocations(it, data?.athleteLat, data?.athleteLng, path)
     }
 
@@ -115,7 +116,7 @@ internal class HideAddressState(
             guarded { api.loadHideAddress(path) }.onSuccess { loaded ->
                 show(loaded)
                 if (loaded.radiiOptions.none { it.meters == radius }) radius = loaded.radiiOptions.firstOrNull()?.meters ?: 600
-            }.onFailure { if (it !is LoginRequired) loadError = settingsError(it, "Не удалось загрузить скрытые адреса") }
+            }.onFailure { if (it !is LoginRequired) loadError = settingsError(it, localized(R.string.addresses_load_failed)) }
         } finally {
             loading = false
         }
@@ -153,7 +154,7 @@ internal class HideAddressState(
                 }.onSuccess {
                     done()
                     message = success
-                }.onFailure { if (it !is LoginRequired) error = settingsError(it, "Не удалось выполнить операцию") }
+                }.onFailure { if (it !is LoginRequired) error = settingsError(it, localized(R.string.operation_failed)) }
             } finally {
                 busy = false
             }
@@ -162,13 +163,13 @@ internal class HideAddressState(
 
     fun add() {
         val place = chosen ?: return
-        change("Адрес добавлен", done = {
+        change(localized(R.string.address_added), done = {
             search.query = ""
             chosen = null
         }) { api.createPrivateLocation(it.csrfToken, it.createPath, radius, place.lat, place.lng, place.displayLabel) }
     }
 
-    fun delete(item: PrivateLocationItem) = change("Адрес удалён") { api.deletePrivateLocation(it.csrfToken, item.deletePath) }
+    fun delete(item: PrivateLocationItem) = change(localized(R.string.address_deleted)) { api.deletePrivateLocation(it.csrfToken, item.deletePath) }
 
-    fun reposition(item: PrivateLocationItem) = change("Зона смещена") { api.regeneratePrivateLocation(it.csrfToken, item.regeneratePath) }
+    fun reposition(item: PrivateLocationItem) = change(localized(R.string.zone_moved)) { api.regeneratePrivateLocation(it.csrfToken, item.regeneratePath) }
 }

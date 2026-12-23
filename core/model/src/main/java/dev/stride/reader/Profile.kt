@@ -60,18 +60,18 @@ fun Workout.stat(label: String) = metrics.firstOrNull { it.label == label }?.val
 fun summaryMetrics(item: Workout, profile: Profile?): List<Metric> {
     if (item.kind?.onFoot != true) return item.metrics
     val moving = profile?.takeIf { it.moving > 0 }
-    val gap = moving?.adjusted?.let { duration(moving.moving * 1000 / it) + " /км" }
+    val gap = moving?.adjusted?.let { duration(moving.moving * 1000 / it) + localized(ModelText.PER_KM_SUFFIX) }
     // Keep a pair of cells per row even before the streams arrive or when a sensor is absent.
     return buildList {
         fun metric(label: String, value: String?) {
             add(Metric(label, value?.takeIf { it.isNotBlank() } ?: "—"))
         }
-        metric(MetricLabel.DISTANCE, item.stat(MetricLabel.DISTANCE) ?: profile?.let { String.format(Locale.ROOT, "%.2f км", it.distance / 1000) })
-        metric(MetricLabel.ELEVATION, item.stat(MetricLabel.ELEVATION) ?: profile?.gain?.let { "$it м" })
+        metric(MetricLabel.DISTANCE, item.stat(MetricLabel.DISTANCE) ?: profile?.let { localized(ModelText.KM_VALUE, String.format(Locale.ROOT, "%.2f", it.distance / 1000)) })
+        metric(MetricLabel.ELEVATION, item.stat(MetricLabel.ELEVATION) ?: profile?.gain?.let { localized(ModelText.METERS_VALUE, it) })
         metric(MetricLabel.MOVING, item.stat(MetricLabel.MOVING) ?: moving?.let { duration(it.moving) } ?: item.stat(MetricLabel.TIME))
-        metric("Средний темп", item.stat(MetricLabel.PACE) ?: moving?.let { duration(it.averagePace) + " /км" })
-        metric("Средний GAP", item.stat(MetricLabel.GAP) ?: gap)
-        metric(MetricLabel.CALORIES, item.stat(MetricLabel.CALORIES)?.let { if (it.any(Char::isLetter)) it else "$it ккал" })
+        metric(localized(ModelText.AVERAGE_PACE), item.stat(MetricLabel.PACE) ?: moving?.let { duration(it.averagePace) + localized(ModelText.PER_KM_SUFFIX) })
+        metric(localized(ModelText.AVERAGE_GAP), item.stat(MetricLabel.GAP) ?: gap)
+        metric(MetricLabel.CALORIES, item.stat(MetricLabel.CALORIES)?.let { if (it.any(Char::isLetter)) it else localized(ModelText.KCAL_VALUE, it) })
     }
 }
 

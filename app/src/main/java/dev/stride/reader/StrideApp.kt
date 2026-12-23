@@ -7,6 +7,7 @@ import android.util.Log
 class StrideApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        Texts.source = ResourceTexts(this)
         if (BuildConfig.DEBUG) Debug.sink = { text -> text.chunked(3500).forEach { Log.i("StrideDebug", it) } }
     }
 }

@@ -20,6 +20,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -33,15 +34,15 @@ import java.util.Locale
 import kotlin.math.abs
 
 private fun weekTime(seconds: Long): String = when {
-    seconds >= 3600 -> "${seconds / 3600} ч ${seconds / 60 % 60} мин"
-    seconds >= 60 -> "${seconds / 60} мин ${seconds % 60} с"
-    else -> "$seconds с"
+    seconds >= 3600 -> localized(R.string.hours_minutes, seconds / 3600, seconds / 60 % 60)
+    seconds >= 60 -> localized(R.string.minutes_seconds, seconds / 60, seconds % 60)
+    else -> localized(R.string.seconds_value, seconds)
 }
 
 // The reference displays completed hundredths of a kilometre, including in the comparison.
-internal fun weekDistance(meters: Double) = String.format(Locale.ROOT, "%.2f км", (meters / 10).toLong() / 100.0)
+internal fun weekDistance(meters: Double) = localized(R.string.km_value, String.format(Locale.ROOT, "%.2f", (meters / 10).toLong() / 100.0))
 private val shortDate = DateTimeFormatter.ofPattern("dd.MM")
-private val streakWeekdays = listOf("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс")
+private val streakWeekdays get() = listOf(localized(R.string.monday_short), localized(R.string.tuesday_short), localized(R.string.wednesday_short), localized(R.string.thursday_short), localized(R.string.friday_short), localized(R.string.saturday_short), localized(R.string.sunday_short))
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -129,7 +130,7 @@ private fun WeeklySummaryPage(
     Column(modifier.padding(horizontal = 16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("Моя неделя", fontWeight = FontWeight.Bold, fontSize = 19.sp, lineHeight = 23.sp)
+                Text(stringResource(R.string.my_week), fontWeight = FontWeight.Bold, fontSize = 19.sp, lineHeight = 23.sp)
                 Text("${shortDate.format(window.monday)} — ${shortDate.format(window.now)}", fontSize = 12.sp,
                     lineHeight = 16.sp, color = colors.onSurfaceVariant)
             }
@@ -164,16 +165,16 @@ private fun WeeklySummaryPage(
                         fontSize = 12.sp, lineHeight = 16.sp)
                 }
             }
-            stat(.95f, "Тренировки", current?.count?.toString(), delta?.count?.toLong()) { it.toString() }
-            stat(1.16f, "В движении", current?.let { weekTime(it.seconds) }, delta?.seconds, ::weekTime)
-            stat(1.1f, "Дистанция", current?.let { weekDistance(it.meters) }, delta?.meters?.div(10)?.toLong()) {
+            stat(.95f, stringResource(R.string.tab_workouts), current?.count?.toString(), delta?.count?.toLong()) { it.toString() }
+            stat(1.16f, stringResource(R.string.moving), current?.let { weekTime(it.seconds) }, delta?.seconds, ::weekTime)
+            stat(1.1f, stringResource(R.string.distance), current?.let { weekDistance(it.meters) }, delta?.meters?.div(10)?.toLong()) {
                 weekDistance(it * 10.0)
             }
         }
         if (tab.weekFailed) {
-            TextButton(onClick = reload) { Text("Не удалось обновить неделю. Повторить") }
+            TextButton(onClick = reload) { Text(stringResource(R.string.week_refresh_failed_retry)) }
         } else {
-            Text("По сравнению с тем же периодом прошлой недели", Modifier.padding(top = 10.dp),
+            Text(stringResource(R.string.week_comparison_note), Modifier.padding(top = 10.dp),
                 color = colors.onSurfaceVariant, fontSize = 11.sp, lineHeight = 15.sp)
         }
     }
@@ -254,7 +255,7 @@ private fun WeeklyStreakPage(
                                         .size(circle)
                                         .clip(CircleShape)
                                         .background(colors.onSurface, CircleShape)
-                                        .clickable(onClickLabel = "Перейти к тренировке за ${streakWeekdays[index]}") {
+                                        .clickable(onClickLabel = stringResource(R.string.open_workout_of_day, streakWeekdays[index])) {
                                             onDayClick(day)
                                         },
                                     contentAlignment = Alignment.Center
@@ -289,7 +290,7 @@ private fun WeeklyStreakPage(
             }
         }
         if (failed) {
-            TextButton(onClick = reload) { Text("Не удалось обновить неделю. Повторить") }
+            TextButton(onClick = reload) { Text(stringResource(R.string.week_refresh_failed_retry)) }
         }
     }
 }

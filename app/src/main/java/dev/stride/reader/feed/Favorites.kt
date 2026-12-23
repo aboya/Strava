@@ -12,6 +12,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -19,6 +20,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.stride.reader.*
+import dev.stride.reader.R
 
 internal class Favorites(initial: Set<String>, val ownerId: String?, private val save: (Set<String>) -> Unit) {
     // Older versions allowed marking your own profile.
@@ -69,7 +71,7 @@ internal fun FavoriteStar(profileId: String, name: String, modifier: Modifier = 
     ) {
         Icon(
             Icons.Default.Star,
-            if (selected) "Убрать из избранного · $name" else "В избранное · $name",
+            if (selected) stringResource(R.string.favorite_remove, name) else stringResource(R.string.favorite_add, name),
             Modifier.size(22.dp),
             if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
         )

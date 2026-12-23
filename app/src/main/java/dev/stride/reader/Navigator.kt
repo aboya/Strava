@@ -1,5 +1,6 @@
 package dev.stride.reader
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -11,9 +12,11 @@ import kotlinx.coroutines.CoroutineScope
 import java.time.LocalDate
 
 /** The bottom bar in its order. A tab with a [feed] shows workouts of that feed. */
-internal enum class Tab(val label: String, val feed: FeedType? = null) {
-    MINE("Я", FeedType.MINE), FOLLOWING("Подписки", FeedType.FOLLOWING), FAVORITES("Избранное", FeedType.FOLLOWING),
-    TRAINING("Тренировки"), CALENDAR("Календарь"), RECORD("Запись")
+internal enum class Tab(@StringRes private val labelText: Int, val feed: FeedType? = null) {
+    MINE(R.string.tab_mine, FeedType.MINE), FOLLOWING(R.string.tab_following, FeedType.FOLLOWING), FAVORITES(R.string.tab_favorites, FeedType.FOLLOWING),
+    TRAINING(R.string.tab_workouts), CALENDAR(R.string.tab_calendar), RECORD(R.string.tab_record);
+
+    val label get() = localized(labelText)
 }
 
 // The search and scroll position of a feed tab.
@@ -75,12 +78,12 @@ internal class Navigator(private val store: FeedStore, private val demo: Boolean
     // The activity may be missing from the loaded feeds. Then it opens from its calendar line, and the
     // activity page fills in the rest.
     fun openFromCalendar(entry: CalendarEntry, date: LocalDate) {
-        val line = Workout(entry.id, "Вы", entry.name, entry.sport, calendarDate(date), emptyList(), 0, 0, mine = true)
+        val line = Workout(entry.id, localized(R.string.tab_you), entry.name, entry.sport, calendarDate(date), emptyList(), 0, 0, mine = true)
         openWorkout(store.find(line) ?: line)
     }
 
     fun openCreatedActivity(id: String, title: String, sport: String) =
-        openLinkedWorkout(Workout.ref(id, mine = true, title = title).copy(author = "Вы", sport = sport))
+        openLinkedWorkout(Workout.ref(id, mine = true, title = title).copy(author = localized(R.string.tab_you), sport = sport))
 
     fun openComments(item: Workout) {
         if (store.workouts.current(item) != null) layers += Layer.Discussion(item)

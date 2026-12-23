@@ -15,6 +15,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -24,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import dev.stride.reader.*
+import dev.stride.reader.R
 import dev.stride.reader.athlete.Avatar
 
 @Composable
@@ -35,13 +37,13 @@ internal fun FlybyPreview(workout: Workout, color: Color, dismiss: () -> Unit,
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Avatar(workout.author, workout.avatar, Modifier.size(56.dp).clip(CircleShape)
                         .border(2.dp, color, CircleShape).clickable(role = Role.Button, onClick = profile)
-                        .semantics { contentDescription = "Открыть профиль" })
+                        .semantics { contentDescription = localized(R.string.open_profile) })
                     Column(Modifier.weight(1f).padding(start = 12.dp)) {
                         Text(workout.author, fontWeight = FontWeight.Bold, maxLines = 2,
                             overflow = TextOverflow.Ellipsis, fontSize = 17.sp)
                         if (workout.sport.isNotBlank()) Text(workout.sport, fontSize = 13.sp, color = Color.LightGray)
                     }
-                    IconButton(onClick = dismiss) { Icon(Icons.Default.Close, "Закрыть сводку") }
+                    IconButton(onClick = dismiss) { Icon(Icons.Default.Close, stringResource(R.string.close_summary)) }
                 }
                 Text(workout.title, Modifier.padding(top = 16.dp), fontWeight = FontWeight.SemiBold, fontSize = 19.sp)
                 if (workout.date.isNotBlank()) Text(workout.date, color = Color.LightGray, fontSize = 13.sp)
@@ -56,7 +58,7 @@ internal fun FlybyPreview(workout: Workout, color: Color, dismiss: () -> Unit,
                 }
                 Button(onClick = details, modifier = Modifier.padding(top = 20.dp).fillMaxWidth(),
                     colors = ButtonDefaults.buttonColors(containerColor = Orange, contentColor = Color.White)) {
-                    Text("Открыть тренировку", fontWeight = FontWeight.Bold)
+                    Text(stringResource(R.string.open_workout), fontWeight = FontWeight.Bold)
                 }
             }
         }

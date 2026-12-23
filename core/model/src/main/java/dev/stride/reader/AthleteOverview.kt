@@ -11,12 +11,16 @@ import java.time.temporal.TemporalAdjusters
 import java.util.Locale
 import kotlin.math.*
 
-enum class GraphMetric(val wire: String, val label: String) {
-    TIME("hours", "Время"), DISTANCE("miles", "Дистанция"), GAIN("elev_gain", "Набор")
+enum class GraphMetric(val wire: String, private val labelText: ModelText) {
+    TIME("hours", ModelText.TIME), DISTANCE("miles", ModelText.DISTANCE), GAIN("elev_gain", ModelText.GAIN);
+
+    val label get() = localized(labelText)
 }
 
-enum class Span(val wire: String, val label: String) {
-    WEEK("week", "Недели"), MONTH("month", "Месяцы");
+enum class Span(val wire: String, private val labelText: ModelText) {
+    WEEK("week", ModelText.WEEKS), MONTH("month", ModelText.MONTHS);
+
+    val label get() = localized(labelText)
 
     fun start(date: LocalDate): LocalDate = when (this) {
         WEEK -> date.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
@@ -81,9 +85,9 @@ data class Graph(
     fun plot(): Plot {
         val peak = visible.maxOfOrNull { it.value } ?: 0.0
         val unit = when (choice.metric) {
-            GraphMetric.TIME -> "ч"
-            GraphMetric.GAIN -> "м"
-            GraphMetric.DISTANCE -> "км"
+            GraphMetric.TIME -> localized(ModelText.UNIT_H)
+            GraphMetric.GAIN -> localized(ModelText.UNIT_M)
+            GraphMetric.DISTANCE -> localized(ModelText.UNIT_KM)
         }
         if (peak <= 0.0) return Plot(1.0, listOf("0 $unit"))
         val raw = peak / 5
@@ -183,8 +187,8 @@ object AthleteParser {
         val date = activity.field("start_date")?.let {
             runCatching { calendarDate(java.time.Instant.parse(it).atZone(java.time.ZoneId.systemDefault()).toLocalDate()) }.getOrNull()
         }
-        return Workout(key, info.name.takeIf { owner == id } ?: "Спортсмен",
-            activity.field("name") ?: "Тренировка", Sport.labels[sport] ?: sport.ifBlank { "Тренировка" },
+        return Workout(key, info.name.takeIf { owner == id } ?: localized(ModelText.ATHLETE),
+            activity.field("name") ?: localized(ModelText.WORKOUT), Sport.labels[sport] ?: sport.ifBlank { localized(ModelText.WORKOUT) },
             date.orEmpty(), emptyList(), 0, 0, avatar = info.avatar.takeIf { owner == id }, athleteId = owner,
             elapsedSeconds = activity.field("elapsed_time")?.toIntOrNull(), sportCode = sport.ifBlank { null })
     }

@@ -165,69 +165,69 @@ object StravaSettingsParser {
     private val displayOptRegex = Regex("""options\.([a-zA-Z0-9_]+)\s*=\s*("[^"]*"|true|false|-?\d+)\s*;""")
     private val radiusMetersRegex = Regex("""(\d+)_m$""")
 
-    private val privacySettingTitles = mapOf(
-        "profile_visibility" to "Кто видит профиль",
-        "activity_visibility" to "Тренировки",
-        "group_activity_visibility" to "Групповые тренировки",
+    private val privacySettingTitles get() = mapOf(
+        "profile_visibility" to localized(ModelText.PROFILE_VISIBILITY),
+        "activity_visibility" to localized(ModelText.WORKOUTS),
+        "group_activity_visibility" to localized(ModelText.GROUP_ACTIVITIES),
         "flyby_visibility" to "Flyby",
-        "local_legend_visibility" to "Локальные легенды",
-        "mentions_visibility" to "Упоминания"
+        "local_legend_visibility" to localized(ModelText.LOCAL_LEGENDS),
+        "mentions_visibility" to localized(ModelText.MENTIONS)
     )
 
-    private val privacyOptionTitles = mapOf(
-        "everyone" to "Все",
-        "followers_only" to "Подписчики",
-        "only_me" to "Только я",
-        "no_one" to "Никто"
+    private val privacyOptionTitles get() = mapOf(
+        "everyone" to localized(ModelText.ALL),
+        "followers_only" to localized(ModelText.FOLLOWERS),
+        "only_me" to localized(ModelText.ONLY_ME),
+        "no_one" to localized(ModelText.NO_ONE)
     )
 
     private val defaultRadiiOptions = listOf(200, 400, 600, 800, 1000, 1200, 1400, 1600)
         .map { RadiusOption(it, "strava.settings.privacy.radii.${it}_m") }
 
-    private val emailGroupTitles = mapOf(
-        "Social Emails" to "Социальные уведомления",
-        "Challenges" to "Челленджи",
-        "Clubs" to "Клубы",
-        "Events" to "События",
-        "Segment Emails" to "Сегменты",
-        "Data Permissions" to "Разрешения на данные",
-        "Strava Research" to "Исследования Strava",
-        "Email Newsletter" to "Email-рассылка"
+    private val emailGroupTitles get() = mapOf(
+        "Social Emails" to localized(ModelText.SOCIAL_EMAILS),
+        "Challenges" to localized(ModelText.CHALLENGES),
+        "Clubs" to localized(ModelText.CLUBS),
+        "Events" to localized(ModelText.EVENTS),
+        "Segment Emails" to localized(ModelText.SEGMENTS),
+        "Data Permissions" to localized(ModelText.DATA_PERMISSIONS),
+        "Strava Research" to localized(ModelText.STRAVA_RESEARCH),
+        "Email Newsletter" to localized(ModelText.EMAIL_NEWSLETTER)
     )
 
-    private val emailItemLabels = mapOf(
-        "receive_kudos_emails" to "Кто-то поставил kudo моей тренировке",
-        "receive_comment_emails" to "Кто-то прокомментировал мою тренировку",
-        "email_send_follower_notices" to "Кто-то подписался на меня",
-        "email_facebook_twitter_friend_joins" to "Знакомый присоединился к Strava",
-        "email_mentioned_in_comment" to "Кто-то упомянул меня",
-        "email_post_kudos" to "Кто-то поставил kudo моему посту",
-        "email_post_comment" to "Кто-то прокомментировал мой пост или ответил на комментарий",
-        "email_people_you_may_know" to "Появились новые друзья для подписки",
-        "email_kudos_your_friend" to "Друзья опубликовали интересные тренировки",
-        "email_segment_analysis" to "Доступен анализ недавнего прохождения сегмента",
-        "email_share_route" to "Кто-то поделился со мной маршрутом",
-        "email_share_activity" to "Кто-то поделился со мной тренировкой",
-        "email_share_challenge" to "Кто-то поделился со мной челленджем",
-        "email_invite_to_challenge" to "Приглашение присоединиться к челленджу",
-        "email_challenge_progress" to "Участие, прогресс или завершение челленджа",
-        "email_challenge_reward_earned" to "Достижение цели челленджа",
-        "email_club_invite" to "Друг пригласил меня в клуб",
-        "email_club_join_request" to "Запрос на вступление в клуб (для администратора)",
-        "email_club_join_accepted" to "Заявка на вступление в клуб одобрена",
-        "email_club_join" to "Я вступил(а) в клуб",
-        "email_club_post" to "Новый пост в одном из моих клубов",
-        "email_group_event_announcement" to "Новое событие в одном из моих клубов",
-        "email_group_event_invite" to "Приглашение на событие",
-        "email_group_event_reminder" to "Напоминание за 24 часа до события",
-        "email_group_event_update" to "Изменение или отмена события",
-        "email_group_event_post" to "Новое обсуждение в событии",
-        "email_group_event_comment" to "Новый комментарий в обсуждении события",
-        "email_kom_achieved" to "Достигнут новый KOM / QOM / CR / LCL",
-        "email_kom_lost" to "Кто-то забрал мой KOM / QOM / CR / LCL",
-        "email_health_data" to "Загружен файл с данными о здоровье без согласия",
-        "email_research_and_surveys" to "Опросы, отзывы о продукте и исследования",
-        "receive_newsletter" to "Информационная рассылка Strava"
+    private val emailItemLabels get() = mapOf(
+        "receive_kudos_emails" to localized(ModelText.EMAIL_KUDOS),
+        "receive_comment_emails" to localized(ModelText.EMAIL_COMMENT),
+        "email_send_follower_notices" to localized(ModelText.EMAIL_FOLLOWER),
+        "email_facebook_twitter_friend_joins" to localized(ModelText.EMAIL_FRIEND_JOINED),
+        "email_mentioned_in_comment" to localized(ModelText.EMAIL_MENTIONED),
+        "email_post_kudos" to localized(ModelText.EMAIL_POST_KUDOS),
+        "email_post_comment" to localized(ModelText.EMAIL_POST_COMMENT),
+        "email_people_you_may_know" to localized(ModelText.EMAIL_PEOPLE_YOU_MAY_KNOW),
+        "email_kudos_your_friend" to localized(ModelText.EMAIL_FRIEND_ACTIVITIES),
+        "email_segment_analysis" to localized(ModelText.EMAIL_SEGMENT_ANALYSIS),
+        "email_share_route" to localized(ModelText.EMAIL_SHARED_ROUTE),
+        "email_share_activity" to localized(ModelText.EMAIL_SHARED_ACTIVITY),
+        "email_share_challenge" to localized(ModelText.EMAIL_SHARED_CHALLENGE),
+        "email_invite_to_challenge" to localized(ModelText.EMAIL_CHALLENGE_INVITE),
+        "email_challenge_progress" to localized(ModelText.EMAIL_CHALLENGE_PROGRESS),
+        "email_challenge_reward_earned" to localized(ModelText.EMAIL_CHALLENGE_GOAL),
+        "email_club_invite" to localized(ModelText.EMAIL_CLUB_INVITE),
+        "email_club_join_request" to localized(ModelText.EMAIL_CLUB_JOIN_REQUEST),
+        "email_club_join_accepted" to localized(ModelText.EMAIL_CLUB_JOIN_ACCEPTED),
+        "email_club_join" to localized(ModelText.EMAIL_CLUB_JOINED),
+        "email_club_post" to localized(ModelText.EMAIL_CLUB_POST),
+        "email_group_event_announcement" to localized(ModelText.EMAIL_EVENT_CREATED),
+        "email_group_event_invite" to localized(ModelText.EMAIL_EVENT_INVITE),
+        "email_group_event_reminder" to localized(ModelText.EMAIL_EVENT_REMINDER),
+        "email_group_event_update" to localized(ModelText.EMAIL_EVENT_CHANGED),
+        "email_group_event_post" to localized(ModelText.EMAIL_EVENT_POST),
+        "email_group_event_comment" to localized(ModelText.EMAIL_EVENT_COMMENT),
+        "email_kom_achieved" to localized(ModelText.EMAIL_KOM_ACHIEVED),
+        "email_kom_lost" to localized(ModelText.EMAIL_KOM_LOST),
+        "email_health_data" to localized(ModelText.EMAIL_HEALTH_DATA),
+        "email_research_and_surveys" to localized(ModelText.EMAIL_SURVEYS),
+        "receive_newsletter" to localized(ModelText.EMAIL_STRAVA_NEWSLETTER)
     )
 
     private val gson = Gson()
@@ -360,7 +360,7 @@ object StravaSettingsParser {
 
         for (section in container.select(".setting-group")) {
             val rawTitle = section.selectFirst(".setting-label h5")?.text()?.trim().orEmpty()
-            val title = emailGroupTitles[rawTitle] ?: rawTitle.ifBlank { "Прочее" }
+            val title = emailGroupTitles[rawTitle] ?: rawTitle.ifBlank { localized(ModelText.OTHER) }
             val items = mutableListOf<EmailSettingItem>()
             var newsletterOn: Boolean? = null
 
@@ -503,17 +503,17 @@ object StravaSettingsParser {
     }
 
     fun formatPrivacyRadius(meters: Int, metric: Boolean): String {
-        if (metric) return "$meters м"
+        if (metric) return localized(ModelText.METERS_VALUE, meters)
         return when (meters) {
-            200 -> "1/8 миль"
-            400 -> "1/4 миль"
-            600 -> "3/8 миль"
-            800 -> "1/2 миль"
-            1000 -> "5/8 миль"
-            1200 -> "3/4 миль"
-            1400 -> "7/8 миль"
-            1600 -> "1 миля"
-            else -> "$meters м"
+            200 -> localized(ModelText.MILES_1_8)
+            400 -> localized(ModelText.MILES_1_4)
+            600 -> localized(ModelText.MILES_3_8)
+            800 -> localized(ModelText.MILES_1_2)
+            1000 -> localized(ModelText.MILES_5_8)
+            1200 -> localized(ModelText.MILES_3_4)
+            1400 -> localized(ModelText.MILES_7_8)
+            1600 -> localized(ModelText.MILES_1)
+            else -> localized(ModelText.METERS_VALUE, meters)
         }
     }
 
@@ -597,7 +597,7 @@ object StravaSettingsParser {
         return runCatching {
             val obj = JsonParser.parseString(detail).asJsonObject
             if (obj.get("is_duplicate_error")?.takeIf { it.isJsonPrimitive }?.asBoolean == true) {
-                return@runCatching "Этот адрес уже добавлен"
+                return@runCatching localized(ModelText.ADDRESS_ALREADY_ADDED)
             }
             val messages = obj.getAsJsonObject("messages")
             if (messages != null && messages.size() > 0) {

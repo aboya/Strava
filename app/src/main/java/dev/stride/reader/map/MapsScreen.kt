@@ -30,6 +30,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -37,6 +38,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
 import dev.stride.reader.*
+import dev.stride.reader.R
 import dev.stride.reader.library.rememberGpxExport
 import dev.stride.reader.library.saveAndOpenGpx
 import dev.stride.reader.segment.Crown
@@ -82,13 +84,13 @@ private fun LocationButton(browser: MapBrowser, snackbar: SnackbarHostState) {
         } finally {
             waiting = false
         }
-        if (manual && !found) snackbar.showSnackbar("Проверьте, включено ли определение местоположения")
+        if (manual && !found) snackbar.showSnackbar(localized(R.string.check_location_enabled))
     }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         if (granted(coarse)) request++
-        else scope.launch { snackbar.showSnackbar("Доступ к местоположению не разрешён") }
+        else scope.launch { snackbar.showSnackbar(localized(R.string.location_denied)) }
     }
-    MapButton("Моё местоположение", onClick = {
+    MapButton(stringResource(R.string.my_location), onClick = {
         if (!waiting && !browser.exporting) {
             browser.select()
             // Offer existing coarse-only installations the upgrade once. Respect approximate access.
@@ -135,7 +137,7 @@ internal fun MapsScreen(state: TimelineState, library: Layer.SegmentMap? = null)
             browser.home = account.maps.home()
         }.onFailure { failure ->
             if (failure !is LoginRequired) {
-                if (browser.position.value == null) snackbar.showSnackbar("Начальная область недоступна. Выберите место на карте.")
+                if (browser.position.value == null) snackbar.showSnackbar(localized(R.string.start_area_unavailable))
             }
         }
     }
@@ -173,14 +175,14 @@ private fun BoxScope.MapCanvas(browser: MapBrowser, state: TimelineState, snackb
     RouteMap(null, source, null, Modifier.fillMaxSize(), rotatable = true, state = browser,
         overlay = { camera, width, height, project -> ExploreLayers(browser, camera, width, height, project) }) {
         LocationButton(browser, snackbar)
-        MapButton(if (browser.heat) "Выключить глобальную тепловую карту" else "Включить глобальную тепловую карту",
+        MapButton(if (browser.heat) stringResource(R.string.heatmap_off) else stringResource(R.string.heatmap_on),
             if (browser.heat) Orange else null, { browser.heat = !browser.heat }) {
             HeatIcon(browser.heat)
         }
     }
     Row(Modifier.fillMaxWidth().padding(10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        MapButton("Назад", onClick = { if (browser.selected != null) browser.select() else state.nav.pop() }) {
+        MapButton(stringResource(R.string.back), onClick = { if (browser.selected != null) browser.select() else state.nav.pop() }) {
             Icon(Icons.AutoMirrored.Filled.ArrowBack, null)
         }
         val library = browser.library
@@ -217,7 +219,7 @@ private fun RowScope.SegmentMapStatus(map: Layer.SegmentMap, browser: MapBrowser
         guarded {
             if (map.restored && !collection.complete) {
                 collection.rows = loadSegmentList(collection.tab, fetch = account.segments::saved)
-                check(map.segmentId == null || map.single != null) { "Сегмент больше не в списке" }
+                check(map.segmentId == null || map.single != null) { localized(R.string.segment_not_listed) }
                 collection.complete = true
             }
             snapshotFlow { map.rows }.collect { rows ->
@@ -255,8 +257,8 @@ private fun RowScope.SegmentMapStatus(map: Layer.SegmentMap, browser: MapBrowser
                 Spacer(Modifier.width(6.dp))
             }
             val label = when {
-                pending -> "$count из ${map.rows.size}"
-                error != null -> "$count/${map.rows.size} · Повторить"
+                pending -> stringResource(R.string.count_of, count, map.rows.size)
+                error != null -> stringResource(R.string.count_retry, count, map.rows.size)
                 else -> "${collection.tab.label} · $visible"
             }
             Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
@@ -298,7 +300,7 @@ private fun MapBoard(item: ExploreLine, browser: MapBrowser, state: TimelineStat
                 if (!opening) scope.launch {
                     opening = true
                     try {
-                        action("Не удалось открыть тренировку", { scope.launch { state.snackbar.showSnackbar(it) } }) {
+                        action(localized(R.string.workout_open_failed), { scope.launch { state.snackbar.showSnackbar(it) } }) {
                             account.mapCards.effortWorkout(item, row, state.store.ownerId)
                         }?.let(state.nav::openLinkedWorkout)
                     } finally {
@@ -345,7 +347,7 @@ private fun MapPopup(browser: MapBrowser, item: ExploreLine, state: TimelineStat
                         fontWeight = FontWeight.SemiBold, maxLines = 3, overflow = TextOverflow.Ellipsis)
                     if (item.segment) SegmentStar(item.id, details?.starred)
                     IconButton({ browser.select() }, Modifier.size(38.dp), enabled = !busy) {
-                        Icon(Icons.Default.Close, "Закрыть")
+                        Icon(Icons.Default.Close, stringResource(R.string.close))
                     }
                 }
                 if (!item.segment) item.photo?.let { remotePhoto(it, 1024) ?: Images.cachedPhoto(it, 256) }?.let {
@@ -355,18 +357,18 @@ private fun MapPopup(browser: MapBrowser, item: ExploreLine, state: TimelineStat
                 MapMetrics(item, details)
                 if (item.segment) {
                     if (popup.loadingSegment) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
-                    popup.segmentFailure?.let { RetryButton("Не удалось загрузить сегмент", it, retry = popup::retrySegment) }
+                    popup.segmentFailure?.let { RetryButton(stringResource(R.string.segment_load_failed), it, retry = popup::retrySegment) }
                     if (record != null) {
-                        Row(Modifier.fillMaxWidth().clickable(enabled = !busy, onClickLabel = "Открыть мою тренировку") {
+                        Row(Modifier.fillMaxWidth().clickable(enabled = !busy, onClickLabel = stringResource(R.string.open_my_workout)) {
                             openEffort(record)
                         }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             ResultBadge(ResultRow("", "", rank = 1), personalRecord = true)
-                            Text("Мой рекорд", fontWeight = FontWeight.Medium)
+                            Text(stringResource(R.string.my_record), fontWeight = FontWeight.Medium)
                             Text(record.time, color = Color(0xFF167CF2))
                         }
                     }
                     if (leader != null) {
-                        Row(Modifier.fillMaxWidth().clickable(enabled = !busy, onClickLabel = "Открыть тренировку лидера") {
+                        Row(Modifier.fillMaxWidth().clickable(enabled = !busy, onClickLabel = stringResource(R.string.open_leader_workout)) {
                             openEffort(leader)
                         }.heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -377,17 +379,17 @@ private fun MapPopup(browser: MapBrowser, item: ExploreLine, state: TimelineStat
                             Text(listOfNotNull(leader.time, leader.person?.name).joinToString(" – "),
                                 color = Color(0xFF167CF2), maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
-                    } else if (details != null) Text("Нет доступного результата лидера", fontSize = 14.sp)
+                    } else if (details != null) Text(stringResource(R.string.leader_result_missing), fontSize = 14.sp)
                 }
                 if (browser.selection.size > 1) {
                     val count = browser.selection.size
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween) {
                         TextButton({ browser.select(browser.selection, (browser.index - 1).mod(count)) },
-                            enabled = !busy) { Text("‹ Назад") }
-                        Text("${browser.index + 1} из $count")
+                            enabled = !busy) { Text(stringResource(R.string.previous)) }
+                        Text(stringResource(R.string.count_of, browser.index + 1, count))
                         TextButton({ browser.select(browser.selection, (browser.index + 1) % count) },
-                            enabled = !busy) { Text("Далее ›") }
+                            enabled = !busy) { Text(stringResource(R.string.next)) }
                     }
                 }
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
@@ -396,16 +398,16 @@ private fun MapPopup(browser: MapBrowser, item: ExploreLine, state: TimelineStat
                     if (item.segment) Button(leaders, Modifier.weight(1f), enabled = !busy,
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFBE4300), contentColor = Color.White),
                         contentPadding = PaddingValues(6.dp)) {
-                        Text(if (comparison.isEmpty()) "Таблица лидеров" else "Лидеры", fontSize = 14.sp)
+                        Text(if (comparison.isEmpty()) stringResource(R.string.leaderboard) else stringResource(R.string.leaders), fontSize = 14.sp)
                     }
                     if (comparison.isNotEmpty()) OutlinedButton({
                         state.nav.layers += Layer.Comparison(item.id, item.sportName, comparison, record?.id)
                     }, Modifier.weight(1.12f), enabled = !busy, contentPadding = PaddingValues(5.dp)) {
-                        Text("Сравнить", fontSize = 14.sp)
+                        Text(stringResource(R.string.compare), fontSize = 14.sp)
                     }
                     OutlinedButton(export, if (item.segment) Modifier.weight(1.23f) else Modifier.fillMaxWidth(),
                         enabled = !busy && (!item.segment || leader != null), contentPadding = PaddingValues(5.dp)) {
-                        Text("Экспорт GPX")
+                        Text(stringResource(R.string.export_gpx))
                     }
                 }
             }
@@ -422,14 +424,14 @@ private fun MapMetrics(item: ExploreLine, details: MapSegment?) {
         val sport = ExploreSport.entries.find { it.wire == item.sport && it != ExploreSport.ALL }
         Icon(painterResource(sportIcon(Sport.labels[item.sport].orEmpty())), sport?.label, Modifier.size(25.dp))
         val stats = listOfNotNull(
-            String.format(Locale.getDefault(), "%.2f км", (details?.meters ?: item.meters) / 1000),
+            stringResource(R.string.km_value, String.format(Locale.getDefault(), "%.2f", (details?.meters ?: item.meters) / 1000)),
             (details?.grade ?: item.grade)?.let { String.format(Locale.getDefault(), "%.1f%%", it) },
-            (details?.gain ?: item.gain)?.let { "↑ ${it.roundToInt()} м" })
+            (details?.gain ?: item.gain)?.let { stringResource(R.string.climb_value, it.roundToInt()) })
         Text(stats.joinToString(" · "), Modifier.weight(1f), fontWeight = FontWeight.Medium, fontSize = 15.sp)
         if (details != null && details.elevations.size >= 2) ElevationPreview(details.elevations)
     }
-    val counts = listOfNotNull(details?.athletes?.let { "Спортсменов — $it" },
-        details?.attempts?.let { "Попыток — $it" })
+    val counts = listOfNotNull(details?.athletes?.let { stringResource(R.string.athletes_count, it) },
+        details?.attempts?.let { stringResource(R.string.attempts_count, it) })
     val caption = counts.joinToString(" · ").ifEmpty { item.description }
     if (caption.isNotBlank()) Text(caption, fontSize = 15.sp)
 }

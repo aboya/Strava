@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import dev.stride.reader.*
+import dev.stride.reader.R
 import dev.stride.reader.activity.ActivityApi
 import dev.stride.reader.feed.FeedStore
 
@@ -62,7 +63,7 @@ internal class LinkedEffortState(
             failure = when (it) {
                 is LoginRequired -> null
                 is ComparisonUnavailable -> it.reason
-                else -> "Не удалось открыть прохождение"
+                else -> localized(R.string.effort_open_failed)
             }
         }
     }

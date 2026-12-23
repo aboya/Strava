@@ -25,7 +25,8 @@ fun Workout.withShared(newer: Workout, exact: Boolean = false): Workout = copy(
     mapUrl = newer.mapUrl ?: mapUrl,
     darkMapUrl = newer.darkMapUrl ?: darkMapUrl,
     mine = newer.mine,
-    metrics = newer.metrics.ifEmpty { metrics },
+    // Each source shows its own set of cells: a feed card has three, the page has all of them. [numbers] are merged.
+    metrics = metrics.ifEmpty { newer.metrics },
     numbers = if (newer.numbers == null) numbers else stats.mergePage(newer.numbers)
 ).withSocial(newer)
 

@@ -2,6 +2,7 @@ package dev.stride.reader.segment
 
 import android.content.Intent
 import androidx.activity.compose.BackHandler
+import androidx.annotation.StringRes
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
@@ -19,6 +20,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -34,9 +36,11 @@ import kotlinx.coroutines.launch
 
 internal val recordGold = Color(0xFFFFBC19)
 internal val boardFilters = listOf(BoardFilter.ALL, BoardFilter.MEN, BoardFilter.WOMEN)
-private enum class SegmentView(val title: String) {
-    DETAIL("Segment"), ANALYSIS("Analyze Effort"), HISTORY("Your Results"), LEADERS("Leaderboards"), MAP("Segment"),
-    PICK("Выбор попытки"), REPLAY("Analyze Effort")
+private enum class SegmentView(@StringRes private val titleText: Int) {
+    DETAIL(R.string.segment_tab), ANALYSIS(R.string.analyze_effort), HISTORY(R.string.your_results), LEADERS(R.string.leaderboards), MAP(R.string.segment_tab),
+    PICK(R.string.attempt_choice), REPLAY(R.string.analyze_effort);
+
+    val title get() = localized(titleText)
 }
 
 internal class SegmentBoard {
@@ -82,13 +86,13 @@ internal class SegmentBoard {
 internal fun BoardStatus(board: SegmentBoard, empty: Boolean, shown: Int = board.rows.size) {
     when {
         board.loading -> LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
-        board.failed -> RetryButton("Не удалось загрузить все результаты", board.failure, Modifier.fillMaxWidth()) {
+        board.failed -> RetryButton(stringResource(R.string.results_partial_failed), board.failure, Modifier.fillMaxWidth()) {
             board.request++
         }
         board.incomplete && shown < (board.total ?: 0) ->
-            Text("Strava предоставила $shown из ${board.total} результатов.", Modifier.padding(16.dp),
+            Text(stringResource(R.string.results_provided, shown, board.total ?: shown), Modifier.padding(16.dp),
                 fontSize = 13.sp, color = Color.LightGray)
-        empty && !board.more -> Text("Нет доступных результатов", Modifier.padding(16.dp))
+        empty && !board.more -> Text(stringResource(R.string.results_empty), Modifier.padding(16.dp))
     }
 }
 
@@ -162,15 +166,15 @@ internal fun SegmentScreens(segment: Segment, page: ActivityPage, profile: Profi
         val label = when {
             !mine && comparison != null && person != null -> person.name
             (mine || row.id == selected.id) && !title.isNullOrBlank() -> title
-            row.id == selected.id -> "Выбранное прохождение"
-            row.id == prior?.id && mine -> if (confirmed) "Прошлый лучший" else "Лучший из доступных ранее"
+            row.id == selected.id -> localized(R.string.chosen_effort)
+            row.id == prior?.id && mine -> if (confirmed) localized(R.string.previous_best) else localized(R.string.best_earlier)
             !mine && person != null -> person.name
-            else -> "Ваша попытка"
+            else -> localized(R.string.your_attempt)
         }
         val (name, avatar) = when {
             person != null -> person.name to person.avatar
             row.id == selected.id || activity.mine -> activity.author to activity.avatar
-            else -> "Вы" to null
+            else -> localized(R.string.tab_you) to null
         }
         val record = mine && (row.id == comparison?.personalId ||
             row.id == best?.id && (overview?.record != null || !history.more))
@@ -200,13 +204,13 @@ internal fun SegmentScreens(segment: Segment, page: ActivityPage, profile: Profi
                     val target = row.workout(id, activity.sport, personal)
                     timeline.nav.openLinkedWorkout(when {
                         id == activity.id || demo && id == selected.activityId -> activity
-                        demo -> target.copy(title = "Круг по парку", metrics = listOf(Metric("Время", row.time),
-                            Metric("Темп", row.pace), Metric("Дистанция", segment.distance)))
+                        demo -> target.copy(title = "Круг по парку", metrics = listOf(Metric(localized(R.string.time), row.time),
+                            Metric(localized(R.string.pace), row.pace), Metric(localized(R.string.distance), segment.distance)))
                         else -> target
                     })
                 }.onFailure { failure ->
                     if (failure !is LoginRequired) {
-                        snackbar.showSnackbar("Не удалось открыть тренировку (${Failure.of(failure).message})")
+                        snackbar.showSnackbar(localized(R.string.workout_open_error, Failure.of(failure).message))
                     }
                 }
             } finally {
@@ -240,7 +244,7 @@ internal fun SegmentScreens(segment: Segment, page: ActivityPage, profile: Profi
                 val intent = Intent(Intent.ACTION_SEND).setType("text/plain")
                     .putExtra(Intent.EXTRA_TEXT, "$ORIGIN/segments/${segment.id}")
                 context.startActivity(Intent.createChooser(intent, null))
-            }) { Icon(Icons.Default.Share, "Поделиться сегментом") }
+            }) { Icon(Icons.Default.Share, stringResource(R.string.share_segment)) }
         }
         if (opening) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
         val landscape = isCompactLandscape(LocalConfiguration.current)
@@ -260,7 +264,7 @@ internal fun SegmentScreens(segment: Segment, page: ActivityPage, profile: Profi
                                 Row(Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = 40.dp)
                                     .background(Color.Black.copy(alpha = .8f), androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
                                     .padding(horizontal = 6.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(Icons.Default.Star, "В любимых у спортсменов", Modifier.size(22.dp), tint = Orange)
+                                    Icon(Icons.Default.Star, stringResource(R.string.starred_by), Modifier.size(22.dp), tint = Orange)
                                     Text((count + delta).coerceAtLeast(0).toString(), Modifier.padding(start = 4.dp), fontSize = 12.sp)
                                 }
                             }
@@ -281,7 +285,7 @@ internal fun SegmentScreens(segment: Segment, page: ActivityPage, profile: Profi
                             }
                             ResultBadge(ResultRow("", "", rank = 1), personalRecord = true)
                             Column(Modifier.weight(1.3f)) {
-                                Text(if (history.more && overview?.record == null) "Лучшее из загруженных" else "Personal Record", fontSize = 15.sp)
+                                Text(if (history.more && overview?.record == null) stringResource(R.string.best_loaded) else "Personal Record", fontSize = 15.sp)
                                 Text(best?.let { listOf(it.time, it.day).filter(String::isNotBlank).joinToString(" · ") } ?: "—",
                                     fontSize = 12.sp, lineHeight = 16.sp)
                             }
@@ -354,7 +358,7 @@ internal fun SegmentScreens(segment: Segment, page: ActivityPage, profile: Profi
                     }))
                 SegmentView.PICK -> Column(Modifier.fillMaxSize()) {
                     TabRow(pickTab) {
-                        listOf("Мои попытки", "Лидеры").forEachIndexed { index, title ->
+                        listOf(stringResource(R.string.my_attempts), stringResource(R.string.leaders)).forEachIndexed { index, title ->
                             Tab(pickTab == index, onClick = { pickTab = index }, text = { Text(title, maxLines = 1) },
                                 selectedContentColor = Orange, unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
@@ -385,7 +389,7 @@ private fun EffortExportButton(segment: Segment, slots: List<SegmentEffort>, pag
                                snackbar: SnackbarHostState) {
     val account = LocalAccount.current
     val scope = rememberCoroutineScope()
-    GpxButton(segment.name, "Не удалось получить полный трек первой попытки с отметками времени",
+    GpxButton(segment.name, stringResource(R.string.first_attempt_track_failed),
         { scope.launch { snackbar.showSnackbar(it) } }, enabled = slots.isNotEmpty()) {
         val first = slots.first()
         account.activities.effortGpx(segment.id, first, analysis.pages[first.id] ?: page)
@@ -412,9 +416,9 @@ private fun SegmentMap(url: String?, modifier: Modifier) {
     Box(modifier.background(Color(0xFF232322)), contentAlignment = Alignment.Center) {
         val bitmap = image
         when {
-            bitmap != null -> Image(bitmap, "Карта сегмента", Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-            url == null -> Text("Карта сегмента недоступна", color = Color.LightGray)
-            failed -> TextButton({ attempt++ }) { Text("Повторить загрузку карты") }
+            bitmap != null -> Image(bitmap, stringResource(R.string.segment_map), Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+            url == null -> Text(stringResource(R.string.segment_map_unavailable), color = Color.LightGray)
+            failed -> TextButton({ attempt++ }) { Text(stringResource(R.string.map_reload)) }
             else -> CircularProgressIndicator()
         }
     }

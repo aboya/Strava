@@ -32,6 +32,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected as semanticsSelected
@@ -90,7 +91,7 @@ private fun TimelineContent(session: Session, settings: () -> Unit) {
                 read = { if (state.demo) emptySet() else account.segments.starred() },
                 write = { id, star -> if (!state.demo) account.segments.setStarred(SegmentId(id), star) },
                 failure = { error ->
-                    if (error !is LoginRequired) feed.scope.launch { state.snackbar.showSnackbar("Не удалось обновить любимые сегменты") }
+                    if (error !is LoginRequired) feed.scope.launch { state.snackbar.showSnackbar(localized(R.string.starred_refresh_failed)) }
                 })
         }
     }
@@ -193,7 +194,7 @@ private fun FeedPage(session: Session, state: TimelineState, settings: () -> Uni
                 } else {
                     val title = when {
                         tab == Tab.FAVORITES || !state.demo && tab != Tab.TRAINING -> tab.label
-                        state.demo -> "Пример ленты"
+                        state.demo -> stringResource(R.string.sample_feed)
                         else -> tab.label + training.results.total?.let { " · $it" }.orEmpty()
                     }
                     FeedHeader(title, state, session, settings, ::refresh, if (feedOpen) ({ view.searching = true }) else null, menuMaxHeight, headerHeight)
@@ -217,7 +218,7 @@ private fun FeedPage(session: Session, state: TimelineState, settings: () -> Uni
                             Tab.TRAINING -> TrainingList(state, compact = !hasBottomBar, bottomBar = hasBottomBar)
                             Tab.MINE, Tab.FOLLOWING, Tab.FAVORITES ->
                                 if (tab == Tab.FAVORITES && LocalFavorites.current.ids.isEmpty())
-                                    ProfileNotice("Нажмите на сердечко в профиле спортсмена. Здесь появятся тренировки избранных из «Подписок».")
+                                    ProfileNotice(stringResource(R.string.favorites_hint))
                                 else key(view) { FeedList(session, state, bottomBar = hasBottomBar) }
                         }
                     }
@@ -270,7 +271,7 @@ private fun FeedStore.ownerProfile(avatars: Avatars): Pair<String, String?> {
     val ownWorkout = this[FeedType.MINE].feed?.workouts?.firstOrNull { !it.avatar.isNullOrBlank() || it.author.isNotBlank() }
         ?: this[FeedType.FOLLOWING].feed?.workouts?.firstOrNull { it.mine || (ownerId != null && it.athleteId == ownerId) }
     val avatar = ownWorkout?.avatar?.takeIf { it.isNotBlank() } ?: ownerId?.let { avatars[it] }
-    val name = ownWorkout?.author?.takeIf { it.isNotBlank() } ?: "Я"
+    val name = ownWorkout?.author?.takeIf { it.isNotBlank() } ?: localized(R.string.tab_mine)
     return name to avatar
 }
 
@@ -451,7 +452,7 @@ private fun FeedList(session: Session, state: TimelineState, bottomBar: Boolean 
     if (tab.failed == FeedTab.Request.REFRESH) {
         TextButton(onClick = { store.retry(tab) }, modifier = Modifier.fillMaxWidth()) {
             val reason = tab.failure?.message?.let { " ($it)" }.orEmpty()
-            Text(if (feed == null) "Не удалось загрузить тренировки$reason. Повторить" else "Не удалось обновить ленту$reason. Повторить",
+            Text(if (feed == null) stringResource(R.string.feed_load_failed_retry, reason) else stringResource(R.string.feed_refresh_failed_retry, reason),
                 textAlign = TextAlign.Center)
         }
     }
@@ -487,9 +488,9 @@ private fun FeedList(session: Session, state: TimelineState, bottomBar: Boolean 
             }
             if (workouts.isEmpty() && feed != null && !tab.busy && (query.isNotBlank() || feed.next == null)) item(key = "empty") {
                 ProfileNotice(when {
-                    query.isNotBlank() -> "Совпадений в загруженной ленте нет."
-                    favorites != null -> "В загруженных подписках нет тренировок избранных спортсменов."
-                    else -> "В этой части ленты нет тренировок."
+                    query.isNotBlank() -> stringResource(R.string.feed_no_matches)
+                    favorites != null -> stringResource(R.string.feed_no_favorite_workouts)
+                    else -> stringResource(R.string.feed_part_empty)
                 })
             }
             itemsIndexed(workouts, key = { index, workout -> workout.id ?: "index-$index" }) { _, workout ->
@@ -513,7 +514,7 @@ private fun TimelineState.choose(tab: Tab, scope: CoroutineScope) {
     }
     when (tab) {
         Tab.RECORD -> Unit
-        Tab.CALENDAR -> store.calendar.month = java.time.YearMonth.now()
+        Tab.CALENDAR -> store.calendar.home()
         Tab.TRAINING -> scope.launch { training.results.list.animateScrollToItem(0) }
         Tab.MINE, Tab.FOLLOWING, Tab.FAVORITES -> scope.launch { nav.view.list.animateScrollToItem(0) }
     }
@@ -530,10 +531,10 @@ private fun FeedEnd(tab: FeedTab, retry: () -> Unit) {
         when {
             tab.failed == FeedTab.Request.MORE -> TextButton(onClick = retry) {
                 val reason = tab.failure?.message?.let { " ($it)" }.orEmpty()
-                Text("Не удалось загрузить продолжение$reason. Повторить", textAlign = TextAlign.Center)
+                Text(stringResource(R.string.feed_more_failed_retry, reason), textAlign = TextAlign.Center)
             }
             tab.feed?.next != null -> CircularProgressIndicator(Modifier.size(28.dp), color = Orange, strokeWidth = 3.dp)
-            tab.feed?.workouts?.isNotEmpty() == true -> Text("На этом всё" + skippedNote(tab.feed?.skipped.orEmpty()),
+            tab.feed?.workouts?.isNotEmpty() == true -> Text(stringResource(R.string.feed_end) + skippedNote(tab.feed?.skipped.orEmpty()),
                 color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center, fontSize = 14.sp)
         }
     }
@@ -556,12 +557,12 @@ private fun FeedHeader(title: String, state: TimelineState, session: Session, se
         Text(title, modifier = Modifier.weight(1f),
             fontSize = 23.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (search != null) IconButton(onClick = search) { Icon(Icons.Default.Search, "Поиск по ленте") }
+        if (search != null) IconButton(onClick = search) { Icon(Icons.Default.Search, stringResource(R.string.feed_search)) }
         if (!demo) {
-            IconButton(onClick = refresh) { Icon(Icons.Default.Refresh, "Обновить", tint = Orange) }
+            IconButton(onClick = refresh) { Icon(Icons.Default.Refresh, stringResource(R.string.refresh), tint = Orange) }
             NotificationBell(state)
             Box {
-                IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "Меню") }
+                IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, stringResource(R.string.menu)) }
                 DropdownMenu(
                     expanded = menu,
                     onDismissRequest = { menu = false },
@@ -574,10 +575,10 @@ private fun FeedHeader(title: String, state: TimelineState, session: Session, se
                     DropdownMenuItem(text = { Text("Tracks") },
                         leadingIcon = { Icon(painterResource(R.drawable.ic_folded_map), null) },
                         onClick = { menu = false; state.nav.layers += Layer.Tracks })
-                    DropdownMenuItem(text = { Text("Сегменты") },
+                    DropdownMenuItem(text = { Text(stringResource(R.string.segments)) },
                         leadingIcon = { Icon(painterResource(R.drawable.ic_segments), null) },
                         onClick = { menu = false; state.nav.layers += Layer.Segments })
-                    DropdownMenuItem(text = { Text("Маршруты") },
+                    DropdownMenuItem(text = { Text(stringResource(R.string.routes)) },
                         leadingIcon = { Icon(painterResource(R.drawable.ic_routes), null) },
                         onClick = { menu = false; state.nav.layers += Layer.Routes })
                     DropdownMenuItem(text = { Text("Challenges") },
@@ -589,18 +590,18 @@ private fun FeedHeader(title: String, state: TimelineState, session: Session, se
                     DropdownMenuItem(text = { Text("Gear") },
                         leadingIcon = { Icon(painterResource(R.drawable.ic_shoe), null, Modifier.size(24.dp)) },
                         onClick = { menu = false; state.nav.layers += Layer.Gear })
-                    DropdownMenuItem(text = { Text("Настройки аккаунта") },
+                    DropdownMenuItem(text = { Text(stringResource(R.string.account_settings)) },
                         leadingIcon = { Icon(Icons.Default.Person, null) },
                         onClick = { menu = false; state.nav.layers += Layer.StravaSettings })
-                    DropdownMenuItem(text = { Text("Настройки") },
+                    DropdownMenuItem(text = { Text(stringResource(R.string.settings)) },
                         leadingIcon = { Icon(Icons.Default.Settings, null) },
                         onClick = { menu = false; settings() })
                     HorizontalDivider()
-                    DropdownMenuItem(text = { Text("Загрузить из файла") },
+                    DropdownMenuItem(text = { Text(stringResource(R.string.upload_from_file)) },
                         leadingIcon = { Icon(painterResource(R.drawable.ic_upload), null) },
                         enabled = state.uploads.status == null,
                         onClick = { menu = false; trackPicker.launch(arrayOf("*/*")) })
-                    DropdownMenuItem(text = { Text("Добавить вручную") },
+                    DropdownMenuItem(text = { Text(stringResource(R.string.add_manually)) },
                         leadingIcon = { Icon(Icons.Default.Edit, null) },
                         onClick = { menu = false; state.nav.layers += Layer.ManualWorkout })
                 }
@@ -620,7 +621,7 @@ private fun SearchBar(query: String, edit: (String) -> Unit, close: () -> Unit, 
     }
     Row(Modifier.fillMaxWidth().heightIn(min = minHeight), verticalAlignment = Alignment.CenterVertically) {
         BackButton(close)
-        RoundedSearch(query, "Поиск по ленте", "Имя, тренировка или спорт",
+        RoundedSearch(query, stringResource(R.string.feed_search), stringResource(R.string.feed_search_hint),
             modifier = Modifier.weight(1f).padding(end = 12.dp).focusRequester(focus), edit = edit)
     }
 }

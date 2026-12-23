@@ -2,6 +2,8 @@ package dev.stride.reader.activity
 
 import dev.stride.reader.METERS_PER_MILE
 import dev.stride.reader.field
+import dev.stride.reader.ModelText
+import dev.stride.reader.localized
 import dev.stride.reader.react
 import dev.stride.reader.reactProps
 import dev.stride.reader.rows
@@ -66,9 +68,9 @@ data class ManualWorkoutForm(
 
     fun buildBody(draft: ManualWorkoutDraft): FormBody {
         val totalSec = draft.totalSeconds
-        require(totalSec > 0) { "Укажите длительность тренировки" }
+        require(totalSec > 0) { localized(ModelText.DURATION_REQUIRED) }
         require(draft.distanceKm >= 0.0 && !draft.distanceKm.isNaN() && !draft.distanceKm.isInfinite()) {
-            "Некорректная дистанция"
+            localized(ModelText.DISTANCE_INVALID)
         }
 
         val normHours = totalSec / 3600
@@ -137,14 +139,14 @@ object ManualWorkoutParser {
     private val defaultAudiences = listOf("everyone", "followers_only", "only_me")
 
     fun defaultTitleForSport(sport: String): String = when (sport) {
-        "Run" -> "Пробежка"
-        "Ride" -> "Велозаезд"
-        "Walk" -> "Прогулка"
-        "Hike" -> "Поход"
-        "TrailRun" -> "Трейл"
-        "Swim" -> "Плавание"
-        "VirtualRide" -> "Велотренажёр"
-        else -> Sport.fromCode(sport)?.label ?: "Тренировка"
+        "Run" -> localized(ModelText.RUN_TITLE)
+        "Ride" -> localized(ModelText.RIDE_TITLE)
+        "Walk" -> localized(ModelText.WALK_TITLE)
+        "Hike" -> localized(ModelText.HIKE)
+        "TrailRun" -> localized(ModelText.TRAIL)
+        "Swim" -> localized(ModelText.SWIM)
+        "VirtualRide" -> localized(ModelText.VIRTUAL_RIDE)
+        else -> Sport.fromCode(sport)?.label ?: localized(ModelText.WORKOUT)
     }
 
     fun parseForm(html: String): ManualWorkoutForm {
@@ -155,7 +157,7 @@ object ManualWorkoutParser {
                 f.attr("method").equals("post", ignoreCase = true)
         } ?: doc.select("form").firstOrNull { f ->
             f.selectFirst("input[name*=elapsed_time], input[name*=distance]") != null
-        } ?: throw ManualWorkoutException("Не удалось найти форму ручного добавления на Strava")
+        } ?: throw ManualWorkoutException(localized(ModelText.MANUAL_FORM_MISSING))
 
         val actionPath = form.attr("action").trim().ifBlank { "/activities" }.let {
             if (it.startsWith("http")) runCatching { java.net.URI(it).rawPath }.getOrNull() ?: "/activities" else it
@@ -163,7 +165,7 @@ object ManualWorkoutParser {
 
         val csrfToken = form.selectFirst("input[name=authenticity_token]")?.attr("value")?.trim()?.takeIf { it.isNotEmpty() }
             ?: doc.selectFirst("meta[name=csrf-token]")?.attr("content")?.trim()?.takeIf { it.isNotEmpty() }
-            ?: throw ManualWorkoutException("Не удалось получить CSRF-токен формы")
+            ?: throw ManualWorkoutException(localized(ModelText.CSRF_MISSING))
 
         val inputs = form.select("input[name]")
         val selects = form.select("select[name]")

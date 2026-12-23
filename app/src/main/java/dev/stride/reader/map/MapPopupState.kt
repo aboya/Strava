@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import dev.stride.reader.*
+import dev.stride.reader.R
 import dev.stride.reader.activity.ActivityApi
 import dev.stride.reader.segment.bestForViewer
 import kotlinx.coroutines.CoroutineScope
@@ -25,7 +26,7 @@ internal class MapPopupApi(private val segments: SegmentApi, private val activit
     override suspend fun effortGpx(segmentId: String, leader: SegmentEffort) = activities.effortGpx(segmentId, leader)
 }
 
-internal val ExploreLine.sportName get() = Sport.labels[sport] ?: "Тренировка"
+internal val ExploreLine.sportName get() = Sport.labels[sport] ?: localized(R.string.workout)
 
 // The activity behind a leaderboard row of a map segment.
 internal suspend fun MapPopupRequests.effortWorkout(item: ExploreLine, row: SegmentEffort, ownerId: String?,
@@ -88,7 +89,7 @@ internal class MapPopupState(
         opening = true
         scope.launch {
             try {
-                action("Не удалось открыть тренировку", { message = it }) {
+                action(localized(R.string.workout_open_failed), { message = it }) {
                     api.effortWorkout(item, row, ownerId, personal = row == details?.record)
                 }?.let(show)
             } finally {
@@ -106,8 +107,8 @@ internal class MapPopupState(
         message = ""
         scope.launch {
             try {
-                val what = if (item.segment) "Не удалось получить полный трек лидера с отметками времени"
-                    else "Не удалось подготовить GPX"
+                val what = if (item.segment) localized(R.string.leader_track_failed)
+                    else localized(R.string.gpx_prepare_failed)
                 action(what, { message = it }) {
                     save(item.name, if (item.segment) api.effortGpx(item.id, requireNotNull(leader)) else GpxTrack(item.lines))
                 }?.let { message = it }

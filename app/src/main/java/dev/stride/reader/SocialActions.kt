@@ -60,7 +60,7 @@ internal class SocialActions(
                 val result = when {
                     !demo -> send(item, action)
                     action is SocialAction.Write -> item.withComment(Comment(System.nanoTime().toString(),
-                        "Вы", null, action.text.trim(), Instant.now(), 0, false, demoPeople.last(), deletable = true))
+                        localized(R.string.tab_you), null, action.text.trim(), Instant.now(), 0, false, demoPeople.last(), deletable = true))
                     action is SocialAction.Delete -> action.removeFrom(item)
                     else -> action.confirmed(item, """{"success":true}""")
                 }
@@ -86,9 +86,9 @@ internal class SocialActions(
     // In the discussion where it was sent from, if that is still open.
     private fun report(thread: Layer.Discussion?, failure: Exception) {
         val message = when (failure) {
-            is LoginRequired -> "Сессия истекла. Войдите снова."
-            is HttpFailure -> "Strava отклонила запрос (HTTP ${failure.status}). Обновите ленту перед повтором."
-            else -> "Нет подтверждения от Strava. Обновите ленту перед повтором."
+            is LoginRequired -> localized(R.string.session_expired)
+            is HttpFailure -> localized(R.string.strava_rejected_request, failure.status)
+            else -> localized(R.string.strava_no_confirmation)
         }
         if (thread != null && thread in nav.layers) thread.error = message
         else scope.launch { snackbar.showSnackbar(message) }

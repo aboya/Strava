@@ -16,6 +16,7 @@ import com.vpncore.tunnel.TunnelLog
 import com.vpncore.tunnel.TunnelProtocols
 import com.vpncore.vless.VlessProtocol
 import com.vpncore.vless.VlessUri
+import dev.stride.reader.strava.R
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
@@ -156,9 +157,9 @@ class CombinedVpnSource(
             return cached
         }
 
-        if (lists.isEmpty()) throw IOException("списки подписок не настроены")
-        if (perList.isEmpty()) throw IOException("подписки недоступны — ${errors.joinToString("; ")}")
-        throw IOException("в подписках не найдено узлов VLESS или Hysteria 2")
+        if (lists.isEmpty()) throw IOException(localized(R.string.site_vpn_no_lists))
+        if (perList.isEmpty()) throw IOException(localized(R.string.site_vpn_lists_unavailable, errors.joinToString("; ")))
+        throw IOException(localized(R.string.site_vpn_no_nodes))
     }
 
     override fun connected(id: String) {
@@ -242,16 +243,16 @@ class CombinedVpnSource(
         )
 
         val DEFAULT_LISTS: List<VpnSubscriptionList> = listOf(
-            VpnSubscriptionList("igareck · чёрные списки (mobile)", igareck("BLACK_VLESS_RUS_mobile.txt")),
-            VpnSubscriptionList("igareck · белые списки (mobile)", igareck("Vless-Reality-White-Lists-Rus-Mobile.txt")),
+            VpnSubscriptionList(localized(R.string.site_vpn_list_igareck_black_mobile), igareck("BLACK_VLESS_RUS_mobile.txt")),
+            VpnSubscriptionList(localized(R.string.site_vpn_list_igareck_white_mobile), igareck("Vless-Reality-White-Lists-Rus-Mobile.txt")),
             VpnSubscriptionList("FastNodes · Hysteria 2", githubWithCdn(FASTNODES, "outputs", "sub/protocols/hysteria2.txt")),
             VpnSubscriptionList("FastNodes · VLESS top", githubWithCdn(FASTNODES, "outputs", "sub/top.txt")),
             VpnSubscriptionList("kort0881 · RU-SNI VLESS", githubWithCdn(KORT0881, "main", "data/githubmirror/ru-sni/vless.txt")),
             VpnSubscriptionList("kort0881 · Hysteria 2", githubWithCdn(KORT0881, "main", "data/githubmirror/clean/hysteria2.txt")),
-            VpnSubscriptionList("zieng2 · белые списки VLESS", githubWithCdn(ZIENG2, "main", "vless_universal.txt")),
-            VpnSubscriptionList("aviamasters · проверенные РФ", githubWithCdn(AVIAMASTERS, "main", "verified_configs.txt")),
-            VpnSubscriptionList("igareck · чёрные списки (все)", igareck("BLACK_VLESS_RUS.txt")),
-            VpnSubscriptionList("Au1rxx · проверенные VLESS", githubWithCdn(AU1RXX, "main", "output/protocol/vless/v2ray-base64-0001.txt"))
+            VpnSubscriptionList(localized(R.string.site_vpn_list_zieng2), githubWithCdn(ZIENG2, "main", "vless_universal.txt")),
+            VpnSubscriptionList(localized(R.string.site_vpn_list_aviamasters), githubWithCdn(AVIAMASTERS, "main", "verified_configs.txt")),
+            VpnSubscriptionList(localized(R.string.site_vpn_list_igareck_black_all), igareck("BLACK_VLESS_RUS.txt")),
+            VpnSubscriptionList(localized(R.string.site_vpn_list_au1rxx), githubWithCdn(AU1RXX, "main", "output/protocol/vless/v2ray-base64-0001.txt"))
         )
 
         private val ANY_ANSWER = TunnelCheck.HttpProbe("/") { response, _ -> "HTTP ${response.status}" }
@@ -331,14 +332,14 @@ class CombinedVpnSource(
                         if (n < 0) break
                         out.write(buf, 0, n)
                         if (out.size() > MAX_BYTES) {
-                            throw IOException("слишком большой ответ (> ${MAX_BYTES shr 20} МБ) — $url")
+                            throw IOException(localized(R.string.site_vpn_response_too_large, MAX_BYTES shr 20, url))
                         }
                     }
                     out.toByteArray()
                 }
                 return String(bytes, Charsets.UTF_8)
             } catch (_: UnknownHostException) {
-                throw IOException("нет доступа к ${conn.url.host} — нет сети или DNS")
+                throw IOException(localized(R.string.site_vpn_host_unreachable, conn.url.host))
             } finally {
                 conn.disconnect()
             }
@@ -427,7 +428,7 @@ object VpnTransport {
             }
         }
 
-        status = VpnStatus(VpnStage.CONNECTING, "Подключение…")
+        status = VpnStatus(VpnStage.CONNECTING, localized(R.string.site_vpn_connecting))
         return try {
             val activeRotator = rotator()
             val vpn = activeRotator.connect()
@@ -438,7 +439,7 @@ object VpnTransport {
             val endpoint = activeRotator.status().current.orEmpty()
             status = VpnStatus(
                 stage = VpnStage.UP,
-                message = "Подключено (${vpn.description})",
+                message = localized(R.string.site_vpn_connected, vpn.description),
                 endpoint = endpoint
             )
             vpn
@@ -468,7 +469,7 @@ object VpnTransport {
         if (core !== dropped) return
         core = null
         status = if (reason == DisconnectReason.IDLE) {
-            VpnStatus(VpnStage.OFF, "Отключён по простою")
+            VpnStatus(VpnStage.OFF, localized(R.string.site_vpn_idle_off))
         } else {
             VpnStatus(VpnStage.ERROR, message)
         }

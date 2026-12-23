@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import dev.stride.reader.*
+import dev.stride.reader.R
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
@@ -42,7 +43,7 @@ internal class ChallengesState(
             } finally {
                 pending = null
             }
-            failure?.let { notify("Strava не подтвердила изменение. Обновите список (${it.message})") }
+            failure?.let { notify(localized(R.string.change_not_confirmed, it.message)) }
         }
     }
 }

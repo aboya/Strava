@@ -38,12 +38,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.stride.reader.*
+import dev.stride.reader.R
 import dev.stride.reader.activity.ManualWorkoutDraft
 import dev.stride.reader.activity.ManualWorkoutParser
 import kotlinx.coroutines.CancellationException
@@ -111,10 +114,10 @@ internal fun ManualWorkoutScreen(state: TimelineState) {
                         date = Instant.ofEpochMilli(ms).atZone(ZoneOffset.UTC).toLocalDate()
                     }
                     showDatePicker = false
-                }) { Text("ОК") }
+                }) { Text(stringResource(R.string.ok)) }
             },
             dismissButton = {
-                TextButton(onClick = { showDatePicker = false }) { Text("Отмена") }
+                TextButton(onClick = { showDatePicker = false }) { Text(stringResource(R.string.cancel)) }
             }
         ) {
             DatePicker(state = pickerState)
@@ -129,16 +132,16 @@ internal fun ManualWorkoutScreen(state: TimelineState) {
         )
         AlertDialog(
             onDismissRequest = { showTimePicker = false },
-            title = { Text("Время начала") },
+            title = { Text(stringResource(R.string.start_time)) },
             text = { TimePicker(state = pickerState) },
             confirmButton = {
                 TextButton(onClick = {
                     time = LocalTime.of(pickerState.hour, pickerState.minute)
                     showTimePicker = false
-                }) { Text("ОК") }
+                }) { Text(stringResource(R.string.ok)) }
             },
             dismissButton = {
-                TextButton(onClick = { showTimePicker = false }) { Text("Отмена") }
+                TextButton(onClick = { showTimePicker = false }) { Text(stringResource(R.string.cancel)) }
             }
         )
     }
@@ -146,6 +149,7 @@ internal fun ManualWorkoutScreen(state: TimelineState) {
     val dateFormatter = remember { DateTimeFormatter.ofPattern("dd.MM.yyyy") }
     val timeFormatter = remember { DateTimeFormatter.ofPattern("HH:mm") }
     val sportOptions = form?.sports ?: Sport.common.keys.toList()
+    val favoriteSports = AppGraph.of(LocalContext.current).sports
     val sportNames = remember(form) { form?.sportLabels.orEmpty() + Sport.labels }
     val audienceOptions = form?.audiences.orEmpty()
     val defaultTitle = ManualWorkoutParser.defaultTitleForSport(sport)
@@ -153,7 +157,7 @@ internal fun ManualWorkoutScreen(state: TimelineState) {
     Surface(Modifier.fillMaxSize()) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
             Column(Modifier.widthIn(max = 680.dp).fillMaxSize()) {
-                TopBar("Добавить вручную", ::leave) {
+                TopBar(stringResource(R.string.add_manually), ::leave) {
                     TextButton(
                         enabled = canSubmit,
                         onClick = {
@@ -162,7 +166,7 @@ internal fun ManualWorkoutScreen(state: TimelineState) {
                             if (state.demo) {
                                 state.nav.pop()
                                 scope.launch {
-                                    state.snackbar.showSnackbar("Пример: тренировка «${title.trim().ifEmpty { defaultTitle }}» создана")
+                                    state.snackbar.showSnackbar(localized(R.string.demo_workout_created, title.trim().ifEmpty { defaultTitle }))
                                 }
                                 return@TextButton
                             }
@@ -184,8 +188,8 @@ internal fun ManualWorkoutScreen(state: TimelineState) {
                                 state.store.refreshInBackground(state.store[FeedType.MINE], forceWeek = true)
                                 state.nav.pop()
                                 val result = state.snackbar.showSnackbar(
-                                    message = "Тренировка добавлена: $resolvedTitle",
-                                    actionLabel = "Открыть",
+                                    message = localized(R.string.workout_added, resolvedTitle),
+                                    actionLabel = localized(R.string.open),
                                     duration = SnackbarDuration.Short
                                 )
                                 if (result == SnackbarResult.ActionPerformed) {
@@ -194,7 +198,7 @@ internal fun ManualWorkoutScreen(state: TimelineState) {
                             }
                         }
                     ) {
-                        Text("Создать", fontWeight = FontWeight.Bold)
+                        Text(stringResource(R.string.create), fontWeight = FontWeight.Bold)
                     }
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -208,7 +212,7 @@ internal fun ManualWorkoutScreen(state: TimelineState) {
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(msg, color = MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f), fontSize = 13.sp)
-                        TextButton(onClick = { workout.reload() }, enabled = !saving) { Text("Повторить") }
+                        TextButton(onClick = { workout.reload() }, enabled = !saving) { Text(stringResource(R.string.retry)) }
                     }
                 }
                 workout.submitError?.let { msg ->
@@ -218,12 +222,12 @@ internal fun ManualWorkoutScreen(state: TimelineState) {
                     Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    Text("Длительность", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Text(stringResource(R.string.duration), fontWeight = FontWeight.Bold, fontSize = 14.sp)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         DurationField(
                             value = hoursText,
                             onValueChange = { hoursText = it.filter(Char::isDigit).take(2) },
-                            label = "Часы",
+                            label = stringResource(R.string.hours),
                             placeholder = "0",
                             enabled = !saving,
                             isError = totalSeconds <= 0,
@@ -238,7 +242,7 @@ internal fun ManualWorkoutScreen(state: TimelineState) {
                                     minutesText = digits
                                 }
                             },
-                            label = "Минуты",
+                            label = stringResource(R.string.minutes),
                             placeholder = "0",
                             enabled = !saving,
                             isError = totalSeconds <= 0,
@@ -253,7 +257,7 @@ internal fun ManualWorkoutScreen(state: TimelineState) {
                                     secondsText = digits
                                 }
                             },
-                            label = "Секунды",
+                            label = stringResource(R.string.seconds),
                             placeholder = "0",
                             enabled = !saving,
                             isError = totalSeconds <= 0,
@@ -264,24 +268,24 @@ internal fun ManualWorkoutScreen(state: TimelineState) {
                     CompactTextField(
                         value = distanceText,
                         onValueChange = { distanceText = sanitizeDecimalInput(it) },
-                        label = "Расстояние (км)",
-                        placeholder = "Расстояние (км), например 5.0",
+                        label = stringResource(R.string.distance_km),
+                        placeholder = stringResource(R.string.distance_km_example),
                         enabled = !saving,
                         isError = distanceText.isNotEmpty() && parsedDistanceKm == null,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Next)
                     )
-                    Choice("Вид спорта", sport, sportOptions, sportNames, !saving) {
+                    Choice(stringResource(R.string.sport), sport, favoriteSports.of(sportOptions, sport), sportNames, !saving) {
                         sport = it
                     }
                     CompactTextField(
                         value = title,
                         onValueChange = { title = it },
-                        label = "Название",
+                        label = stringResource(R.string.name),
                         placeholder = defaultTitle,
                         enabled = !saving,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next)
                     )
-                    Text("Начало тренировки", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Text(stringResource(R.string.workout_start), fontWeight = FontWeight.Bold, fontSize = 14.sp)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
                             onClick = { showDatePicker = true },
@@ -289,7 +293,7 @@ internal fun ManualWorkoutScreen(state: TimelineState) {
                             shape = ButtonShape,
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text("Дата: ${date.format(dateFormatter)}", color = MaterialTheme.colorScheme.onSurface)
+                            Text(stringResource(R.string.date_value, date.format(dateFormatter)), color = MaterialTheme.colorScheme.onSurface)
                         }
                         OutlinedButton(
                             onClick = { showTimePicker = true },
@@ -297,19 +301,19 @@ internal fun ManualWorkoutScreen(state: TimelineState) {
                             shape = ButtonShape,
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text("Время: ${time.format(timeFormatter)}", color = MaterialTheme.colorScheme.onSurface)
+                            Text(stringResource(R.string.time_value, time.format(timeFormatter)), color = MaterialTheme.colorScheme.onSurface)
                         }
                     }
                     if (audienceOptions.isNotEmpty()) {
-                        Choice("Кто видит тренировку", visibility, audienceOptions, visibilityNames, !saving) {
+                        Choice(stringResource(R.string.who_sees_workout), visibility, audienceOptions, visibilityNames, !saving) {
                             chosenVisibility = it
                         }
                     }
                     CompactTextField(
                         value = description,
                         onValueChange = { description = it },
-                        label = "Описание",
-                        placeholder = "Описание (необязательно)",
+                        label = stringResource(R.string.description),
+                        placeholder = stringResource(R.string.description_optional),
                         enabled = !saving,
                         minLines = 2,
                         maxLines = Int.MAX_VALUE

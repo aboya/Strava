@@ -108,10 +108,10 @@ fun quantity(n: Long, one: String, few: String, many: String): String {
 fun ago(time: Instant, now: Instant = Instant.now()): String {
     val seconds = Duration.between(time, now).seconds.coerceAtLeast(0)
     return when {
-        seconds < 60 -> "только что"
-        seconds < 3600 -> quantity(seconds / 60, "минуту", "минуты", "минут") + " назад"
-        seconds < 86400 -> quantity(seconds / 3600, "час", "часа", "часов") + " назад"
-        seconds < 7 * 86400 -> quantity(seconds / 86400, "день", "дня", "дней") + " назад"
+        seconds < 60 -> localized(ModelText.JUST_NOW)
+        seconds < 3600 -> quantity(seconds / 60, localized(ModelText.MINUTE_ONE), localized(ModelText.MINUTE_FEW), localized(ModelText.MINUTE_MANY)) + localized(ModelText.AGO)
+        seconds < 86400 -> quantity(seconds / 3600, localized(ModelText.HOUR_ONE), localized(ModelText.HOUR_FEW), localized(ModelText.HOUR_MANY)) + localized(ModelText.AGO)
+        seconds < 7 * 86400 -> quantity(seconds / 86400, localized(ModelText.DAY_ONE), localized(ModelText.DAY_FEW), localized(ModelText.DAY_MANY)) + localized(ModelText.AGO)
         else -> DateTimeFormatter.ofPattern("d MMMM yyyy", Locale.forLanguageTag("ru"))
             .withZone(ZoneId.systemDefault()).format(time)
     }

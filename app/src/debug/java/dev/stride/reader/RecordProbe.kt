@@ -496,7 +496,8 @@ internal fun replayTrackLog(lines: Sequence<String>, mode: String): Map<String, 
 // A recording-phase fix of the log with the accuracy of its Doppler speed and bearing, for the smoother.
 internal class LoggedFix(val fix: LocationFix, val speedAccMps: Double?, val bearingAccDeg: Double?)
 
-internal class LogReplay(val summary: Map<String, Any?>, val records: List<dev.stride.reader.record.FitRecord>, val fixes: List<LoggedFix>)
+internal class LogReplay(val summary: Map<String, Any?>, val records: List<dev.stride.reader.record.FitRecord>, val fixes: List<LoggedFix>,
+                         val sport: WorkoutSport)
 
 internal fun replayLog(lines: Sequence<String>, mode: String): LogReplay {
     val logged = mutableListOf<LoggedFix>()
@@ -521,6 +522,9 @@ internal fun replayLog(lines: Sequence<String>, mode: String): LogReplay {
     var switches = 0
     var splinePoints = 0
     var parseErrors = 0
+    var wheelM = 0.0
+    var wheelFixes = 0
+    var wheelAnchors = 0
 
     for (line in lines) {
         if (line.contains("\"type\":\"sensor\"") || line.contains("\"type\":\"ble_pkt\"")) continue
@@ -547,10 +551,20 @@ internal fun replayLog(lines: Sequence<String>, mode: String): LogReplay {
                 val source = sample.field("source")
                 val time = sample.num("tsMs")?.toLong()
                 if (time != null && source != null) {
+                    val wheelDelta = sensors.num("bikeDistDeltaM")
+                    // Logs before 2026-12-22 have no such field: the counter is taken as new at its first meters.
+                    val anchored = sensors.flag("wheelAnchored") ?: (wheelDelta != null && wheelFixes == 0)
+                    if (wheelDelta != null) {
+                        wheelFixes++
+                        wheelM += wheelDelta
+                    }
+                    if (anchored) wheelAnchors++
                     inputs[source to time] = Inputs(SensorSnapshot(
                         bikeSpeedMps = sensors.num("bikeSpeedMps"),
-                        bikeDistanceDeltaM = sensors.num("bikeDistDeltaM"),
-                        runSpeedMps = sensors.num("runSpeedMps")
+                        bikeDistanceDeltaM = wheelDelta,
+                        runSpeedMps = sensors.num("runSpeedMps"),
+                        wheelAnchored = anchored,
+                        wheelResumed = sensors.flag("wheelResumed") ?: false
                     ), obj.flag("accelMoving"), sample.num("altM"))
                 }
                 obj.getAsJsonObject("calc").num("totalDistM")?.let { originalDistance = it }
@@ -636,6 +650,7 @@ internal fun replayLog(lines: Sequence<String>, mode: String): LogReplay {
         "splinePointsUpdated" to splinePoints,
         "records" to replayed.size,
         "distanceM" to filter.totalDistanceMeters().roundToInt(),
+        "wheel" to mapOf("distanceM" to wheelM.roundToInt(), "fixes" to wheelFixes, "anchors" to wheelAnchors),
         "timerSeconds" to (stoppedTimerMs ?: recordsTimerMs(replayed)) / 1000L,
         "timerSource" to if (stoppedTimerMs == null) "estimated" else "stop",
         "ascentM" to ascentMeters(replayed.map { it.altitudeMeters }),
@@ -652,7 +667,7 @@ internal fun replayLog(lines: Sequence<String>, mode: String): LogReplay {
             "deviationFromFusedM" to deviationFromFused(original, fusedSorted)
         )
     )
-    return LogReplay(summary, replayed, logged)
+    return LogReplay(summary, replayed, logged, sport)
 }
 
 internal fun recordReplayProbe(context: Context, offset: Int, source: String?): Map<String, Any?> {

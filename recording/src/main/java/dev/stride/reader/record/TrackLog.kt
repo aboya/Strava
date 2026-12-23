@@ -332,7 +332,9 @@ class TrackLogWriter(private val handle: FitFileHandle) {
                 "tempC" to sensors.temperatureC,
                 "bikeSpeedMps" to sensors.bikeSpeedMps,
                 "bikeDistDeltaM" to sensors.bikeDistanceDeltaM,
-                "runSpeedMps" to sensors.runSpeedMps
+                "runSpeedMps" to sensors.runSpeedMps,
+                "wheelAnchored" to sensors.wheelAnchored,
+                "wheelResumed" to sensors.wheelResumed
             ))
             put("calc", calc)
             trace.accepted?.let { rec ->

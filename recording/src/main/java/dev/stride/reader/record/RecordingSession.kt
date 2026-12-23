@@ -2,6 +2,7 @@ package dev.stride.reader.record
 
 import android.content.Context
 import android.os.SystemClock
+import dev.stride.reader.localized
 import dev.stride.reader.optional
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -42,7 +43,7 @@ class FitWriteStatus {
         block()
         null
     } catch (e: IOException) {
-        failed("Ошибка записи FIT. Часть данных могла не сохраниться.")
+        failed(localized(R.string.recording_write_failed))
         e
     }
 
@@ -52,7 +53,7 @@ class FitWriteStatus {
 
     fun result(finishError: String?): String? = listOfNotNull(
         firstFailure,
-        finishError?.let { "FIT-файл не завершён: $it" }
+        finishError?.let { localized(R.string.recording_fit_unfinished, it) }
     ).joinToString("\n").ifBlank { null }
 }
 
@@ -72,7 +73,9 @@ interface RecordingFiles {
     // Works on a copy of the last of the files, [replaces] stay until it is finished.
     fun resume(source: FitFileRef, replaces: List<FitFileRef>, atMs: Long): OpenedRecording
     fun latest(): FitFileRef?
-    fun finish(raw: FitFileRef, endMs: Long, activeMs: Long, smoothFrom: Int, count: Int, replaces: List<FitFileRef>): FitSummary
+    // [track] is null when the process that recorded it is gone.
+    fun finish(raw: FitFileRef, endMs: Long, activeMs: Long, smoothFrom: Int, count: Int, replaces: List<FitFileRef>,
+               track: RawTrack?): FitSummary
     fun count(raw: FitFileRef): Int
 }
 
@@ -97,8 +100,8 @@ internal class StoredRecordings(private val context: Context?) : RecordingFiles 
     override fun latest() = context?.let(FitStorage::findLatest)
 
     override fun finish(raw: FitFileRef, endMs: Long, activeMs: Long, smoothFrom: Int, count: Int,
-                        replaces: List<FitFileRef>): FitSummary {
-        val result = copies.finish(raw, endMs, activeMs, smoothFrom, count, replaces.lastOrNull())
+                        replaces: List<FitFileRef>, track: RawTrack?): FitSummary {
+        val result = copies.finish(raw, endMs, activeMs, smoothFrom, count, replaces.lastOrNull()) { it.smoothTrack(track) }
         // Copies of an interrupted continuation. Everything in them is in the finished file.
         replaces.dropLast(1).forEach(copies::retire)
         return result
@@ -128,6 +131,8 @@ class RecordingSession(
         fun fileOpened(recording: OpenedRecording) = Unit
         fun fileClosing(activeMs: Long, endMs: Long) = Unit
         fun fileClosed() = Unit
+        // The turns of the phone since the start, for the smoothing.
+        fun turns(): TurnTrack? = null
         fun event(type: String, payload: Map<String, Any?>) = Unit
         fun writeFailed(message: String?) = Unit
         // On the main thread.
@@ -149,6 +154,8 @@ class RecordingSession(
     // In the queue.
     private var current: OpenedRecording? = null
     private var writes = FitWriteStatus()
+    // Only in memory: after the process was killed the part before it is smoothed without them.
+    private val rawPositions = mutableListOf<TrackObservation>()
 
     // Replaced in the queue. The same pipeline replays raw logs in the recordreplay probe.
     @Volatile
@@ -157,14 +164,14 @@ class RecordingSession(
 
     fun elapsedMs() = clock.elapsedMs()
 
-    fun start(sport: WorkoutSport) = open("Ошибка создания FIT-файла") { files.create(sport, now()) }
+    fun start(sport: WorkoutSport) = open(localized(R.string.recording_create_failed)) { files.create(sport, now()) }
 
     // An interrupted recording first, otherwise the latest file.
     fun resumeLast(): Boolean {
         val active = marker.read()
         return if (active != null) resume(active, paused = false, attempts = 0)
-        else open("Не удалось открыть последний файл") {
-            files.resume(files.latest() ?: error("Нет сохранённого FIT-файла"), emptyList(), now())
+        else open(localized(R.string.recording_latest_file_failed)) {
+            files.resume(files.latest() ?: error(localized(R.string.recording_no_saved_file)), emptyList(), now())
         }
     }
 
@@ -172,7 +179,7 @@ class RecordingSession(
         resume(active, paused = active.stage == RecordingStage.PAUSED, attempts = active.attempts + 1)
 
     private fun resume(active: ActiveRecording, paused: Boolean, attempts: Int) =
-        open("Не удалось продолжить прерванную запись", paused, attempts) {
+        open(localized(R.string.recording_continue_failed), paused, attempts) {
             files.resume(active.file.ref(), active.replaces.map { it.ref() }, now())
         }
 
@@ -194,6 +201,7 @@ class RecordingSession(
                 return@launch
             }
             current = opened
+            rawPositions.clear()
             writes = FitWriteStatus()
             pipeline = pipelineFor(opened.resumed)
             marker.write(ActiveRecording(SavedFile.of(opened.handle.ref), opened.replaces.map(SavedFile::of), opened.sport,
@@ -249,6 +257,11 @@ class RecordingSession(
         queue.launch { current?.writer?.let(block) }
     }
 
+    /** A raw GNSS fix of the running recording, whether or not it built the track. */
+    fun keepRaw(position: TrackObservation) {
+        queue.launch { if (current != null) rawPositions.add(position) }
+    }
+
     // A full disk must not take the recording down: the track goes on in memory and the screen says why
     // the file does not grow.
     fun writing(block: () -> Unit) {
@@ -281,7 +294,10 @@ class RecordingSession(
         val flushError = close()
         val failure = writes.result(flushError) ?: complete {
             marker.update { it.copy(stage = RecordingStage.FINISHING, endMs = endMs, activeMs = activeMs, smoothFrom = recording.writer.smoothFrom) }
-            files.finish(recording.handle.ref, endMs, activeMs, recording.writer.smoothFrom, recording.writer.recordCount, recording.replaces)
+            val track = RawTrack(recording.writer.recordTimes, rawPositions.toList(), host.turns())
+            host.event("smooth_input", mapOf("rawFixes" to track.gps.size, "turnSamples" to track.turns?.size))
+            files.finish(recording.handle.ref, endMs, activeMs, recording.writer.smoothFrom, recording.writer.recordCount,
+                recording.replaces, track)
         }
         done(failure, activeMs)
     }
@@ -294,7 +310,8 @@ class RecordingSession(
             writes = FitWriteStatus()
             val raw = active.file.ref()
             done(complete {
-                files.finish(raw, active.endMs, active.activeMs, active.smoothFrom, files.count(raw), active.replaces.map { it.ref() })
+                files.finish(raw, active.endMs, active.activeMs, active.smoothFrom, files.count(raw), active.replaces.map { it.ref() },
+                    track = null)
             }, null)
         }
         return true

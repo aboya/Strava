@@ -14,15 +14,17 @@ import kotlin.math.roundToInt
 
 const val TRAINING = "$ORIGIN/athlete/training"
 internal val raceTags = setOf("1", "15") // Race and Competition in the training list.
-enum class TrainingOrder(val field: String, val label: String) {
-    DATE("start_date_local", "Дата"), TIME("moving_time", "Время"),
-    DISTANCE("distance", "Дистанция"), ELEVATION("elev_gain", "Набор")
+enum class TrainingOrder(val field: String, private val labelText: ModelText) {
+    DATE("start_date_local", ModelText.DATE), TIME("moving_time", ModelText.TIME),
+    DISTANCE("distance", ModelText.DISTANCE), ELEVATION("elev_gain", ModelText.GAIN);
+
+    val label get() = localized(labelText)
 }
 
-val trainingTags = linkedMapOf(
-    "1" to "Гонка", "2" to "Тренировка", "0" to "Длинный бег", "3" to "На работу",
-    "14" to "Благотворительность", "12" to "Восстановление", "16" to "С ребёнком",
-    "13" to "С питомцем"
+val trainingTags get() = linkedMapOf(
+    "1" to localized(ModelText.RACE), "2" to localized(ModelText.WORKOUT), "0" to localized(ModelText.LONG_RUN), "3" to localized(ModelText.COMMUTE),
+    "14" to localized(ModelText.FOR_A_CAUSE), "12" to localized(ModelText.RECOVERY), "16" to localized(ModelText.WITH_KID),
+    "13" to localized(ModelText.WITH_PET)
 )
 
 enum class GearKind(val sport: String, val field: String) {
@@ -168,13 +170,13 @@ data class TrainingPage(val rows: List<Workout>, val total: Int, val next: Int?,
             val date = local?.let { calendarDate(it.toLocalDate()) + " · " + clock.format(it) } ?: value("start_date")
             val metrics = buildList {
                 distance?.let {
-                    add(Metric(MetricLabel.DISTANCE, if (it < 1000) "${it.roundToInt()} м" else String.format(Locale.ROOT, "%.2f км", it / 1000)))
+                    add(Metric(MetricLabel.DISTANCE, if (it < 1000) localized(ModelText.METERS_VALUE, it.roundToInt()) else localized(ModelText.KM_VALUE, String.format(Locale.ROOT, "%.2f", it / 1000))))
                 }
                 moving?.let { add(Metric(MetricLabel.MOVING, duration(it))) }
-                elevation?.let { add(Metric(MetricLabel.ELEVATION, "${it.roundToInt()} м")) }
-                number("suffer_score")?.let { add(Metric("Усилие", it.roundToInt().toString())) }
+                elevation?.let { add(Metric(MetricLabel.ELEVATION, localized(ModelText.METERS_VALUE, it.roundToInt()))) }
+                number("suffer_score")?.let { add(Metric(localized(ModelText.RELATIVE_EFFORT), it.roundToInt().toString())) }
             }
-            return Workout(id, "Вы", value("name").ifBlank { "Тренировка" },
+            return Workout(id, localized(ModelText.YOU), value("name").ifBlank { localized(ModelText.WORKOUT) },
                 Sport.labels[sport] ?: value("activity_type_display_name").ifBlank { sport },
                 date, metrics, 0, 0, mine = true, description = plainDescription(value("description")),
                 elapsedSeconds = elapsed, race = race, sportCode = sport.ifBlank { null }, numbers = numbers

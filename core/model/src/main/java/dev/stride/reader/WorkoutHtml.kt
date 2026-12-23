@@ -199,12 +199,13 @@ object WorkoutHtml {
         CompanionAthlete(name, url, companionId(avatar, url))
     }
 
-    // Only the title is required: without it this is another page. Every other section is read on its own,
+    // Only the title element is required: without it this is another page. Every other section is read on its own,
     // and one with an unexpected shape is counted in [ActivityPage.issues] and leaves what [item] had.
     fun details(source: String, item: Workout): ActivityPage {
         val page = Jsoup.parse(source)
-        val title = page.selectFirst(".activity-summary .activity-name")?.text()
-        require(!title.isNullOrBlank())
+        val heading = requireNotNull(page.selectFirst(".activity-summary .activity-name"))
+        // An athlete may leave the name empty. The page is still an activity with its comments.
+        val title = heading.text().ifBlank { item.title }.ifBlank { localized(ModelText.WORKOUT) }
         val issues = MarkupIssues()
         fun <T> section(name: String, read: () -> T): T? = issues.row("activity.$name", read)
         fun props(component: String) = page.selectFirst("[data-react-class=$component]")
@@ -306,7 +307,7 @@ object WorkoutHtml {
         val shoeOptions = shoeSelect?.select("option[value]").orEmpty()
         val shoeId = shoeOptions.firstOrNull { it.hasAttr("selected") }?.value()
         val shoes = shoeOptions.filter { !it.hasAttr("disabled") || it.hasAttr("selected") }
-            .associate { it.value() to if (it.value().isBlank()) "Не указаны" else it.text() }
+            .associate { it.value() to if (it.value().isBlank()) localized(ModelText.NOT_SPECIFIED_PLURAL) else it.text() }
         val uploader = form.selectFirst("[data-react-class=MediaUploader]")?.let { element: Element ->
             MediaForm.parse(requireNotNull(element.reactProps()), id, description["viewingAthleteId"].asString)
         }

@@ -209,6 +209,34 @@ class ImuLogger(context: Context, private val log: () -> ImuLog?) : SensorEventL
     }
 }
 
+/** The turns that the recording had in memory, from its .imu file. */
+fun readTurns(stream: InputStream): TurnTrack {
+    val bytes = ByteArray(ImuLog.RECORD_BYTES)
+    val record = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+    fun next(): Boolean {
+        var got = 0
+        while (got < bytes.size) {
+            val n = stream.read(bytes, got, bytes.size - got)
+            if (n < 0) return false
+            got += n
+        }
+        return true
+    }
+    require(next() && bytes.copyOf(ImuLog.MAGIC.size).contentEquals(ImuLog.MAGIC)) { "imu_header" }
+    val turns = TurnTracker()
+    var offsetMs: Long? = null
+    while (next()) {
+        val word = record.getLong(0)
+        val tMs = (word and ImuLog.TIME_MASK) / 1_000_000
+        val tag = (word ushr ImuLog.TIME_BITS).toInt()
+        if (tag == 0) offsetMs = record.getLong(8) - tMs
+        else if (tag and ((1 shl ImuLog.KIND_BITS) - 1) == ImuKind.GAME_ROT.code) offsetMs?.let {
+            turns.add(it + tMs, record.getFloat(8).toDouble(), record.getFloat(12).toDouble(), record.getFloat(16).toDouble())
+        }
+    }
+    return turns.track()
+}
+
 /**
  * Counts, real rates, gaps and value ranges of an .imu file by sensor. `peak` is the largest vector length;
  * the barometer and the temperature have `min` and `max` instead.

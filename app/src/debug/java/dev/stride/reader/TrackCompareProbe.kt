@@ -14,6 +14,8 @@ import dev.stride.reader.record.TrackLogWriter
 import dev.stride.reader.record.TrackObservation
 import dev.stride.reader.record.TrackSmoother
 import dev.stride.reader.record.TrackSourceSelector
+import dev.stride.reader.record.rawPosition
+import dev.stride.reader.record.readTurns
 import dev.stride.reader.record.smoothRecords
 import kotlin.math.PI
 import kotlin.math.cos
@@ -122,6 +124,11 @@ internal fun compareTracks(points: List<SmoothedPoint>, peer: List<PeerPoint>, s
     )
 }
 
+// Logs before 2026-12-22 have no sensor file.
+private fun logTurns(context: Context, logName: String) = FitStorage.findImuForLog(context, logName)?.let { imu ->
+    FitStorage.openStream(context, imu).buffered(1 shl 16).use(::readTurns)
+}
+
 /**
  * The track of log N against activity [peer] (a watch recording of the same run): the recorded track and
  * smoothing variants over the same moments, each with [compareTracks].
@@ -156,12 +163,19 @@ internal suspend fun trackCompareProbe(context: Context, offset: Int, peer: Stri
         variants["records_s${sigma.toInt()}_q$accel"] = smooth(records(sigma), accel)
     variants["fused_s6_q1.0"] = smooth(fusedObs(6.0), 1.0)
     variants["gpsDoppler_q1.5"] = smooth(gpsObs(true), 1.5)
+    // What the app writes at stop, the same without the turns of the phone and also without the raw fixes.
+    val raw = replay.fixes.mapNotNull { rawPosition(it.fix) }
+    val turns = logTurns(context, ref.displayName)
+    variants["applied"] = smoothRecords(records, replay.sport, raw, turns).map { SmoothedPoint(it.timestampMs, it.lat, it.lon) }
+    variants["applied_noTurns"] = smoothRecords(records, replay.sport, raw).map { SmoothedPoint(it.timestampMs, it.lat, it.lon) }
+    variants["applied_noGps"] = smoothRecords(records, replay.sport).map { SmoothedPoint(it.timestampMs, it.lat, it.lon) }
     val peerInside = other.filter { it.timeMs in startMs..times.last() }
     val peerLength = peerInside.zipWithNext { a, b -> GeoMath.distanceMeters(a.lat, a.lon, b.lat, b.lon) }.sum()
     return mapOf(
         "index" to offset,
         "fileName" to ref.displayName,
         "records" to records.size,
+        "turnSamples" to turns?.size,
         "gpsFixes" to gps.size,
         "fusedFixes" to fused.size,
         "peerPoints" to other.size,
@@ -174,7 +188,9 @@ internal suspend fun trackCompareProbe(context: Context, offset: Int, peer: Stri
 }
 
 /**
- * The smoothing that the service applies when a run stops, for FIT file N recorded before it existed.
+ * The smoothing that the service applies when a recording stops, for FIT file N finished before it existed or changed.
+ * With the raw log beside the file it starts from the points and raw fixes of the log, so the result is the same as
+ * at a stop and does not depend on earlier smoothing (`fromLog`). Without a log it smooths what the file has.
  * Without send only reports the distance before and after and how far points move. With send rewrites
  * the file: the same records with smoothed positions and distance, then the lap and session again.
  */
@@ -183,13 +199,23 @@ internal fun trackSmoothProbe(context: Context, offset: Int, send: Boolean): Map
     val summary = FitStorage.openForAppend(context, ref).use { FitReader.read(it.channel, ref.displayName) }
     if (!summary.wasFinalized || summary.records.isEmpty()) throw BadProbe("not_finalized")
     summary.requireReadable()
-    val smoothed = smoothRecords(summary.records, summary.sport)
+    val log = FitStorage.findLogForFit(context, ref.displayName)
+    val replay = log?.let { FitStorage.useLogLines(context, log) { replayLog(it, "auto") } }
+        ?.takeIf { r -> r.records.size == summary.records.size &&
+            r.records.zip(summary.records).all { (a, b) -> a.timestampMs - b.timestampMs in -1L..1_000L } }
+    val smoothed = if (replay == null) smoothRecords(summary.records, summary.sport)
+        else smoothRecords(replay.records, summary.sport, replay.fixes.mapNotNull { rawPosition(it.fix) },
+            logTurns(context, log.displayName))
+            .zip(summary.records) { s, r -> r.copy(lat = s.lat, lon = s.lon, distanceMeters = s.distanceMeters) }
     val moved = summary.records.zip(smoothed) { a, b -> GeoMath.distanceMeters(a.lat, a.lon, b.lat, b.lon) }.sorted()
     val check = if (send) dev.stride.reader.record.FitCopies(context).finish(ref,
         summary.timerEvents.lastOrNull()?.timeMs ?: smoothed.last().timestampMs, summary.timerMs,
-        smoothFrom = 0, expectedCount = summary.records.size) else null
+        smoothFrom = 0, expectedCount = summary.records.size) { writer ->
+        smoothed.forEachIndexed { i, r -> writer.updateRecordInPlace(i, r) }
+    } else null
     return mapOf(
         "fileName" to ref.displayName,
+        "fromLog" to (replay != null),
         "records" to summary.records.size,
         "distanceBeforeM" to summary.totalDistanceMeters.roundToInt(),
         "distanceAfterM" to smoothed.last().distanceMeters.roundToInt(),

@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import dev.stride.reader.*
+import dev.stride.reader.R
 import dev.stride.reader.activity.CreateSegmentData
 import dev.stride.reader.activity.MapVisibilityData
 import dev.stride.reader.activity.SegmentCheckResult
@@ -52,19 +53,19 @@ internal class TrackEditState<T : Any>(
 }
 
 internal fun cropLoadError(failure: Failure): String =
-    if (failure.status == 403) "Strava не разрешает обрезку этой тренировки (HTTP 403)."
-    else "Не удалось загрузить данные для обрезки (${failure.message})."
+    if (failure.status == 403) localized(R.string.crop_forbidden)
+    else localized(R.string.crop_data_failed, failure.message)
 
 /** What the three forms load and send for one activity. A demo shows sample tracks and sends nothing. */
 internal class TrackEdits(private val item: Workout, private val demo: Boolean, private val api: TrackEditRequests) {
     fun crop() = TrackEditState(::cropLoadError) { if (demo) demoTruncateData() else api.loadTruncate(item) }
 
-    suspend fun crop(form: TrackEditState<TruncateLoadData>, start: Int, end: Int) = form.save("Не удалось обрезать тренировку") {
+    suspend fun crop(form: TrackEditState<TruncateLoadData>, start: Int, end: Int) = form.save(localized(R.string.crop_failed)) {
         if (!demo) api.truncateActivity(item.activityId, it.token, it.csrf, start, end)
         null
     }
 
-    fun segment(csrf: String?) = TrackEditState({ "Не удалось загрузить данные для создания сегмента (${it.message})" }) {
+    fun segment(csrf: String?) = TrackEditState({ localized(R.string.segment_data_failed, it.message) }) {
         if (demo) demoCreateSegmentData() else api.loadCreateSegment(item, csrf)
     }
 
@@ -72,7 +73,7 @@ internal class TrackEdits(private val item: Workout, private val demo: Boolean, 
     suspend fun createSegment(form: TrackEditState<CreateSegmentData>, name: String, range: IntRange, onlyMe: Boolean,
                               created: (String?) -> Unit) {
         var id: String? = null
-        val saved = form.save("Не удалось создать сегмент") {
+        val saved = form.save(localized(R.string.segment_create_failed)) {
             if (demo) return@save null
             val refused = api.checkSegments(item.activityId, it.csrf, range.first, range.last).reason
             if (!refused.isNullOrBlank()) return@save refused
@@ -82,12 +83,12 @@ internal class TrackEdits(private val item: Workout, private val demo: Boolean, 
         if (saved) created(id)
     }
 
-    fun visibility() = TrackEditState({ "Не удалось загрузить настройки видимости карты (${it.message})" }) {
+    fun visibility() = TrackEditState({ localized(R.string.map_settings_failed, it.message) }) {
         if (demo) demoVisibilityData() else api.loadMapVisibility(item.activityId)
     }
 
     suspend fun saveVisibility(form: TrackEditState<MapVisibilityData>, hidden: List<IntRange>) =
-        form.save("Не удалось сохранить видимость карты") {
+        form.save(localized(R.string.map_visibility_failed)) {
             if (!demo) api.saveMapVisibility(item.activityId, it.csrf, hidden, it.length)
             null
         }

@@ -1,0 +1,288 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- ActivityStats -->
+    <string name="model_distance">Дистанция</string>
+    <string name="model_pace">Темп</string>
+    <string name="model_time">Время</string>
+    <string name="model_elevation_gain">Набор высоты</string>
+    <string name="model_speed">Скорость</string>
+    <string name="model_moving_time">В движении</string>
+    <string name="model_elapsed_time">Общее время</string>
+    <string name="model_calories">Калории</string>
+    <string name="model_heart_rate">Пульс</string>
+    <string name="model_cadence">Каденс</string>
+    <string name="model_power">Мощность</string>
+    <string name="model_unit_kmh">км/ч</string>
+    <string name="model_unit_mph">ми/ч</string>
+    <string name="model_unit_km">км</string>
+    <string name="model_unit_mi">ми</string>
+    <string name="model_unit_ft">фт</string>
+    <string name="model_unit_m">м</string>
+    <string name="model_unit_bpm">уд/мин</string>
+    <!-- AthleteOverview -->
+    <string name="model_gain">Набор</string>
+    <string name="model_weeks">Недели</string>
+    <string name="model_months">Месяцы</string>
+    <string name="model_unit_h">ч</string>
+    <string name="model_athlete">Спортсмен</string>
+    <string name="model_workout">Тренировка</string>
+    <!-- AthleteTabs -->
+    <string name="model_following">Подписки</string>
+    <string name="model_followers">Подписчики</string>
+    <string name="model_suggested">Рекомендации</string>
+    <string name="model_blocked">Заблокированные</string>
+    <string name="model_all">Все</string>
+    <string name="model_run">Бег</string>
+    <string name="model_ride">Велосипед</string>
+    <string name="model_hike">Поход</string>
+    <string name="model_walk">Ходьба</string>
+    <string name="model_last_4_weeks">Последние 4 недели</string>
+    <string name="model_workouts_per_week">Тренировок в неделю</string>
+    <string name="model_distance_per_week">Дистанция в неделю</string>
+    <string name="model_time_per_week">Время в неделю</string>
+    <string name="model_elevation_per_week">Набор высоты в неделю</string>
+    <string name="model_best_efforts">Лучшие результаты</string>
+    <string name="model_workouts">Тренировки</string>
+    <string name="model_all_time">За всё время</string>
+    <string name="model_half_marathon">Полумарафон</string>
+    <string name="model_marathon">Марафон</string>
+    <string name="model_longest_ride">Самая длинная поездка</string>
+    <string name="model_biggest_climb">Самый большой подъём</string>
+    <string name="model_personal_records">Личные рекорды</string>
+    <!-- Awards -->
+    <string name="model_segment_record">Рекорд сегмента</string>
+    <string name="model_local_legend">Местная легенда</string>
+    <string name="model_segment_place">%1$s место на сегменте</string>
+    <string name="model_segment_place_unknown">Место на сегменте</string>
+    <string name="model_personal_record">Личный рекорд</string>
+    <string name="model_second_result">Второй результат</string>
+    <string name="model_third_result">Третий результат</string>
+    <string name="model_best_result">Лучший результат</string>
+    <string name="model_achievement">Достижение</string>
+    <!-- CalendarYear -->
+    <string name="model_of_january">января</string>
+    <string name="model_of_february">февраля</string>
+    <string name="model_of_march">марта</string>
+    <string name="model_of_april">апреля</string>
+    <string name="model_of_may">мая</string>
+    <string name="model_of_june">июня</string>
+    <string name="model_of_july">июля</string>
+    <string name="model_of_august">августа</string>
+    <string name="model_of_september">сентября</string>
+    <string name="model_of_october">октября</string>
+    <string name="model_of_november">ноября</string>
+    <string name="model_of_december">декабря</string>
+    <!-- Challenges -->
+    <string name="model_cycling_short">Вело</string>
+    <string name="model_swim">Плавание</string>
+    <string name="model_hikes">Походы</string>
+    <string name="model_men">Мужчины</string>
+    <string name="model_women">Женщины</string>
+    <!-- Clubs -->
+    <string name="model_all_sports">Все виды</string>
+    <string name="model_cycling">Велоспорт</string>
+    <string name="model_triathlon">Триатлон</string>
+    <string name="model_hiking">Хайкинг</string>
+    <string name="model_run_walk">Бег/Ходьба</string>
+    <string name="model_e_bike">Электровелосипед</string>
+    <string name="model_virtual_ride_short">Вирт. вело</string>
+    <string name="model_virtual_run_short">Вирт. бег</string>
+    <string name="model_multisport">Мультиспорт</string>
+    <string name="model_distance_short">Дист.</string>
+    <string name="model_longest_short">Макс.</string>
+    <string name="model_speed_short">Скор.</string>
+    <string name="model_workouts_short">Трен.</string>
+    <string name="model_name">Имя</string>
+    <string name="model_athlete_short">Атлет</string>
+    <string name="model_member">Участник</string>
+    <!-- Errors -->
+    <string name="model_login_required">Требуется вход</string>
+    <string name="model_network_error">Ошибка сети</string>
+    <string name="model_page_changed">Strava изменила страницу</string>
+    <string name="model_changes_rejected">Strava не приняла изменения</string>
+    <string name="model_unknown_format">Неизвестный формат данных</string>
+    <!-- Explore -->
+    <string name="model_routes">Маршруты</string>
+    <string name="model_segments">Сегменты</string>
+    <string name="model_nothing">Ничего</string>
+    <string name="model_trail">Трейл</string>
+    <string name="model_mountain_bike">Маунтинбайк</string>
+    <string name="model_gravel">Гравий</string>
+    <!-- Feed -->
+    <string name="model_me">Я</string>
+    <string name="model_minutes_value">%1$s мин</string>
+    <string name="model_seconds_value">%1$s с</string>
+    <string name="model_you">Вы</string>
+    <string name="model_run_title">Пробежка</string>
+    <!-- Flyby -->
+    <string name="model_km_value">%1$s км</string>
+    <!-- Gear -->
+    <string name="model_bike_road">Шоссейный</string>
+    <string name="model_bike_mountain">Горный (MTB)</string>
+    <string name="model_bike_gravel">Гравийный</string>
+    <string name="model_bike_cyclocross">Велокросс</string>
+    <string name="model_bike_time_trial">Разделочный (TT)</string>
+    <string name="model_miles_count">%1$s миль</string>
+    <string name="model_bike_number">Велосипед #%1$s</string>
+    <string name="model_shoes_number">Кроссовки #%1$s</string>
+    <!-- Library -->
+    <string name="model_starred">Любимые</string>
+    <string name="model_created">Созданные</string>
+    <string name="model_hidden">Скрытые</string>
+    <string name="model_no_track">Нет трека</string>
+    <string name="model_untitled">Без названия</string>
+    <!-- MapSegment -->
+    <string name="model_leader">Лидер</string>
+    <!-- Notifications -->
+    <string name="model_today">Сегодня</string>
+    <string name="model_yesterday">Вчера</string>
+    <!-- People -->
+    <string name="model_just_now">только что</string>
+    <string name="model_minute_one">минуту</string>
+    <string name="model_minute_few">минуты</string>
+    <string name="model_minute_many">минут</string>
+    <string name="model_ago">" назад"</string>
+    <string name="model_hour_one">час</string>
+    <string name="model_hour_few">часа</string>
+    <string name="model_hour_many">часов</string>
+    <string name="model_day_one">день</string>
+    <string name="model_day_few">дня</string>
+    <string name="model_day_many">дней</string>
+    <!-- Profile -->
+    <string name="model_per_km_suffix">" /км"</string>
+    <string name="model_meters_value">%1$s м</string>
+    <string name="model_average_pace">Средний темп</string>
+    <string name="model_average_gap">Средний GAP</string>
+    <string name="model_kcal_value">%1$s ккал</string>
+    <!-- SegmentTiles -->
+    <string name="model_athletes_count">Спортсменов — %1$s</string>
+    <string name="model_segment">Сегмент</string>
+    <!-- Segments -->
+    <string name="model_your_results">Your Results</string>
+    <!-- SplitColumns -->
+    <string name="model_gain_and_loss">Набор и спуск</string>
+    <string name="model_watts_per_beat">Ватт на удар</string>
+    <string name="model_watts_per_beat_adjusted">Ватт на удар с поправкой на уклон</string>
+    <string name="model_temperature">Температура</string>
+    <!-- Sport -->
+    <string name="model_virtual_run">Виртуальный бег</string>
+    <string name="model_virtual_ride">Велотренажёр</string>
+    <string name="model_mountain_bike_ride">Горный велосипед</string>
+    <string name="model_gravel_ride">Гравийник</string>
+    <string name="model_e_mountain_bike">Электро-МТБ</string>
+    <string name="model_handcycle">Хэндбайк</string>
+    <string name="model_velomobile">Веломобиль</string>
+    <string name="model_kayak">Каяк</string>
+    <string name="model_golf">Гольф</string>
+    <string name="model_sail">Парусный спорт</string>
+    <string name="model_canoe">Каноэ</string>
+    <string name="model_alpine_ski">Горные лыжи</string>
+    <string name="model_backcountry_ski">Скитур</string>
+    <string name="model_ice_skate">Коньки</string>
+    <string name="model_inline_skate">Ролики</string>
+    <string name="model_kitesurf">Кайтсёрфинг</string>
+    <string name="model_nordic_ski">Лыжи</string>
+    <string name="model_rock_climbing">Скалолазание</string>
+    <string name="model_roller_ski">Лыжероллеры</string>
+    <string name="model_rowing">Гребля</string>
+    <string name="model_skateboard">Скейтборд</string>
+    <string name="model_snowshoe">Снегоступы</string>
+    <string name="model_stand_up_paddle">Сапборд</string>
+    <string name="model_surfing">Сёрфинг</string>
+    <string name="model_windsurf">Виндсёрфинг</string>
+    <string name="model_wheelchair">Кресло-коляска</string>
+    <!-- StravaSettings -->
+    <string name="model_profile_visibility">Кто видит профиль</string>
+    <string name="model_group_activities">Групповые тренировки</string>
+    <string name="model_local_legends">Локальные легенды</string>
+    <string name="model_mentions">Упоминания</string>
+    <string name="model_only_me">Только я</string>
+    <string name="model_no_one">Никто</string>
+    <string name="model_social_emails">Социальные уведомления</string>
+    <string name="model_challenges">Челленджи</string>
+    <string name="model_clubs">Клубы</string>
+    <string name="model_events">События</string>
+    <string name="model_data_permissions">Разрешения на данные</string>
+    <string name="model_strava_research">Исследования Strava</string>
+    <string name="model_email_newsletter">Email-рассылка</string>
+    <string name="model_email_kudos">Кто-то поставил kudo моей тренировке</string>
+    <string name="model_email_comment">Кто-то прокомментировал мою тренировку</string>
+    <string name="model_email_follower">Кто-то подписался на меня</string>
+    <string name="model_email_friend_joined">Знакомый присоединился к Strava</string>
+    <string name="model_email_mentioned">Кто-то упомянул меня</string>
+    <string name="model_email_post_kudos">Кто-то поставил kudo моему посту</string>
+    <string name="model_email_post_comment">Кто-то прокомментировал мой пост или ответил на комментарий</string>
+    <string name="model_email_people_you_may_know">Появились новые друзья для подписки</string>
+    <string name="model_email_friend_activities">Друзья опубликовали интересные тренировки</string>
+    <string name="model_email_segment_analysis">Доступен анализ недавнего прохождения сегмента</string>
+    <string name="model_email_shared_route">Кто-то поделился со мной маршрутом</string>
+    <string name="model_email_shared_activity">Кто-то поделился со мной тренировкой</string>
+    <string name="model_email_shared_challenge">Кто-то поделился со мной челленджем</string>
+    <string name="model_email_challenge_invite">Приглашение присоединиться к челленджу</string>
+    <string name="model_email_challenge_progress">Участие, прогресс или завершение челленджа</string>
+    <string name="model_email_challenge_goal">Достижение цели челленджа</string>
+    <string name="model_email_club_invite">Друг пригласил меня в клуб</string>
+    <string name="model_email_club_join_request">Запрос на вступление в клуб (для администратора)</string>
+    <string name="model_email_club_join_accepted">Заявка на вступление в клуб одобрена</string>
+    <string name="model_email_club_joined">Я вступил(а) в клуб</string>
+    <string name="model_email_club_post">Новый пост в одном из моих клубов</string>
+    <string name="model_email_event_created">Новое событие в одном из моих клубов</string>
+    <string name="model_email_event_invite">Приглашение на событие</string>
+    <string name="model_email_event_reminder">Напоминание за 24 часа до события</string>
+    <string name="model_email_event_changed">Изменение или отмена события</string>
+    <string name="model_email_event_post">Новое обсуждение в событии</string>
+    <string name="model_email_event_comment">Новый комментарий в обсуждении события</string>
+    <string name="model_email_kom_achieved">Достигнут новый KOM / QOM / CR / LCL</string>
+    <string name="model_email_kom_lost">Кто-то забрал мой KOM / QOM / CR / LCL</string>
+    <string name="model_email_health_data">Загружен файл с данными о здоровье без согласия</string>
+    <string name="model_email_surveys">Опросы, отзывы о продукте и исследования</string>
+    <string name="model_email_strava_newsletter">Информационная рассылка Strava</string>
+    <string name="model_other">Прочее</string>
+    <string name="model_miles_1_8">1/8 миль</string>
+    <string name="model_miles_1_4">1/4 миль</string>
+    <string name="model_miles_3_8">3/8 миль</string>
+    <string name="model_miles_1_2">1/2 миль</string>
+    <string name="model_miles_5_8">5/8 миль</string>
+    <string name="model_miles_3_4">3/4 миль</string>
+    <string name="model_miles_7_8">7/8 миль</string>
+    <string name="model_miles_1">1 миля</string>
+    <string name="model_address_already_added">Этот адрес уже добавлен</string>
+    <!-- Training -->
+    <string name="model_date">Дата</string>
+    <string name="model_race">Гонка</string>
+    <string name="model_long_run">Длинный бег</string>
+    <string name="model_commute">На работу</string>
+    <string name="model_for_a_cause">Благотворительность</string>
+    <string name="model_recovery">Восстановление</string>
+    <string name="model_with_kid">С ребёнком</string>
+    <string name="model_with_pet">С питомцем</string>
+    <string name="model_relative_effort">Усилие</string>
+    <!-- Week -->
+    <string name="model_week_one">Неделя</string>
+    <string name="model_week_many">Недель</string>
+    <!-- WorkoutHtml -->
+    <string name="model_not_specified_plural">Не указаны</string>
+    <!-- WorkoutResults -->
+    <string name="model_watts_estimated">≈ %1$s Вт</string>
+    <string name="model_watts_value">%1$s Вт</string>
+    <string name="model_second_all_time">2-й результат за всё время</string>
+    <string name="model_third_all_time">3-й результат за всё время</string>
+    <!-- ActivityReport -->
+    <string name="model_report_sent">Жалоба отправлена</string>
+    <string name="model_report_thanks">Спасибо, жалоба отправлена.</string>
+    <string name="model_report_reason">Почему вы хотите пожаловаться на эту тренировку?</string>
+    <string name="model_report_suspicious">Сомнительные данные тренировки</string>
+    <string name="model_report_clarify">Уточните тип проблемы</string>
+    <string name="model_report_in_vehicle">Тренировка записана в транспорте</string>
+    <string name="model_report_wrong_sport">Неверный вид спорта</string>
+    <string name="model_report_gps_errors">Ошибки GPS-трека</string>
+    <string name="model_report_offensive">Оскорбительный контент</string>
+    <string name="model_report_false_information">Ложная информация</string>
+    <!-- ManualWorkout -->
+    <string name="model_duration_required">Укажите длительность тренировки</string>
+    <string name="model_distance_invalid">Некорректная дистанция</string>
+    <string name="model_ride_title">Велозаезд</string>
+    <string name="model_walk_title">Прогулка</string>
+    <string name="model_manual_form_missing">Не удалось найти форму ручного добавления на Strava</string>
+    <string name="model_csrf_missing">Не удалось получить CSRF-токен формы</string>
+</resources>

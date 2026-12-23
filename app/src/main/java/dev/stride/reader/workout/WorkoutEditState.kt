@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import dev.stride.reader.*
+import dev.stride.reader.R
 import dev.stride.reader.activity.ActivityReportParser
 import dev.stride.reader.activity.ReportAnswer
 import dev.stride.reader.activity.ReportChoice
@@ -38,7 +39,7 @@ internal class WorkoutEditState(private val item: Workout, private val demo: (()
         guarded { demo?.invoke() ?: api.editor(item) }.onSuccess {
             form = it
             draft = it.initial
-        }.onFailure { if (it !is LoginRequired) error = "Не удалось открыть форму редактирования (${Failure.of(it).message})" }
+        }.onFailure { if (it !is LoginRequired) error = localized(R.string.edit_form_failed, Failure.of(it).message) }
     }
 
     // The accepted changes, or null. A file that has been sent is not sent again on the next try.
@@ -52,7 +53,7 @@ internal class WorkoutEditState(private val item: Workout, private val demo: (()
             val result = guarded {
                 if (demo == null) {
                     uploads.prepare(changes.media) { media, index, total ->
-                        uploading = "Загрузка $index из $total"
+                        uploading = localized(R.string.uploading_of, index, total)
                         send(current, media)
                     }
                     uploading = null
@@ -62,9 +63,9 @@ internal class WorkoutEditState(private val item: Workout, private val demo: (()
             }
             result.onFailure {
                 error = when {
-                    it is LoginRequired -> "Сессия истекла. Скопируйте изменения перед повторным входом."
-                    uploading != null -> "$uploading · Не удалось загрузить файл. Проверьте формат и подключение."
-                    else -> "Strava не подтвердила сохранение. Проверьте подключение и повторите."
+                    it is LoginRequired -> localized(R.string.session_expired_copy)
+                    uploading != null -> localized(R.string.file_upload_error, uploading)
+                    else -> localized(R.string.save_not_confirmed)
                 }
             }
             return result.getOrNull()
@@ -120,7 +121,7 @@ internal class ReportState(private val activityId: String?, private val csrf: St
             if (demo) ActivityReportParser.demoPrompt()
             else api.reportQuestions(ActivityId(requireNotNull(activityId)), csrf)
         }.onSuccess { steps = listOf(it.questions.first() to null) }
-            .onFailure { if (it !is LoginRequired) loadError = "Не удалось загрузить типы жалоб (${Failure.of(it).message})." }
+            .onFailure { if (it !is LoginRequired) loadError = localized(R.string.report_types_failed, Failure.of(it).message) }
     }
 
     fun choose(choice: ReportChoice) {
@@ -149,7 +150,7 @@ internal class ReportState(private val activityId: String?, private val csrf: St
         sendError = null
         try {
             val answers = steps.mapNotNull { (question, choice) -> choice?.let { ReportAnswer(question.key, it.key) } }
-            return action("Не удалось отправить жалобу", { sendError = "$it." }) {
+            return action(localized(R.string.report_failed), { sendError = "$it." }) {
                 if (!demo) api.createAbuseReport(ActivityId(requireNotNull(activityId)), answers, csrf)
             } != null
         } finally {

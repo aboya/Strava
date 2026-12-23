@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- BleSensors -->
+    <string name="recording_ble_unnamed">Без имени</string>
+    <string name="recording_ble_heart">Пульс</string>
+    <string name="recording_ble_speed_cadence">Скорость/каденс</string>
+    <string name="recording_ble_power">Мощность</string>
+    <string name="recording_ble_run">Бег (RSC)</string>
+    <string name="recording_ble_temperature">Температура</string>
+    <!-- FitCopies -->
+    <string name="recording_fit_copy_failed">Не удалось создать рабочую копию FIT</string>
+    <string name="recording_fit_delete_failed">Не удалось удалить прежний файл FIT</string>
+    <string name="recording_fit_publish_failed">Не удалось опубликовать FIT</string>
+    <string name="recording_fit_transfer_failed">Не удалось скопировать FIT</string>
+    <!-- FitFile -->
+    <string name="recording_sport_bike">Велосипед</string>
+    <string name="recording_sport_run">Бег</string>
+    <string name="recording_sport_walk">Ходьба</string>
+    <string name="recording_fit_crc_mismatch">Не совпадает CRC файла FIT</string>
+    <string name="recording_fit_truncated">Файл FIT оборван</string>
+    <string name="recording_fit_unsupported">Неподдерживаемый формат FIT</string>
+    <string name="recording_fit_corrupt">Файл FIT повреждён</string>
+    <string name="recording_fit_check_failed">Не удалось проверить целостность FIT</string>
+    <string name="recording_fit_timer_mismatch">Не совпадает таймер FIT</string>
+    <string name="recording_fit_too_large">Слишком большой файл FIT</string>
+    <string name="recording_fit_read_failed">Не удалось прочитать FIT</string>
+    <!-- FitStorage -->
+    <string name="recording_fit_create_failed">Не удалось создать FIT-файл в Download/%1$s</string>
+    <string name="recording_fit_open_failed">Не удалось открыть FIT-файл для записи</string>
+    <string name="recording_fit_latest_open_failed">Не удалось открыть последний FIT-файл</string>
+    <string name="recording_log_create_failed">Не удалось создать лог-файл в Download/%1$s</string>
+    <string name="recording_log_open_failed">Не удалось открыть лог-файл для записи</string>
+    <string name="recording_log_unavailable">Лог недоступен</string>
+    <string name="recording_log_read_failed">Не удалось прочитать лог</string>
+    <!-- RecordingNotification -->
+    <string name="recording_title_recording">Запись · %1$s</string>
+    <string name="recording_title_paused">Пауза · %1$s</string>
+    <string name="recording_km_value">%1$s км</string>
+    <string name="recording_sensors_short">датч. %1$s/%2$s</string>
+    <string name="recording_sensors_none">Датчики: нет</string>
+    <string name="recording_heart">Пульс %1$s</string>
+    <string name="recording_heart_searching">Пульс (поиск)</string>
+    <string name="recording_watts">%1$s Вт</string>
+    <string name="recording_revolutions">" / %1$s об"</string>
+    <string name="recording_power_cadence">Мощность %1$s%2$s</string>
+    <string name="recording_power_searching">Мощность (поиск)</string>
+    <string name="recording_stryd_waiting">ожидание</string>
+    <string name="recording_stryd_searching">Stryd (поиск)</string>
+    <string name="recording_bike_speed">Велоскорость</string>
+    <string name="recording_bike_speed_searching">Велоскорость (поиск)</string>
+    <string name="recording_temperature">Темп. %1$s</string>
+    <string name="recording_temperature_searching">Темп. (поиск)</string>
+    <string name="recording_sensors_list">Датчики: %1$s</string>
+    <string name="recording_heart_line">Пульс: %1$s</string>
+    <string name="recording_channel_name">Запись тренировки</string>
+    <string name="recording_channel_description">Постоянное уведомление с метриками и управлением во время записи трека</string>
+    <string name="recording_ask_channel_name">Прерванная запись</string>
+    <string name="recording_ask_channel_description">Система остановила Stride во время записи трека</string>
+    <string name="recording_interrupted_title">Запись прервана</string>
+    <string name="recording_interrupted_text">Система остановила Stride. Записанный трек сохранён.</string>
+    <string name="recording_action_continue">Продолжить</string>
+    <string name="recording_action_pause">Пауза</string>
+    <string name="recording_action_stop">Стоп</string>
+    <string name="recording_action_start">Старт</string>
+    <!-- RecordingSession -->
+    <string name="recording_write_failed">Ошибка записи FIT. Часть данных могла не сохраниться.</string>
+    <string name="recording_fit_unfinished">FIT-файл не завершён: %1$s</string>
+    <string name="recording_create_failed">Ошибка создания FIT-файла</string>
+    <string name="recording_latest_file_failed">Не удалось открыть последний файл</string>
+    <string name="recording_no_saved_file">Нет сохранённого FIT-файла</string>
+    <string name="recording_continue_failed">Не удалось продолжить прерванную запись</string>
+    <!-- SensorSettings -->
+    <string name="recording_role_heart">Пульсометр</string>
+    <string name="recording_role_bike_speed">Датчик скорости (вело)</string>
+    <string name="recording_role_bike_power">Мощность / каденс (вело)</string>
+    <string name="recording_role_stryd">Stryd (бег: мощность и скорость)</string>
+    <string name="recording_role_temperature">Датчик температуры</string>
+    <!-- TrackRecorderService -->
+    <string name="recording_start_denied">Система не разрешила начать запись. Откройте Stride и повторите.</string>
+    <string name="recording_interrupted_by_system">Запись прервана системой. Запись можно продолжить.</string>
+</resources>

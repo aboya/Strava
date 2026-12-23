@@ -8,17 +8,19 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import dev.stride.reader.*
+import dev.stride.reader.R
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
 internal fun profileError(e: Throwable) = when (e) {
-    is HttpFailure -> "Ответ Strava · HTTP ${e.status}"
-    is java.net.SocketTimeoutException -> "Strava не ответила вовремя"
-    is java.io.IOException -> "Ошибка сети"
-    else -> "Не удалось прочитать данные"
+    is HttpFailure -> localized(R.string.strava_answer_http, e.status)
+    is java.net.SocketTimeoutException -> localized(R.string.strava_timeout)
+    is java.io.IOException -> localized(R.string.network_error)
+    else -> localized(R.string.data_read_failed)
 }
 
 // Owned by the profile, so leaving a subtab does not interrupt a search or discard its pages.
@@ -102,7 +104,7 @@ internal fun ConnectionsTab(
         val list = lists.getValue(selected)
         val pages = list.pages
         val scope = rememberCoroutineScope()
-        RoundedSearch(list.query, "Поиск по имени", "Поиск", { pages.next(all = true) }) {
+        RoundedSearch(list.query, stringResource(R.string.search_by_name), stringResource(R.string.search), { pages.next(all = true) }) {
             list.query = it
             if (it.isNotEmpty()) pages.next(all = true)
             scope.launch { list.scroll.scrollToItem(0) }
@@ -123,11 +125,11 @@ internal fun <T> ProfileList(
 ) {
     val failure = pages.failure
     if (failure != null) {
-        TextButton(onClick = { pages.next() }) { Text("$failure · Повторить") }
+        TextButton(onClick = { pages.next() }) { Text(stringResource(R.string.failure_retry, failure)) }
     } else if (pages.loading) {
         LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
     }
-    if (!pages.more && visible.isEmpty()) ProfileNotice(if (searching) "Никого не найдено." else "Список пуст.")
+    if (!pages.more && visible.isEmpty()) ProfileNotice(if (searching) stringResource(R.string.nobody_found) else stringResource(R.string.list_empty))
     LazyColumn(Modifier.fillMaxSize(), state = scroll) {
         items(visible, key = key) { row(it) }
         if (pages.more && failure == null) {

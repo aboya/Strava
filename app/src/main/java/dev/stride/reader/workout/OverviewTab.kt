@@ -17,6 +17,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -24,6 +25,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.stride.reader.*
+import dev.stride.reader.R
 import dev.stride.reader.athlete.ProfileNotice
 import dev.stride.reader.athlete.ProfileSwitch
 import java.time.LocalDate
@@ -41,11 +43,11 @@ private fun PeriodMenu(periods: List<Period>, active: Half, span: Span, select: 
     val config = LocalConfiguration.current
     val height = minOf(config.screenHeightDp.dp * .8f, 388.dp, (years.size.coerceAtLeast(3) * 48 + 20).dp)
     val width = minOf(348.dp, config.screenWidthDp.dp - 32.dp)
-    fun title(half: Half) = if (half.first) "Январь – июнь" else "Июль – декабрь"
+    fun title(half: Half) = if (half.first) localized(R.string.half_year_first) else localized(R.string.half_year_second)
     Box {
         OutlinedButton(onClick = { year = active.year; expanded = true }) {
             Text("${active.year}  ·  ${title(active)}")
-            Icon(Icons.Default.ArrowDropDown, "Выбрать период")
+            Icon(Icons.Default.ArrowDropDown, stringResource(R.string.choose_period))
         }
         DropdownMenu(expanded, onDismissRequest = { expanded = false },
             modifier = Modifier.width(width).heightIn(max = height)) {
@@ -67,9 +69,9 @@ private fun PeriodMenu(periods: List<Period>, active: Half, span: Span, select: 
                                 Text(title(period.half), color = if (active == period.half) Orange else LocalContentColor.current)
                                 val count = if (span == Span.MONTH)
                                     quantity(java.time.temporal.ChronoUnit.MONTHS.between(period.start, period.end) + 1,
-                                        "месяц", "месяца", "месяцев")
+                                        stringResource(R.string.month_one), stringResource(R.string.month_few), stringResource(R.string.month_many))
                                 else quantity(java.time.temporal.ChronoUnit.WEEKS.between(period.start, period.end) + 1,
-                                    "неделя", "недели", "недель")
+                                    stringResource(R.string.week_one), stringResource(R.string.week_few), stringResource(R.string.week_many))
                                 Text(count,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
                             }
@@ -117,7 +119,7 @@ internal fun OverviewTab(profile: AthleteOverview, layer: Layer.Athlete, state: 
         item {
             profile.info.bio?.let { Text(it, Modifier.padding(16.dp)) }
         }
-        if (graph == null) item { ProfileNotice("График тренировок недоступен.") }
+        if (graph == null) item { ProfileNotice(stringResource(R.string.graph_unavailable)) }
         else {
             item {
                 val choice = graph.choice
@@ -145,10 +147,10 @@ internal fun OverviewTab(profile: AthleteOverview, layer: Layer.Athlete, state: 
                     }
                     if (request != null) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
                     if (failed != null) TextButton(onClick = { request = failed }) {
-                        Text("Период не загрузился. Повторить")
+                        Text(stringResource(R.string.period_failed_retry))
                     }
-                    if (workouts.isEmpty()) ProfileNotice("Нет тренировок за выбранный период.")
-                    else Text("Тренировки · ${workouts.size}", Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                    if (workouts.isEmpty()) ProfileNotice(stringResource(R.string.period_empty))
+                    else Text(stringResource(R.string.workouts_count, workouts.size), Modifier.fillMaxWidth().padding(vertical = 8.dp),
                         fontWeight = FontWeight.Bold)
                 }
             }
@@ -157,7 +159,7 @@ internal fun OverviewTab(profile: AthleteOverview, layer: Layer.Athlete, state: 
                 TimelineCard(workout, state) { map -> state.nav.layers += Layer.Detail(workout, mapFirst = map) }
             }
         }
-        item { TextButton(onClick = external, modifier = Modifier.fillMaxWidth()) { Text("Открыть в Strava") } }
+        item { TextButton(onClick = external, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.open_in_strava)) } }
     }
 }
 
@@ -182,7 +184,7 @@ private fun IntervalBars(graph: Graph, selected: LocalDate, choose: (LocalDate) 
                         val active = bar.date == selected
                         val label = graph.choice.copy(date = bar.date).title()
                         Box(Modifier.weight(1f).fillMaxHeight().semantics { contentDescription = label }
-                            .clickable(onClickLabel = "Показать тренировки") { choose(bar.date) }
+                            .clickable(onClickLabel = stringResource(R.string.show_workouts)) { choose(bar.date) }
                             .padding(horizontal = if (bars.size > 12) 0.7.dp else 3.dp),
                             contentAlignment = Alignment.BottomCenter) {
                             val brush = if (active) Brush.verticalGradient(listOf(Orange, Color(0xFFD74700)))

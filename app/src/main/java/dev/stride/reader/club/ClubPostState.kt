@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import dev.stride.reader.*
+import dev.stride.reader.R
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import java.io.File
@@ -48,23 +49,23 @@ internal class ClubPostState(
 
     fun kudo() {
         if (!post.canKudo || post.liked) return
-        change("Не удалось поставить кудос", { api.kudoPost(post.id, clubId) }) {
+        change(localized(R.string.kudos_failed), { api.kudoPost(post.id, clubId) }) {
             show(post.copy(liked = true, kudos = post.kudos + 1, canKudo = false))
         }
     }
 
     fun comment(text: String, sent: () -> Unit) =
-        change("Не удалось отправить комментарий", { api.commentPost(post.id, clubId, text) }) { added ->
+        change(localized(R.string.comment_send_failed), { api.commentPost(post.id, clubId, text) }) { added ->
             show(post.copy(thread = post.thread + added, comments = post.comments + 1))
             sent()
         }
 
-    fun deleteComment(id: String) = change("Не удалось удалить комментарий", { api.deleteComment(id, clubId) }) {
+    fun deleteComment(id: String) = change(localized(R.string.comment_delete_failed), { api.deleteComment(id, clubId) }) {
         show(post.copy(thread = post.thread.filterNot { it.id == id }, comments = (post.comments - 1).coerceAtLeast(0)))
     }
 
     fun delete(deleted: (String) -> Unit) =
-        change("Не удалось удалить пост", { api.deletePost(post.id, clubId) }) { deleted(post.id) }
+        change(localized(R.string.post_delete_failed), { api.deletePost(post.id, clubId) }) { deleted(post.id) }
 }
 
 /** The dialog of a new club post. */
@@ -82,7 +83,7 @@ internal class NewClubPost(private val scope: CoroutineScope, private val api: C
         scope.launch {
             var file: File? = null
             try {
-                action("Не удалось опубликовать пост", { error = it }) {
+                action(localized(R.string.post_publish_failed), { error = it }) {
                     file = photo?.invoke()
                     api.createPost(club.clubId, club.name, club.detail.value?.avatarUrl ?: club.summary.avatarUrl,
                         title, body, file, club.athleteId)

@@ -81,7 +81,12 @@ data class SensorSnapshot(
     val temperatureC: Int? = null,
     val bikeSpeedMps: Double? = null,
     val bikeDistanceDeltaM: Double? = null,
-    val runSpeedMps: Double? = null
+    val runSpeedMps: Double? = null,
+    // Since the last snapshot the wheel's counter started from a new value or stood still, so later packets bring
+    // nothing from before.
+    val wheelAnchored: Boolean = false,
+    // The first snapshot after the start or a pause.
+    val wheelResumed: Boolean = false
 )
 
 object GeoMath {
@@ -161,6 +166,7 @@ class TrackFilter(
     private var rawStreak = 0
     private var spikeStreak = 0
     private var lastSpikeFix: GpsSample? = null
+    private val wheel = WheelDistance()
 
     companion object {
         const val MAX_ACCURACY_M = 20f
@@ -171,35 +177,27 @@ class TrackFilter(
     fun totalDistanceMeters(): Double = totalDistance
     fun smoothedSpeedMps(): Double = smoothedGpsSpeed
 
-    fun resolveSpeedAndDistance(
+    fun resolveSpeed(
         sport: WorkoutSport,
         gpsDeltaM: Double,
         dtSeconds: Double,
         rawGpsSpeed: Double?,
         sensors: SensorSnapshot
-    ): Pair<Double, Double> {
+    ): Double {
         val instantGpsSpeed = rawGpsSpeed?.takeIf { it.isFinite() && it >= 0.0 }
             ?: if (dtSeconds > 0.2) (gpsDeltaM / dtSeconds) else smoothedGpsSpeed
         smoothedGpsSpeed = if (smoothedGpsSpeed == 0.0) instantGpsSpeed
         else 0.35 * instantGpsSpeed + 0.65 * smoothedGpsSpeed
 
         return when (sport) {
-            WorkoutSport.BIKE -> {
-                val speed = sensors.bikeSpeedMps ?: smoothedGpsSpeed
-                val distDelta = sensors.bikeDistanceDeltaM ?: gpsDeltaM
-                speed to distDelta
-            }
-            WorkoutSport.RUN -> {
-                val speed = sensors.runSpeedMps ?: smoothedGpsSpeed
-                // Distance for Run always comes from GPS even if Stryd/footpod is connected.
-                speed to gpsDeltaM
-            }
-            WorkoutSport.WALK -> {
-                val speed = sensors.runSpeedMps ?: smoothedGpsSpeed
-                speed to gpsDeltaM
-            }
+            WorkoutSport.BIKE -> sensors.bikeSpeedMps ?: smoothedGpsSpeed
+            WorkoutSport.RUN, WorkoutSport.WALK -> sensors.runSpeedMps ?: smoothedGpsSpeed
         }
     }
+
+    // Distance on foot always comes from GPS, even with Stryd or a footpod.
+    private fun distanceStep(sport: WorkoutSport, gpsDeltaM: Double) =
+        if (sport == WorkoutSport.BIKE) wheel.step(gpsDeltaM) else gpsDeltaM
 
     /**
      * Evaluates a new GPS sample. Returns the accepted FitRecord (or null if filtered out)
@@ -227,6 +225,8 @@ class TrackFilter(
         accelMoving: Boolean?,
         pollIntervalMs: Long = 1_000L
     ): FilterTrace {
+        // Also from a fix that is rejected below: its meters belong to the next accepted one.
+        wheel.add(sensors)
         // 1. Accuracy gate: keep <= 20m to avoid multipath jumps under buildings/trees.
         if (sample.accuracyMeters.isNaN() || sample.accuracyMeters > MAX_ACCURACY_M) {
             return FilterTrace(
@@ -240,7 +240,8 @@ class TrackFilter(
 
         val lastRecorded = points.lastOrNull()
         if (lastRecorded == null) {
-            val speed = resolveSpeedAndDistance(sport, 0.0, 0.0, sample.gpsSpeedMps, sensors).first
+            val speed = resolveSpeed(sport, 0.0, 0.0, sample.gpsSpeedMps, sensors)
+            wheel.begin()
             val first = FitRecord(
                 timestampMs = sample.timestampMs,
                 lat = sample.lat,
@@ -319,7 +320,9 @@ class TrackFilter(
             // The fixes keep agreeing with each other but not with the last record: that record was
             // the outlier (e.g. a cold-start fix), so restart from here instead of rejecting a whole minute.
             val jumpM = minOf(rawDeltaM, (dopplerSpeed ?: maxSportSpeed) * dtSec)
-            val (effectiveSpeed, distDelta) = resolveSpeedAndDistance(sport, jumpM, dtSec, sample.gpsSpeedMps, sensors)
+            val effectiveSpeed = resolveSpeed(sport, jumpM, dtSec, sample.gpsSpeedMps, sensors)
+            val distDelta = distanceStep(sport, jumpM)
+            wheel.taken(jumpM)
             val record = appendRecord(sample, sample.lat, sample.lon, effectiveSpeed, distDelta, sensors)
             lastFix = sample
             estLat = sample.lat
@@ -417,9 +420,8 @@ class TrackFilter(
         lastEstSampleMs = sample.timestampMs
 
         val gpsDeltaM = GeoMath.distanceMeters(lastRecorded.lat, lastRecorded.lon, smoothLat, smoothLon)
-        val (effectiveSpeed, distDelta) = resolveSpeedAndDistance(
-            sport, gpsDeltaM, dtSec, sample.gpsSpeedMps, sensors
-        )
+        val effectiveSpeed = resolveSpeed(sport, gpsDeltaM, dtSec, sample.gpsSpeedMps, sensors)
+        val distDelta = distanceStep(sport, gpsDeltaM)
 
         val minDisplacementM = if (sport == WorkoutSport.WALK || effectiveSpeed < 1.8) 3.5 else 2.0
         if (gpsDeltaM < minDisplacementM) {
@@ -444,6 +446,7 @@ class TrackFilter(
             )
         }
 
+        wheel.taken(gpsDeltaM)
         val record = appendRecord(sample, smoothLat, smoothLon, effectiveSpeed, distDelta, sensors)
 
         // 6. After 30 seconds of recording, perform speed-weighted spline correction on recent raw points.

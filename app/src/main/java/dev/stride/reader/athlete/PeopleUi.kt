@@ -33,6 +33,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -41,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import dev.stride.reader.*
+import dev.stride.reader.R
 import dev.stride.reader.feed.AthleteName
 import dev.stride.reader.workout.WorkoutMap
 import kotlinx.coroutines.CancellationException
@@ -58,7 +60,7 @@ private fun Facepile(people: List<Person>, total: Int, open: (Person) -> Unit) {
         shown.forEachIndexed { i, person ->
             Avatar(person.name, person.avatar, Modifier.padding(start = (i * 24).dp).size(32.dp)
                 .border(2.dp, ring, CircleShape).clip(CircleShape)
-                .clickable(onClickLabel = "Открыть профиль") { open(person) })
+                .clickable(onClickLabel = stringResource(R.string.open_profile)) { open(person) })
         }
         if (shown.isNotEmpty() && rest > 0) {
             Box(Modifier.padding(start = (shown.size * 24).dp).size(32.dp).border(2.dp, ring, CircleShape)
@@ -124,7 +126,7 @@ internal fun Discussion(
                 }
             )
         }
-        TopBar("Обсуждение", back)
+        TopBar(stringResource(R.string.discussion), back)
         val landscape = isCompactLandscape(LocalConfiguration.current)
         val maxWidthLimit = if (landscape) 860.dp else 680.dp
 
@@ -146,10 +148,10 @@ internal fun Discussion(
             }
             val canLike = item.canLike && !item.liked && !item.mine
             Row(Modifier.fillMaxWidth().padding(top = 8.dp)
-                .clickable(onClickLabel = "Кто поставил лайк") { likers(null) }
+                .clickable(onClickLabel = stringResource(R.string.kudos_people)) { likers(null) }
                 .padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(48.dp).clip(CircleShape)
-                    .clickable(enabled = !canLike || !busy, onClickLabel = if (canLike) "Поставить лайк" else "Кто поставил лайк") {
+                    .clickable(enabled = !canLike || !busy, onClickLabel = if (canLike) stringResource(R.string.give_kudos) else stringResource(R.string.kudos_people)) {
                         if (canLike) like() else likers(null)
                     }, contentAlignment = Alignment.Center) {
                     KudosIcon(item.liked, Modifier.size(26.dp))
@@ -166,9 +168,9 @@ internal fun Discussion(
                     CircularProgressIndicator(Modifier.size(24.dp), color = Orange, strokeWidth = 2.dp)
                 }
                 loadError != null -> TextButton(onClick = retryLoad, modifier = Modifier.padding(8.dp)) {
-                    Text("$loadError · Повторить")
+                    Text(stringResource(R.string.failure_retry, loadError))
                 }
-                else -> Text(if (item.comments == 0) "Здесь пока нет комментариев." else "Тексты комментариев недоступны.",
+                else -> Text(if (item.comments == 0) stringResource(R.string.comments_empty) else stringResource(R.string.comments_unavailable),
                     Modifier.padding(16.dp), color = colors.onSurfaceVariant)
             }
         }
@@ -192,7 +194,7 @@ internal fun Discussion(
                     }
                 )
             } else if (!loadingComments) {
-                Text("Комментарии отключены", Modifier.padding(16.dp), color = colors.onSurfaceVariant)
+                Text(stringResource(R.string.comments_disabled), Modifier.padding(16.dp), color = colors.onSurfaceVariant)
             }
         }
 
@@ -323,7 +325,7 @@ internal fun MentionCommentBox(
         }
         Surface(color = Color(0xFF1E1E1C)) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                CompactTextField(draft, onDraftChange, "Добавить комментарий (@ для упоминания)",
+                CompactTextField(draft, onDraftChange, stringResource(R.string.comment_hint),
                     Modifier.weight(1f), enabled = !busy, maxLines = 5)
                 val ready = !busy && draft.isNotBlank()
                 IconButton(enabled = ready, onClick = {
@@ -333,7 +335,7 @@ internal fun MentionCommentBox(
                     }
                     onSend(encoded)
                 }) {
-                    Icon(Icons.Default.Check, "Отправить", tint = if (ready) Orange else colors.outline)
+                    Icon(Icons.Default.Check, stringResource(R.string.send), tint = if (ready) Orange else colors.outline)
                 }
             }
         }
@@ -355,7 +357,7 @@ private fun CommentHeart(liked: Boolean, busy: Boolean, likers: () -> Unit, reac
             interactionSource = remember { MutableInteractionSource() },
             indication = null,
             enabled = liked || (!busy && react != null),
-            onClickLabel = if (liked) "Кто поставил лайк" else "Лайк комментария"
+            onClickLabel = if (liked) stringResource(R.string.kudos_people) else stringResource(R.string.like_comment)
         ) {
             if (liked) likers()
             else if (react != null) {
@@ -367,7 +369,7 @@ private fun CommentHeart(liked: Boolean, busy: Boolean, likers: () -> Unit, reac
     ) {
         Icon(
             if (liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-            if (liked) "Лайк поставлен" else "Лайк комментария",
+            if (liked) stringResource(R.string.liked) else stringResource(R.string.like_comment),
             Modifier.size(20.dp).graphicsLayer {
                 scaleX = scale.value
                 scaleY = scale.value
@@ -381,7 +383,7 @@ private fun CommentHeart(liked: Boolean, busy: Boolean, likers: () -> Unit, reac
 internal fun CommentRow(message: Comment, busy: Boolean, likers: () -> Unit, athlete: (Person) -> Unit, delete: () -> Unit, react: (() -> Unit)?) {
     val colors = MaterialTheme.colorScheme
     val author = message.athlete
-    val profile = if (author == null) Modifier else Modifier.clickable(onClickLabel = "Открыть профиль") { athlete(author) }
+    val profile = if (author == null) Modifier else Modifier.clickable(onClickLabel = stringResource(R.string.open_profile)) { athlete(author) }
     Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 16.dp)) {
         Avatar(message.author, message.avatar, Modifier.size(40.dp).clip(CircleShape).then(profile))
         Column(Modifier.weight(1f).padding(start = 14.dp, end = if (message.deletable) 0.dp else 12.dp)) {
@@ -404,7 +406,7 @@ internal fun CommentRow(message: Comment, busy: Boolean, likers: () -> Unit, ath
         }
         if (message.deletable) {
             IconButton(enabled = !busy, onClick = delete) {
-                Icon(Icons.Default.Close, "Удалить комментарий", Modifier.size(18.dp),
+                Icon(Icons.Default.Close, stringResource(R.string.delete_comment), Modifier.size(18.dp),
                     tint = if (busy) CommentDeleteRed.copy(alpha = 0.4f) else CommentDeleteRed)
             }
         }
@@ -438,7 +440,7 @@ internal fun DeleteCommentDialog(
                         Icon(Icons.Default.Close, null, Modifier.size(17.dp), tint = CommentDeleteRed)
                     }
                     Text(
-                        "Удалить комментарий?",
+                        stringResource(R.string.delete_comment_question),
                         fontSize = 17.sp,
                         fontWeight = FontWeight.Bold,
                         color = colors.onSurface
@@ -472,7 +474,7 @@ internal fun DeleteCommentDialog(
                         border = BorderStroke(1.dp, colors.outlineVariant),
                         contentPadding = PaddingValues(horizontal = 12.dp)
                     ) {
-                        Text("Отмена", fontWeight = FontWeight.Medium, color = colors.onSurface)
+                        Text(stringResource(R.string.cancel), fontWeight = FontWeight.Medium, color = colors.onSurface)
                     }
                     Button(
                         onClick = onConfirm,
@@ -485,7 +487,7 @@ internal fun DeleteCommentDialog(
                         ),
                         contentPadding = PaddingValues(horizontal = 12.dp)
                     ) {
-                        Text("Удалить", fontWeight = FontWeight.Bold)
+                        Text(stringResource(R.string.delete), fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -511,19 +513,19 @@ internal fun LikersScreen(title: String, load: suspend () -> List<Person>,
         TopBar(title, back)
         val list = people
         if (list == null && failed == null) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
-        if (failed != null) RetryButton("Не удалось загрузить список", failed, Modifier.fillMaxWidth()) { attempt++ }
+        if (failed != null) RetryButton(stringResource(R.string.list_load_failed), failed, Modifier.fillMaxWidth()) { attempt++ }
         if (list == null) return@Overlay
         val (followed, others) = list.partition { it.following == true }
         LazyColumn(Modifier.widthIn(max = 680.dp).fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
             if (list.isEmpty()) item {
-                Text("Лайков пока нет.", Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(stringResource(R.string.likes_empty), Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (followed.isNotEmpty()) {
-                item { GroupHeader("Вы подписаны", followed.size) }
+                item { GroupHeader(stringResource(R.string.subscribed), followed.size) }
                 items(followed, key = { "f" + it.id }) { PersonRow(it) { open(it) } }
             }
             if (others.isNotEmpty()) {
-                item { GroupHeader(if (followed.isEmpty()) "Спортсмены" else "Другие спортсмены", others.size) }
+                item { GroupHeader(if (followed.isEmpty()) stringResource(R.string.athletes) else stringResource(R.string.other_athletes), others.size) }
                 items(others, key = { "o" + it.id }) { PersonRow(it) { open(it) } }
             }
         }
@@ -540,7 +542,7 @@ private fun GroupHeader(title: String, count: Int) {
 
 @Composable
 internal fun PersonRow(person: Person, open: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable(onClickLabel = "Открыть профиль", onClick = open)
+    Row(Modifier.fillMaxWidth().clickable(onClickLabel = stringResource(R.string.open_profile), onClick = open)
         .padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         Avatar(person.name, person.avatar, Modifier.size(48.dp))
         Column(Modifier.weight(1f).padding(start = 16.dp)) {

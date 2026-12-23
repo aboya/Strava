@@ -3,14 +3,15 @@ package dev.stride.reader.workout
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import dev.stride.reader.*
+import dev.stride.reader.R
 import kotlin.math.abs
 import kotlin.math.hypot
 
 internal fun flybyLabelText(seconds: Int?) = when {
     seconds == null -> "N/A"
-    seconds > 0 -> "+$seconds с"
-    seconds < 0 -> "−${-seconds} с"
-    else -> "0 с"
+    seconds > 0 -> localized(R.string.ahead_seconds, seconds)
+    seconds < 0 -> localized(R.string.behind_seconds, -seconds)
+    else -> localized(R.string.zero_seconds)
 }
 
 internal fun flybyMarkerBounds(centers: List<IntOffset?>, radius: Int) = centers.mapNotNullTo(mutableListOf()) {

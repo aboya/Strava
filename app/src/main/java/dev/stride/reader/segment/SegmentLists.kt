@@ -17,6 +17,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -102,8 +103,8 @@ internal fun Leaderboards(filter: BoardFilter, change: (BoardFilter) -> Unit,
         if (selecting) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                Text("Выбрано ${chosen.size} из $MAX_BOARD_ROWS", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
-                TextButton(selection::clear) { Text("Отмена") }
+                Text(stringResource(R.string.chosen_of, chosen.size, MAX_BOARD_ROWS), Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                TextButton(selection::clear) { Text(stringResource(R.string.cancel)) }
             }
         } else Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -138,7 +139,7 @@ internal fun Leaderboards(filter: BoardFilter, change: (BoardFilter) -> Unit,
                     val marked = row.id in selection.ids
                     Row(Modifier.fillMaxWidth().background(if (marked) Orange.copy(alpha = .17f) else Color.Transparent)
                         .semantics { if (selecting) selected = marked }
-                        .combinedClickable(onClick = { tap(row) }, onLongClickLabel = "Выделить",
+                        .combinedClickable(onClick = { tap(row) }, onLongClickLabel = stringResource(R.string.highlight),
                             onLongClick = { selection.toggle(row) }).heightIn(min = 64.dp)
                         .padding(vertical = 8.dp, horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.width(44.dp), contentAlignment = Alignment.Center) {
@@ -146,7 +147,7 @@ internal fun Leaderboards(filter: BoardFilter, change: (BoardFilter) -> Unit,
                         }
                         BoardAvatar(row.person, 36, demo, { avatar(row, it) }, { selection.toggle(row) })
                         Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
-                            AthleteName(row.person?.name ?: "Спортсмен", 15.sp, maxLines = 2)
+                            AthleteName(row.person?.name ?: stringResource(R.string.athlete), 15.sp, maxLines = 2)
                             if (row.day.isNotBlank()) Text(row.day, fontSize = 12.sp, lineHeight = 16.sp, color = Color.LightGray)
                         }
                         Column(horizontalAlignment = Alignment.End) {
@@ -157,7 +158,7 @@ internal fun Leaderboards(filter: BoardFilter, change: (BoardFilter) -> Unit,
                         if (!selecting) Chevron()
                         else Box(Modifier.size(20.dp).background(if (marked) Orange else Color.Transparent, CircleShape)
                             .border(1.dp, if (marked) Orange else Color.Gray, CircleShape), contentAlignment = Alignment.Center) {
-                            if (marked) Icon(Icons.Default.Check, "Выбрано", Modifier.size(16.dp), tint = Color.White)
+                            if (marked) Icon(Icons.Default.Check, stringResource(R.string.chosen), Modifier.size(16.dp), tint = Color.White)
                         }
                     }
                     HorizontalDivider()
@@ -175,10 +176,10 @@ internal fun Leaderboards(filter: BoardFilter, change: (BoardFilter) -> Unit,
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
                     if (together.isNotEmpty()) OutlinedButton({ compare(together) }, contentPadding = PaddingValues(12.dp)) {
-                        Text("Сравнить со мной")
+                        Text(stringResource(R.string.compare_with_me))
                     }
                     if (chosen.size >= 2) Button({ compare(chosen) }, contentPadding = PaddingValues(12.dp)) {
-                        Text("Сравнить")
+                        Text(stringResource(R.string.compare))
                     }
                 }
             }
@@ -208,7 +209,7 @@ private fun BoardAvatar(person: Person?, size: Int, demo: Boolean, athlete: (Per
 
 @Composable
 internal fun Crown() {
-    Icon(painterResource(R.drawable.ic_crown), "Рекорд", Modifier.size(24.dp), tint = recordGold)
+    Icon(painterResource(R.drawable.ic_crown), stringResource(R.string.record), Modifier.size(24.dp), tint = recordGold)
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -237,7 +238,7 @@ private fun Winner(row: SegmentEffort, filter: BoardFilter, demo: Boolean, open:
             fontSize = 12.sp, color = Color.LightGray)
         Row(verticalAlignment = Alignment.CenterVertically) {
             Crown()
-            AthleteName(row.person?.name ?: "Спортсмен", 17.sp,
+            AthleteName(row.person?.name ?: stringResource(R.string.athlete), 17.sp,
                 Modifier.padding(start = 8.dp), weight = FontWeight.Bold)
         }
     }

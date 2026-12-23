@@ -12,6 +12,7 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import dev.stride.reader.localized
 import java.util.Locale
 
 data class RecordingNotificationContent(
@@ -20,7 +21,7 @@ data class RecordingNotificationContent(
     val expandedText: String
 )
 
-internal fun formatRecordingClock(ms: Long): String {
+fun formatRecordingClock(ms: Long): String {
     val totalSec = (ms / 1000L).coerceAtLeast(0L)
     val h = totalSec / 3600L
     val m = (totalSec % 3600L) / 60L
@@ -41,12 +42,12 @@ fun buildRecordingNotificationContent(
     configuredSensors: Set<SensorRole>
 ): RecordingNotificationContent {
     val title = when (phase) {
-        RecordingPhase.RECORDING -> "Запись · ${sport.label}"
-        RecordingPhase.PAUSED -> "Пауза · ${sport.label}"
+        RecordingPhase.RECORDING -> localized(R.string.recording_title_recording, sport.label)
+        RecordingPhase.PAUSED -> localized(R.string.recording_title_paused, sport.label)
         RecordingPhase.IDLE -> "Stride"
     }
     val clock = formatRecordingClock(elapsedMs)
-    val dist = String.format(Locale.US, "%.2f км", distanceMeters / 1000.0)
+    val dist = localized(R.string.recording_km_value, String.format(Locale.US, "%.2f", distanceMeters / 1000.0))
     val hrChip = when {
         heartRate != null -> "♥ $heartRate"
         SensorRole.HEART_RATE in connectedSensors || SensorRole.HEART_RATE in configuredSensors -> "♥ —"
@@ -57,31 +58,31 @@ fun buildRecordingNotificationContent(
         add(clock)
         add(dist)
         if (hrChip != null) add(hrChip)
-        if (roles.isNotEmpty()) add("датч. ${connectedSensors.size}/${roles.size}")
+        if (roles.isNotEmpty()) add(localized(R.string.recording_sensors_short, connectedSensors.size, roles.size))
     }
     val sensorDetails = if (roles.isEmpty()) {
-        "Датчики: нет"
+        localized(R.string.recording_sensors_none)
     } else {
         val items = roles.map { role ->
             val connected = role in connectedSensors
             when (role) {
-                SensorRole.HEART_RATE -> if (connected) "Пульс ${heartRate?.toString() ?: "—"}" else "Пульс (поиск)"
+                SensorRole.HEART_RATE -> if (connected) localized(R.string.recording_heart, heartRate?.toString() ?: "—") else localized(R.string.recording_heart_searching)
                 SensorRole.BIKE_POWER_CADENCE -> if (connected) {
-                    val p = power?.let { "$it Вт" } ?: "—"
-                    val c = cadence?.let { " / $it об" } ?: ""
-                    "Мощность $p$c"
-                } else "Мощность (поиск)"
+                    val p = power?.let { localized(R.string.recording_watts, it) } ?: "—"
+                    val c = cadence?.let { localized(R.string.recording_revolutions, it) } ?: ""
+                    localized(R.string.recording_power_cadence, p, c)
+                } else localized(R.string.recording_power_searching)
                 SensorRole.STRYD -> if (connected) {
-                    val p = power?.let { "$it Вт" } ?: "ожидание"
+                    val p = power?.let { localized(R.string.recording_watts, it) } ?: localized(R.string.recording_stryd_waiting)
                     "Stryd $p"
-                } else "Stryd (поиск)"
-                SensorRole.BIKE_SPEED -> if (connected) "Велоскорость" else "Велоскорость (поиск)"
-                SensorRole.TEMPERATURE -> if (connected) "Темп. ${temperatureC?.let { "$it°C" } ?: "—"}" else "Темп. (поиск)"
+                } else localized(R.string.recording_stryd_searching)
+                SensorRole.BIKE_SPEED -> if (connected) localized(R.string.recording_bike_speed) else localized(R.string.recording_bike_speed_searching)
+                SensorRole.TEMPERATURE -> if (connected) localized(R.string.recording_temperature, temperatureC?.let { "$it°C" } ?: "—") else localized(R.string.recording_temperature_searching)
             }
         }
-        "Датчики: ${items.joinToString(", ")}"
+        localized(R.string.recording_sensors_list, items.joinToString(", "))
     }
-    val expandedLine1 = listOfNotNull(clock, dist, hrChip?.let { "Пульс: ${heartRate?.toString() ?: "—"}" }).joinToString(" · ")
+    val expandedLine1 = listOfNotNull(clock, dist, hrChip?.let { localized(R.string.recording_heart_line, heartRate?.toString() ?: "—") }).joinToString(" · ")
     return RecordingNotificationContent(
         title = title,
         summaryText = summaryParts.joinToString(" · "),
@@ -124,8 +125,8 @@ class RecordingNotification(private val service: Service, private val sensorStor
         val nm = service.getSystemService(NotificationManager::class.java) ?: return
         runCatching { nm.deleteNotificationChannel(LEGACY_CHANNEL_ID) }
         if (nm.getNotificationChannel(CHANNEL_ID) == null) {
-            val ch = NotificationChannel(CHANNEL_ID, "Запись тренировки", NotificationManager.IMPORTANCE_DEFAULT).apply {
-                description = "Постоянное уведомление с метриками и управлением во время записи трека"
+            val ch = NotificationChannel(CHANNEL_ID, localized(R.string.recording_channel_name), NotificationManager.IMPORTANCE_DEFAULT).apply {
+                description = localized(R.string.recording_channel_description)
                 setSound(null, null)
                 enableVibration(false)
                 setShowBadge(false)
@@ -146,8 +147,8 @@ class RecordingNotification(private val service: Service, private val sensorStor
      */
     fun askToContinue() {
         val manager = service.getSystemService(NotificationManager::class.java) ?: return
-        manager.createNotificationChannel(NotificationChannel(ASK_CHANNEL_ID, "Прерванная запись", NotificationManager.IMPORTANCE_HIGH).apply {
-            description = "Система остановила Stride во время записи трека"
+        manager.createNotificationChannel(NotificationChannel(ASK_CHANNEL_ID, localized(R.string.recording_ask_channel_name), NotificationManager.IMPORTANCE_HIGH).apply {
+            description = localized(R.string.recording_ask_channel_description)
             enableVibration(true)
             lockscreenVisibility = Notification.VISIBILITY_PUBLIC
         })
@@ -160,13 +161,13 @@ class RecordingNotification(private val service: Service, private val sensorStor
         manager.notify(ASK_ID,
             NotificationCompat.Builder(service, ASK_CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_stride)
-                .setContentTitle("Запись прервана")
-                .setContentText("Система остановила Stride. Записанный трек сохранён.")
+                .setContentTitle(localized(R.string.recording_interrupted_title))
+                .setContentText(localized(R.string.recording_interrupted_text))
                 .setCategory(NotificationCompat.CATEGORY_WORKOUT)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setContentIntent(open)
                 .setAutoCancel(true)
-                .addAction(0, "Продолжить", go)
+                .addAction(0, localized(R.string.recording_action_continue), go)
                 .build())
     }
 
@@ -227,12 +228,12 @@ class RecordingNotification(private val service: Service, private val sensorStor
 
         when (phase) {
             RecordingPhase.RECORDING -> {
-                builder.addAction(0, "Пауза", serviceActionPendingIntent(TrackRecorderService.ACTION_PAUSE, 101))
-                builder.addAction(0, "Стоп", serviceActionPendingIntent(TrackRecorderService.ACTION_STOP, 103))
+                builder.addAction(0, localized(R.string.recording_action_pause), serviceActionPendingIntent(TrackRecorderService.ACTION_PAUSE, 101))
+                builder.addAction(0, localized(R.string.recording_action_stop), serviceActionPendingIntent(TrackRecorderService.ACTION_STOP, 103))
             }
             RecordingPhase.PAUSED -> {
-                builder.addAction(0, "Старт", serviceActionPendingIntent(TrackRecorderService.ACTION_RESUME, 102))
-                builder.addAction(0, "Стоп", serviceActionPendingIntent(TrackRecorderService.ACTION_STOP, 103))
+                builder.addAction(0, localized(R.string.recording_action_start), serviceActionPendingIntent(TrackRecorderService.ACTION_RESUME, 102))
+                builder.addAction(0, localized(R.string.recording_action_stop), serviceActionPendingIntent(TrackRecorderService.ACTION_STOP, 103))
             }
             RecordingPhase.IDLE -> Unit
         }

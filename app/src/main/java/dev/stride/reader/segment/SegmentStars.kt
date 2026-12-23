@@ -6,6 +6,7 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.google.gson.JsonParser
@@ -84,9 +85,9 @@ internal fun SegmentStar(id: String, initial: Boolean?) {
     if (starred == null) LaunchedEffect(stars) { stars.ensureLoaded() }
     IconButton({ stars.toggle(id, initial) }, Modifier.size(40.dp), enabled = !stars.busy(id)) {
         when (starred) {
-            true -> Icon(Icons.Default.Star, "Убрать из любимых", Modifier.size(24.dp), tint = Orange)
+            true -> Icon(Icons.Default.Star, stringResource(R.string.star_remove), Modifier.size(24.dp), tint = Orange)
             false -> Icon(androidx.compose.ui.res.painterResource(R.drawable.ic_star_outline),
-                "Добавить в любимые", Modifier.size(24.dp), tint = Orange)
+                stringResource(R.string.star_add), Modifier.size(24.dp), tint = Orange)
             null -> Text("…", color = Orange, fontSize = 20.sp)
         }
     }

@@ -22,7 +22,7 @@ internal object DebugCommands {
 
     const val USAGE = "cmd: state | feed [name=mine|following] | more [name=…] | refresh [name=…] | discussion id=A | likers id=A [comment=C] | " +
         "athlete id=P [name=N] | back | fetch_likers id=A | fetch_likers comment=C | probe_athlete id=P | my_profile | profile_tabs | workout_results | " +
-        "segment_map [id=S] [name=starred|created|hidden] | segment_check | probe_streams id=A | probe_activity id=A | probe_manual | calendar [id=YEAR] | calendar_open id=A"
+        "segment_map [id=S] [name=starred|created|hidden] | segment_check | probe_streams id=A | probe_activity id=A | probe_manual | calendar [id=YEAR] | calendar_open id=A | calendar_show [id=YEAR|YEARMONTH]"
 
     fun register(context: Context, screen: () -> Screen): BroadcastReceiver? {
         if (!BuildConfig.DEBUG) return null

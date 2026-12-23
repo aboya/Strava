@@ -10,6 +10,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import dev.stride.reader.activity.ActivityApi
 import dev.stride.reader.athlete.AthleteScreen
 import dev.stride.reader.athlete.Discussion
@@ -161,7 +162,7 @@ internal sealed interface Layer {
             null -> null
         }
         @Composable override fun Show(state: TimelineState) =
-            LikersScreen(if (reply) "Лайки комментария" else "Лайки", { state.social.people(source) },
+            LikersScreen(if (reply) stringResource(R.string.comment_likes) else stringResource(R.string.likes), { state.social.people(source) },
                 state.nav::pop, state.nav::openAthlete)
     }
 
@@ -204,9 +205,9 @@ internal sealed interface Layer {
             val album = retain("album") { Section<Unit>() }
             LoadOnce("album.load", album.version) { album.load { reload(state.account) } }
             Overlay {
-                TopBar("Фото", state.nav::pop)
+                TopBar(stringResource(R.string.photo), state.nav::pop)
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    if (album.failed) RetryButton("Не удалось загрузить фото", album.failure) { album.reload() }
+                    if (album.failed) RetryButton(stringResource(R.string.photo_load_failed), album.failure) { album.reload() }
                     else CircularProgressIndicator()
                 }
             }
@@ -287,7 +288,7 @@ private fun DiscussionPage(layer: Layer.Discussion, state: TimelineState) {
     }
     val busy = id != null && state.pages.loading(id)
     val error = if (item.thread.isEmpty()) {
-        page.failure?.message ?: "Не удалось загрузить комментарии".takeIf { id != null && state.pages.failed(id) && !busy }
+        page.failure?.message ?: stringResource(R.string.comments_load_failed).takeIf { id != null && state.pages.failed(id) && !busy }
     } else null
     Discussion(item, state.demo, state.social.pending != null, layer.error, busy || page.loading, error, { page.reload() },
         { state.social.people(if (state.demo) null else LikeSource.Activity(requireNotNull(item.id))) },

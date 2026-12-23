@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import dev.stride.reader.*
+import dev.stride.reader.R
 
 internal fun mergeClubs(loaded: ClubSearchPage, more: ClubSearchPage): ClubSearchPage {
     val seen = loaded.clubs.mapTo(mutableSetOf()) { it.id }
@@ -46,16 +47,16 @@ internal class ClubsState(private val owner: () -> String?, private val api: Clu
 
     // Each returns the message for the snackbar.
     suspend fun join(club: ClubSummary): String? = membership(club) {
-        val done = action("Не удалось вступить в клуб", it) { api.join(ClubId(club.id)) }
+        val done = action(localized(R.string.club_join_failed), it) { api.join(ClubId(club.id)) }
         if (done != null) {
             mark(club.id, true)
             mine.reload(clear = true)
-            "Вы вступили в клуб"
+            localized(R.string.club_joined)
         } else null
     }
 
     suspend fun leave(club: ClubSummary): String? = membership(club) { fail ->
-        val done = action("Не удалось покинуть клуб", fail) {
+        val done = action(localized(R.string.club_leave_failed), fail) {
             val athleteId = owner() ?: api.detail(club.pathSegment, club.id).athleteId
             if (athleteId.isNullOrBlank()) false
             else {
@@ -65,11 +66,11 @@ internal class ClubsState(private val owner: () -> String?, private val api: Clu
         }
         when (done) {
             null -> null
-            false -> null.also { fail("Не определён ID профиля") }
+            false -> null.also { fail(localized(R.string.profile_id_missing)) }
             true -> {
                 mine.value = mine.value?.filterNot { it.id == club.id }
                 mark(club.id, false)
-                "Вы покинули клуб"
+                localized(R.string.club_left)
             }
         }
     }

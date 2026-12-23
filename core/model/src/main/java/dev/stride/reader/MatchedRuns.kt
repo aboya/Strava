@@ -30,8 +30,8 @@ data class MatchedEffort(
 
     fun workout(sport: String, author: String, avatar: String?, athleteId: String?) = Workout(
         id = activityId,
-        author = author.ifBlank { "Вы" },
-        title = name.ifBlank { "Тренировка" },
+        author = author.ifBlank { localized(ModelText.YOU) },
+        title = name.ifBlank { localized(ModelText.WORKOUT) },
         sport = sport,
         date = start.format(DateTimeFormatter.ofPattern("d MMM yyyy", java.util.Locale.forLanguageTag("ru"))),
         metrics = emptyList(),

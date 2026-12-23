@@ -25,7 +25,7 @@ data class Comment(
             if (message.text.isBlank()) return null
             val author = data.obj("athlete")
             val reactions = data.obj("reactions_summary")
-            return Comment(id, author.text("name").ifBlank { author.text("athlete_name").ifBlank { "Спортсмен" } },
+            return Comment(id, author.text("name").ifBlank { author.text("athlete_name").ifBlank { localized(ModelText.ATHLETE) } },
                 author.text("avatar_url").ifBlank { null }, message.text, commentTime(data.text("timestamp")),
                 reactions.text("reaction_count").toIntOrNull() ?: 0, reactions.text("has_reacted") == "true",
                 Person.parse(author), message.mentions, data.text("deletable") == "true")

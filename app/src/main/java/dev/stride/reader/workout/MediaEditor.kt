@@ -22,10 +22,12 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.stride.reader.*
+import dev.stride.reader.R
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -59,12 +61,12 @@ internal fun MediaEditor(entries: List<EditMedia>, enabled: Boolean, busy: (Bool
     }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Фото и видео", Modifier.weight(1f), fontWeight = FontWeight.Bold)
+            Text(stringResource(R.string.photo_and_video), Modifier.weight(1f), fontWeight = FontWeight.Bold)
             TextButton({
                 picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
             }, enabled = enabled) {
                 Icon(Icons.Default.Add, null, Modifier.size(18.dp))
-                Text("Добавить")
+                Text(stringResource(R.string.add))
             }
         }
         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -84,19 +86,19 @@ internal fun MediaEditor(entries: List<EditMedia>, enabled: Boolean, busy: (Bool
                 Box(Modifier.size(92.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xFF282828)),
                     contentAlignment = Alignment.Center) {
                     if (image != null) Image(image, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                    else Text(if (entry.type == 2) "Видео" else "Фото", color = Color.White, fontSize = 12.sp)
-                    if (entry.type == 2 && image != null) Icon(Icons.Default.PlayArrow, "Видео",
+                    else Text(if (entry.type == 2) stringResource(R.string.video) else stringResource(R.string.photo), color = Color.White, fontSize = 12.sp)
+                    if (entry.type == 2 && image != null) Icon(Icons.Default.PlayArrow, stringResource(R.string.video),
                         Modifier.size(30.dp).background(Color.Black.copy(alpha = .55f), CircleShape), tint = Color.White)
                     IconButton({ update(entries.filterNot { it.id == entry.id }) },
                         Modifier.align(Alignment.TopEnd).size(38.dp), enabled = enabled) {
-                        Icon(Icons.Default.Close, "Удалить вложение ${index + 1}",
+                        Icon(Icons.Default.Close, stringResource(R.string.delete_attachment, index + 1),
                             Modifier.size(25.dp).background(Color.Black.copy(alpha = .7f), CircleShape).padding(4.dp),
                             tint = Color.White)
                     }
                 }
             }
         }
-        if (entries.any { it.trim }) Text("Из длинных видео загрузится только начало (31 с).", fontSize = 13.sp)
-        if (error) Text("Некоторые файлы не удалось прочитать.", color = MaterialTheme.colorScheme.error)
+        if (entries.any { it.trim }) Text(stringResource(R.string.video_trim_note), fontSize = 13.sp)
+        if (error) Text(stringResource(R.string.files_unreadable), color = MaterialTheme.colorScheme.error)
     }
 }

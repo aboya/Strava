@@ -1,15 +1,19 @@
 package dev.stride.reader.record
 
+import androidx.annotation.StringRes
+import dev.stride.reader.localized
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.channels.FileChannel
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
-enum class WorkoutSport(val label: String, val fitSport: Int) {
-    BIKE("Велосипед", 2),
-    RUN("Бег", 1),
-    WALK("Ходьба", 11);
+enum class WorkoutSport(@StringRes private val labelText: Int, val fitSport: Int) {
+    BIKE(R.string.recording_sport_bike, 2),
+    RUN(R.string.recording_sport_run, 1),
+    WALK(R.string.recording_sport_walk, 11);
+
+    val label get() = localized(labelText)
 
     fun next(): WorkoutSport = entries[(ordinal + 1) % entries.size]
 
@@ -78,18 +82,18 @@ data class FitSummary(
 ) {
     fun requireReadable() {
         when (status) {
-            FitReadStatus.COMPLETE -> check(crcValid) { "Не совпадает CRC файла FIT" }
-            FitReadStatus.TRUNCATED -> check(!wasFinalized && records.isNotEmpty()) { "Файл FIT оборван" }
-            FitReadStatus.UNSUPPORTED -> error("Неподдерживаемый формат FIT")
-            FitReadStatus.CORRUPT -> error("Файл FIT повреждён")
+            FitReadStatus.COMPLETE -> check(crcValid) { localized(R.string.recording_fit_crc_mismatch) }
+            FitReadStatus.TRUNCATED -> check(!wasFinalized && records.isNotEmpty()) { localized(R.string.recording_fit_truncated) }
+            FitReadStatus.UNSUPPORTED -> error(localized(R.string.recording_fit_unsupported))
+            FitReadStatus.CORRUPT -> error(localized(R.string.recording_fit_corrupt))
         }
     }
 
     fun verify(count: Int, expectedSport: WorkoutSport, activeMs: Long? = null) {
         check(status == FitReadStatus.COMPLETE && crcValid && records.size == count && sport == expectedSport) {
-            "Не удалось проверить целостность FIT"
+            localized(R.string.recording_fit_check_failed)
         }
-        if (activeMs != null) check(wasFinalized && timerMs == activeMs) { "Не совпадает таймер FIT" }
+        if (activeMs != null) check(wasFinalized && timerMs == activeMs) { localized(R.string.recording_fit_timer_mismatch) }
     }
 }
 
@@ -291,6 +295,8 @@ class FitWriter(
     }
 
     val recordCount: Int get() = records.size
+    // In ms for the points of this writer, in whole seconds for those it was resumed from.
+    val recordTimes: List<Long> get() = records.map { it.timestampMs }
 
     fun appendRecord(record: FitRecord): FitRecord {
         val offset = dataEndOffset
@@ -321,12 +327,15 @@ class FitWriter(
     }
 
     /** Before [finalizeFile]: rewrites the records since [smoothFrom] with [smoothRecords]. Returns the distance before and after. */
-    fun smoothTrack(): Pair<Double, Double>? {
+    fun smoothTrack(raw: RawTrack? = null): Pair<Double, Double>? {
         if (records.size - smoothFrom < 3) return null
         val before = records.last().distanceMeters
         // The stretch keeps its first distance, so earlier records keep theirs.
-        smoothRecords(records.subList(smoothFrom, records.size).toList(), sport)
-            .forEachIndexed { i, r -> updateRecordInPlace(smoothFrom + i, r) }
+        val saved = records.subList(smoothFrom, records.size).toList()
+        val exact = raw?.takeIf { it.times.size == records.size }
+        val timed = if (exact == null) saved else saved.mapIndexed { i, r -> r.copy(timestampMs = exact.times[smoothFrom + i]) }
+        smoothRecords(timed, sport, exact?.gps.orEmpty(), exact?.turns)
+            .forEachIndexed { i, r -> updateRecordInPlace(smoothFrom + i, r.copy(timestampMs = saved[i].timestampMs)) }
         return before to records.last().distanceMeters
     }
 
@@ -617,12 +626,12 @@ object FitReader {
     fun read(channel: FileChannel, fileName: String? = null): FitSummary {
         val size = channel.size()
         require(size >= FitProtocol.HEADER_SIZE) { "FIT file too small: $size" }
-        require(size <= Int.MAX_VALUE) { "Слишком большой файл FIT" }
+        require(size <= Int.MAX_VALUE) { localized(R.string.recording_fit_too_large) }
         val all = ByteArray(size.toInt())
         val buf = ByteBuffer.wrap(all)
         channel.position(0)
         while (buf.hasRemaining()) {
-            if (channel.read(buf) <= 0) throw java.io.EOFException("Не удалось прочитать FIT")
+            if (channel.read(buf) <= 0) throw java.io.EOFException(localized(R.string.recording_fit_read_failed))
         }
         val headerSize = all[0].toInt() and 0xFF
         require(headerSize >= 12 && size >= headerSize) { "Invalid FIT headerSize=$headerSize" }

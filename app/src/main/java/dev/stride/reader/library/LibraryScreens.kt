@@ -19,6 +19,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -68,7 +69,7 @@ internal class SegmentCollection(val tab: SegmentTab) {
 private fun ListStatus(error: String?, empty: Boolean, more: Boolean, message: String, retry: () -> Unit) {
     Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
         when {
-            error != null -> TextButton(retry) { Text("$error · Повторить") }
+            error != null -> TextButton(retry) { Text(stringResource(R.string.failure_retry, error)) }
             more -> CircularProgressIndicator(Modifier.size(24.dp), color = Orange, strokeWidth = 2.dp)
             empty -> Text(message, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
@@ -91,9 +92,9 @@ internal fun SavedSegmentsScreen(state: TimelineState) {
         }
     }
     Overlay {
-        TopBar("Сегменты", state.nav::pop) {
+        TopBar(stringResource(R.string.segments), state.nav::pop) {
             IconButton({ state.nav.layers += Layer.SegmentMap(current) }, enabled = current.rows.isNotEmpty()) {
-                Icon(painterResource(R.drawable.ic_folded_map), "На карте · ${current.tab.label}",
+                Icon(painterResource(R.drawable.ic_folded_map), stringResource(R.string.on_map, current.tab.label),
                     tint = if (current.rows.isEmpty()) LocalContentColor.current else Orange)
             }
             NotificationBell(state)
@@ -113,7 +114,7 @@ internal fun SavedSegmentsScreen(state: TimelineState) {
                     SegmentListRow(row, current.tab) { state.nav.layers += Layer.SegmentMap(current, row) }
                 }
                 item {
-                    ListStatus(current.error, current.rows.isEmpty(), !current.complete, "Здесь пока нет сегментов") {
+                    ListStatus(current.error, current.rows.isEmpty(), !current.complete, stringResource(R.string.segments_empty)) {
                         current.retry++
                     }
                 }
@@ -139,7 +140,7 @@ private fun SegmentListRow(row: SavedSegment, tab: SegmentTab, open: () -> Unit)
                 fontSize = 13.sp, lineHeight = 16.sp)
         }
         if (row.record.isNotBlank()) Column(horizontalAlignment = Alignment.End) {
-            Text("Мой PR", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, lineHeight = 13.sp)
+            Text(stringResource(R.string.my_pr), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, lineHeight = 13.sp)
             Text(row.record, color = Orange, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
         }
         SegmentStar(row.id, true.takeIf { tab == SegmentTab.STARRED })
@@ -168,39 +169,39 @@ internal fun SavedRoutesScreen(state: TimelineState) {
                 try {
                     context.openGpx(uri)
                 } catch (_: Exception) {
-                    notify("GPX сохранён в «Загрузки». Не удалось открыть файл")
+                    notify(localized(R.string.gpx_saved_not_opened))
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: LoginRequired) {
             // Reported by the client.
         } catch (e: Exception) {
-                notify("Не удалось экспортировать GPX · ${detailError(e)}")
+                notify(localized(R.string.gpx_export_failed, detailError(e)))
             } finally {
                 pending = null
             }
         }
     }
     Overlay {
-        TopBar("Маршруты", state.nav::pop) { NotificationBell(state) }
+        TopBar(stringResource(R.string.routes), state.nav::pop) { NotificationBell(state) }
         Row(Modifier.widthIn(max = 680.dp).fillMaxWidth().padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            RoundedSearch(query, "Поиск маршрутов", "По названию", modifier = Modifier.weight(1.35f)) { query = it }
+            RoundedSearch(query, stringResource(R.string.routes_search), stringResource(R.string.by_name), modifier = Modifier.weight(1.35f)) { query = it }
             Box(Modifier.weight(1f)) {
                 var expanded by remember { mutableStateOf(false) }
                 Surface({ expanded = true }, shape = CircleShape,
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = .07f)) {
                     Row(Modifier.fillMaxWidth().heightIn(min = 36.dp).padding(start = 12.dp, end = 6.dp),
                         verticalAlignment = Alignment.CenterVertically) {
-                        Text(routeSports[sport] ?: "Все виды", Modifier.weight(1f), fontSize = 14.sp,
+                        Text(routeSports[sport] ?: stringResource(R.string.all_sports), Modifier.weight(1f), fontSize = 14.sp,
                             color = if (sport == null) MaterialTheme.colorScheme.onSurface else Orange,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Icon(Icons.Default.ArrowDropDown, "Вид спорта", Modifier.size(20.dp))
+                        Icon(Icons.Default.ArrowDropDown, stringResource(R.string.sport), Modifier.size(20.dp))
                     }
                 }
                 DropdownMenu(expanded, { expanded = false }, Modifier.heightIn(max = 390.dp)) {
                     for (type in listOf(null) + routeSports.keys) DropdownMenuItem(
-                        text = { Text(routeSports[type] ?: "Все виды") },
+                        text = { Text(routeSports[type] ?: stringResource(R.string.all_sports)) },
                         trailingIcon = { if (sport == type) Icon(Icons.Default.Check, null, tint = Orange) },
                         onClick = { sport = type; expanded = false })
                 }
@@ -261,12 +262,12 @@ private fun RouteTiles(filter: RouteFilter,
                             Column(Modifier.weight(1f)) {
                                 Text(route.name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Bold,
                                     fontSize = 16.sp, lineHeight = 21.sp)
-                                val stats = listOfNotNull(route.meters?.kilometres(), route.gain?.let { "↑ ${it.roundToInt()} м" },
+                                val stats = listOfNotNull(route.meters?.kilometres(), route.gain?.let { stringResource(R.string.climb_value, it.roundToInt()) },
                                     route.seconds?.takeIf { it > 0 }?.let(::duration))
                                 Text(stats.joinToString("  ·  ").ifEmpty { sport }, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                     fontSize = 13.sp, lineHeight = 19.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            if (route.starred) Icon(Icons.Default.Star, "В избранном", Modifier.size(18.dp), tint = Orange)
+                            if (route.starred) Icon(Icons.Default.Star, stringResource(R.string.starred_state), Modifier.size(18.dp), tint = Orange)
                             TextButton({ export(route) }, enabled = exporting == null,
                                 contentPadding = PaddingValues(4.dp), modifier = Modifier.width(48.dp)) {
                                 if (exporting == route.id) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
@@ -277,7 +278,7 @@ private fun RouteTiles(filter: RouteFilter,
                 }
             }
             if (more || error != null || rows.isEmpty()) item {
-                ListStatus(error, rows.isEmpty(), more, "Маршруты не найдены") { retry++ }
+                ListStatus(error, rows.isEmpty(), more, stringResource(R.string.routes_not_found)) { retry++ }
             }
         }
     }
@@ -302,9 +303,9 @@ private fun RoutePreview(url: String?, modifier: Modifier) {
     Box(modifier.background(MaterialTheme.colorScheme.onSurface.copy(alpha = .04f)), contentAlignment = Alignment.Center) {
         val map = image
         when {
-            map != null -> Image(map, "Схема маршрута", Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-            url == null -> Text("Карта недоступна")
-            failed -> TextButton({ retry++ }) { Text("Загрузить карту ещё раз") }
+            map != null -> Image(map, stringResource(R.string.route_sketch), Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+            url == null -> Text(stringResource(R.string.map_unavailable))
+            failed -> TextButton({ retry++ }) { Text(stringResource(R.string.map_retry)) }
             else -> CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp, color = Orange)
         }
     }

@@ -8,8 +8,10 @@ import java.time.ZonedDateTime
 import java.time.temporal.TemporalAdjusters
 import java.util.UUID
 
-enum class WeekSport(val label: String) {
-    RUN("Бег"), RIDE("Вело"), WALK("Ходьба");
+enum class WeekSport(private val labelText: ModelText) {
+    RUN(ModelText.RUN), RIDE(ModelText.CYCLING_SHORT), WALK(ModelText.WALK);
+
+    val label get() = localized(labelText)
 
     companion object {
         fun of(sport: String): WeekSport? = when (val key = sport.lowercase().filter(Char::isLetter)) {
@@ -62,9 +64,9 @@ data class StreakSummary(val weeks: Int?, val active: Boolean, val label: String
 internal fun streakWeeksLabel(weeks: Int): String {
     val tail = weeks % 100
     return when {
-        tail % 10 == 1 && tail != 11 -> "Неделя"
-        tail % 10 in 2..4 && tail !in 12..14 -> "Недели"
-        else -> "Недель"
+        tail % 10 == 1 && tail != 11 -> localized(ModelText.WEEK_ONE)
+        tail % 10 in 2..4 && tail !in 12..14 -> localized(ModelText.WEEKS)
+        else -> localized(ModelText.WEEK_MANY)
     }
 }
 

@@ -31,6 +31,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -45,6 +46,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import dev.stride.reader.*
+import dev.stride.reader.R
 import dev.stride.reader.map.MapTiles
 import dev.stride.reader.athlete.Avatar
 import dev.stride.reader.map.MapButton
@@ -248,10 +250,10 @@ private fun PlayerControls(player: FlybyPlayback, clock: (Double) -> String) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             FilledIconButton(onClick = player::toggle, modifier = Modifier.size(50.dp),
                 colors = IconButtonDefaults.filledIconButtonColors(containerColor = Orange, contentColor = Color.White)) {
-                if (player.playing) Canvas(Modifier.size(24.dp).semantics { contentDescription = "Пауза" }) {
+                if (player.playing) Canvas(Modifier.size(24.dp).semantics { contentDescription = localized(R.string.pause) }) {
                     for (x in listOf(.34f, .66f)) drawLine(Color.White, Offset(size.width*x, size.height*.16f),
                         Offset(size.width*x, size.height*.84f), 4.dp.toPx())
-                } else Icon(Icons.Default.PlayArrow, "Воспроизвести", Modifier.size(32.dp))
+                } else Icon(Icons.Default.PlayArrow, stringResource(R.string.play), Modifier.size(32.dp))
             }
             Column(Modifier.weight(1f).padding(start = 10.dp)) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp),
@@ -265,15 +267,15 @@ private fun PlayerControls(player: FlybyPlayback, clock: (Double) -> String) {
                     player.seeking = true
                     player.time = player.start + it * length
                 }, onValueChangeFinished = { player.seeking = false },
-                    modifier = Modifier.height(40.dp).semantics { contentDescription = "Позиция воспроизведения" })
+                    modifier = Modifier.height(40.dp).semantics { contentDescription = localized(R.string.replay_position) })
             }
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center) {
-            Text("Скорость", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(stringResource(R.string.speed), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Slider(value = player.speedIndex.toFloat(), onValueChange = { player.speedIndex = it.roundToInt() },
                 steps = speeds.size - 2, valueRange = 0f..speeds.lastIndex.toFloat(),
-                modifier = Modifier.fillMaxWidth(.56f).height(40.dp).semantics { contentDescription = "Скорость воспроизведения" },
+                modifier = Modifier.fillMaxWidth(.56f).height(40.dp).semantics { contentDescription = localized(R.string.replay_speed) },
                 colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = Color.White))
             Text("${player.speed}×", Modifier.width(44.dp), fontWeight = FontWeight.Bold, fontSize = 14.sp)
         }
@@ -294,7 +296,7 @@ private fun <T> TrackDrawer(source: ReplaySource<T>, tracks: List<ReplayTrack<T>
                 verticalAlignment = Alignment.CenterVertically) {
                 Text(source.listTitle, Modifier.weight(1f), fontWeight = FontWeight.Bold, fontSize = 19.sp)
                 Text("$count / ${tracks.size}", fontSize = 14.sp, color = Color(0xFFFFAC87))
-                IconButton(onClick = close) { Icon(Icons.Default.Close, "Закрыть список") }
+                IconButton(onClick = close) { Icon(Icons.Default.Close, stringResource(R.string.close_list)) }
             }
             Row(Modifier.padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 TriStateCheckbox(when {
@@ -302,7 +304,7 @@ private fun <T> TrackDrawer(source: ReplaySource<T>, tracks: List<ReplayTrack<T>
                     count == 0 -> ToggleableState.Off
                     else -> ToggleableState.Indeterminate
                 }, onClick = { tracks.forEach { it.selected = !all } },
-                    modifier = Modifier.semantics { contentDescription = "Все" })
+                    modifier = Modifier.semantics { contentDescription = localized(R.string.all) })
                 Text(source.rowTitle, fontSize = 12.sp)
                 Row(Modifier.weight(1f).heightIn(min = 48.dp)
                     .toggleable(timeAhead, role = Role.Checkbox, onValueChange = toggle)
@@ -318,7 +320,7 @@ private fun <T> TrackDrawer(source: ReplaySource<T>, tracks: List<ReplayTrack<T>
                 items(tracks, key = { it.key }) { row ->
                     Row(Modifier.fillMaxWidth().semantics { toggleableState = ToggleableState(row.selected) }
                         .combinedClickable(role = Role.Checkbox, onClick = { row.selected = !row.selected },
-                            onLongClickLabel = "Сводка тренировки", onLongClick = { preview(row) })
+                            onLongClickLabel = stringResource(R.string.workout_summary), onLongClick = { preview(row) })
                         .padding(end = 8.dp).heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(row.selected, onCheckedChange = null, modifier = Modifier.width(48.dp),
                             colors = CheckboxDefaults.colors(checkedColor = row.color, checkmarkColor = Color.White))
@@ -326,7 +328,7 @@ private fun <T> TrackDrawer(source: ReplaySource<T>, tracks: List<ReplayTrack<T>
                         Column(Modifier.weight(1f).padding(horizontal = 6.dp)) {
                             Text(row.name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
                             if (row === (if (timeAhead) leader else tracks.first()))
-                                Text(if (timeAhead) "Лидер · 0 с" else source.mainLabel, fontSize = 10.sp, lineHeight = 12.sp,
+                                Text(if (timeAhead) stringResource(R.string.leader_zero) else source.mainLabel, fontSize = 10.sp, lineHeight = 12.sp,
                                 color = Color(0xFFFFAC87))
                             if (row.selected && !row.failed && row.track == null)
                                 LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
@@ -336,7 +338,7 @@ private fun <T> TrackDrawer(source: ReplaySource<T>, tracks: List<ReplayTrack<T>
                     if (row.failed) TextButton(onClick = { row.selected = true; row.failed = false },
                         modifier = Modifier.fillMaxWidth()) {
                         Icon(Icons.Default.Refresh, null)
-                        Text("Повторить загрузку трека")
+                        Text(stringResource(R.string.track_reload))
                     }
                     HorizontalDivider()
                 }

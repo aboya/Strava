@@ -191,7 +191,7 @@ class Session(private val app: Context) {
                 }
                 StravaLogin.Result.NEEDS_MANUAL -> login()
                 StravaLogin.Result.FAILED ->
-                    home("Не удалось войти автоматически. Войдите в Strava вручную.")
+                    home(localized(R.string.auto_sign_in_failed))
             }
         }
         return true
@@ -231,7 +231,7 @@ class Session(private val app: Context) {
         } else if (screen == Screen.LOGIN) {
             login()
         } else if (screen != Screen.FEED) {
-            home("Настройки сохранены. Войдите в Strava, чтобы открыть ленту.")
+            home(localized(R.string.settings_saved_sign_in))
         }
     }
 
@@ -257,7 +257,7 @@ class Session(private val app: Context) {
             })()
         """.trimIndent()) { result ->
             if (result != "true" && screen == Screen.LOGIN) {
-                Toast.makeText(app, "Проверьте email и откройте пустое поле пароля.", Toast.LENGTH_SHORT).show()
+                Toast.makeText(app, localized(R.string.check_email_and_password), Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -295,7 +295,7 @@ class Session(private val app: Context) {
                 // With cached entries the feed stays open and offers a retry.
                 if (current == navigation) {
                     loading = false
-                    error("Не удалось загрузить ленту. Проверьте подключение и повторите.")
+                    error(localized(R.string.feed_load_failed))
                 }
             }
         }
@@ -311,7 +311,7 @@ class Session(private val app: Context) {
     fun expired() {
         returning = false
         if (!autoAttempted && autoSignIn()) return
-        home("Сессия истекла. Войдите снова.")
+        home(localized(R.string.session_expired))
     }
     fun retry() = if (retryLogin) login() else refresh()
 
@@ -401,7 +401,7 @@ class Session(private val app: Context) {
 
     // The login page is done: the session moves from the WebView into the app's own cookie store.
     private fun signedIn() {
-        if (!graph.cookies.importWebView()) return error("Не удалось проверить сессию Strava.")
+        if (!graph.cookies.importWebView()) return error(localized(R.string.session_check_failed))
         savedLogin = false
         refresh()
     }
@@ -416,7 +416,7 @@ class Session(private val app: Context) {
             loading = true
             view.postDelayed({
                 if (current == navigation && loading && screen == Screen.CHECK) {
-                    error("Strava долго не отвечает. Проверьте подключение к интернету.")
+                    error(localized(R.string.strava_slow))
                 }
             }, 30_000)
         }
@@ -430,13 +430,13 @@ class Session(private val app: Context) {
                 Action.FILL_EMAIL -> fillEmail(view)
                 Action.GO_TO_FEED -> signedIn()
                 Action.SHOW_PAGE -> if (screen == Screen.CHECK) screen = Screen.WEB
-                Action.IGNORE, Action.RETRY -> if (screen == Screen.CHECK) error("Не удалось проверить сессию Strava.")
+                Action.IGNORE, Action.RETRY -> if (screen == Screen.CHECK) error(localized(R.string.session_check_failed))
             }
         }
 
         override fun onReceivedError(view: WebView, request: WebResourceRequest, failure: WebResourceError) {
             if (request.isForMainFrame && browser === view) {
-                error("Не удалось открыть Strava. Проверьте подключение к интернету.")
+                error(localized(R.string.strava_open_failed))
             }
         }
 
@@ -444,7 +444,7 @@ class Session(private val app: Context) {
             if (!request.isForMainFrame || browser !== view) return
             when (Navigation.httpError(screen, response.statusCode)) {
                 Action.RETURN_HOME -> expired()
-                Action.RETRY -> error("Strava вернула ошибку ${response.statusCode}. Попробуйте позже.")
+                Action.RETRY -> error(localized(R.string.strava_error, response.statusCode))
                 else -> Unit
             }
         }

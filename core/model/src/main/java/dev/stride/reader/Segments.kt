@@ -49,7 +49,7 @@ data class SegmentEffort(
         .joinToString(", ")
 
     fun workout(activity: String, sport: String, mine: Boolean) =
-        Workout(activity, person?.name ?: if (mine) "Вы" else "", "", sport, day, emptyList(), 0, 0,
+        Workout(activity, person?.name ?: if (mine) localized(ModelText.YOU) else "", "", sport, day, emptyList(), 0, 0,
             mine = mine, avatar = person?.avatar, athleteId = person?.id)
 
     companion object {
@@ -65,7 +65,7 @@ data class SegmentEffort(
             val athlete = e.obj("athlete")
             val person = (e.id("athlete_id_str") ?: e.id("athlete_id") ?: athlete?.id("id"))?.let {
                 val name = e.plain("display_name_raw").ifBlank { e.plain("display_name") }.ifBlank { e.plain("athlete_name") }
-                    .ifBlank { athlete?.plain("name").orEmpty() }.ifBlank { "Спортсмен" }
+                    .ifBlank { athlete?.plain("name").orEmpty() }.ifBlank { localized(ModelText.ATHLETE) }
                 val image = listOf(e.text("photo"), e.text("avatar_url"), e.text("athlete_avatar"), e.text("athlete_profile"),
                     e.text("athlete_profile_medium"), athlete?.text("avatar_url"), athlete?.text("profile_medium"))
                     .firstOrNull { it?.startsWith("https://") == true }
@@ -145,8 +145,10 @@ data class SegmentOverview(
     }
 }
 
-enum class BoardFilter(val label: String, val gender: String) {
-    ALL("Все", "overall"), MEN("Мужчины", "male"), WOMEN("Женщины", "female"), MINE("Your Results", "overall");
+enum class BoardFilter(private val labelText: ModelText, val gender: String) {
+    ALL(ModelText.ALL, "overall"), MEN(ModelText.MEN, "male"), WOMEN(ModelText.WOMEN, "female"), MINE(ModelText.YOUR_RESULTS, "overall");
+
+    val label get() = localized(labelText)
 
     val type get() = if (this == MINE) "my_results" else "all"
 
@@ -163,7 +165,7 @@ data class SegmentPage(val rows: List<SegmentEffort>, val more: Boolean, val tot
             val id = e.id("effortIdStr") ?: e.id("effortId") ?: return null
             val seconds = e.figure("elapsedTime")?.takeIf { it > 0 } ?: return null
             val athlete = (e.id("athleteIdStr") ?: e.id("athleteId"))?.let {
-                Person(it, e.plain("displayName").ifBlank { "Спортсмен" }, e.text("avatar").ifBlank { null })
+                Person(it, e.plain("displayName").ifBlank { localized(ModelText.ATHLETE) }, e.text("avatar").ifBlank { null })
             }
             val speed = e.figure("avgSpeed")?.takeIf { it > 0 }
             val pace = speed?.let { 1000 / it } ?: meters?.takeIf { it > 0 }?.let { seconds * 1000 / it }

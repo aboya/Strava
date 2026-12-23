@@ -9,8 +9,10 @@ import kotlinx.coroutines.launch
 import org.jsoup.Jsoup
 import java.util.Locale
 
-enum class SegmentTab(val label: String, val path: String) {
-    STARRED("Любимые", "starred"), CREATED("Созданные", "created"), HIDDEN("Скрытые", "hidden")
+enum class SegmentTab(private val labelText: ModelText, val path: String) {
+    STARRED(ModelText.STARRED, "starred"), CREATED(ModelText.CREATED, "created"), HIDDEN(ModelText.HIDDEN, "hidden");
+
+    val label get() = localized(labelText)
 }
 
 data class SavedSegment(val id: String, val name: String, val sport: String,
@@ -74,7 +76,7 @@ suspend fun loadSegmentTracks(rows: List<SavedSegment>, publish: (SavedSegment, 
                     publish(row, null, detailError(e))
                     return@launch
                 }
-                publish(row, data, if (data.route == null) "Нет трека" else null)
+                publish(row, data, if (data.route == null) localized(ModelText.NO_TRACK) else null)
             }
         }
     }
@@ -116,7 +118,7 @@ fun parseSavedRoutes(body: String): RouteListPage {
                 ?.takeIf { url -> url.startsWith("https://d3o5xota0a1fcr.cloudfront.net/") }
         }
         val seconds = row.obj("estimatedTime")?.measure("expectedTime")
-        SavedRoute(id, row.text("title").ifEmpty { "Без названия" }, row.text("routeType"),
+        SavedRoute(id, row.text("title").ifEmpty { localized(ModelText.UNTITLED) }, row.text("routeType"),
             row.measure("length"), row.measure("elevationGain"), seconds, preview, row.text("isStarred") == "true")
     }
     val info = routes.getAsJsonObject("pageInfo")
@@ -124,4 +126,4 @@ fun parseSavedRoutes(body: String): RouteListPage {
     return RouteListPage(rows, next)
 }
 
-fun Double.kilometres() = String.format(Locale.getDefault(), "%.2f км", this / 1000)
+fun Double.kilometres() = localized(ModelText.KM_VALUE, String.format(Locale.getDefault(), "%.2f", this / 1000))

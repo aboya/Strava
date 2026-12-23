@@ -19,6 +19,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -26,6 +27,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.stride.reader.*
+import dev.stride.reader.R
 import dev.stride.reader.activity.ActivityApi
 import dev.stride.reader.athlete.Avatar
 
@@ -40,8 +42,8 @@ internal fun faceLayout(total: Int, width: Float, diameter: Float): FaceLayout {
 @Composable
 internal fun CompanionFaces(people: List<CompanionAthlete>, open: () -> Unit) {
     BoxWithConstraints(Modifier.widthIn(max = 132.dp).fillMaxWidth().height(48.dp)
-        .semantics { contentDescription = "Вместе с вами · ${people.size}" }
-        .clickable(onClickLabel = "Показать участников", onClick = open), contentAlignment = Alignment.CenterStart) {
+        .semantics { contentDescription = localized(R.string.together_with_you, people.size) }
+        .clickable(onClickLabel = stringResource(R.string.show_participants), onClick = open), contentAlignment = Alignment.CenterStart) {
         val diameter = minOf(36.dp, maxWidth / 3)
         val layout = faceLayout(people.size, maxWidth.value, diameter.value)
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -97,23 +99,23 @@ internal fun CompanionList(
     BackHandler(onBack = close)
     MaterialTheme(colorScheme = WorkoutColors) {
         Overlay {
-            TopBar("Вместе с вами · ${list.size}", close)
+            TopBar(stringResource(R.string.together_with_you, list.size), close)
             if (loading) LinearProgressIndicator(Modifier.widthIn(max = 680.dp).fillMaxWidth(), color = Orange)
-            if (failed != null) RetryButton("Не удалось загрузить названия тренировок", failed) { retry++ }
+            if (failed != null) RetryButton(stringResource(R.string.workout_names_failed), failed) { retry++ }
             LazyColumn(Modifier.widthIn(max = 680.dp).fillMaxSize()) {
                 items(list, key = { it.activityId ?: it.id ?: it.name }) { person ->
                     val avatarClick = person.id?.let { id ->
-                        Modifier.clickable(onClickLabel = "Открыть профиль") {
+                        Modifier.clickable(onClickLabel = stringResource(R.string.open_profile)) {
                             athlete(Person(id, person.name, person.avatar, person.location, person.following, person.isPrivate))
                         }
                     } ?: Modifier
                     val rowClick = person.activityId?.let { actId ->
-                        Modifier.clickable(onClickLabel = "Открыть тренировку") {
+                        Modifier.clickable(onClickLabel = stringResource(R.string.open_workout)) {
                             workout(
                                 Workout(
                                     id = actId,
                                     author = person.name,
-                                    title = person.activityTitle ?: "Тренировка",
+                                    title = person.activityTitle ?: localized(R.string.workout),
                                     sport = sport,
                                     date = date,
                                     metrics = emptyList(),
@@ -144,7 +146,7 @@ internal fun CompanionList(
                         )
                         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                             Text(
-                                person.activityTitle ?: if (loading) "Загрузка тренировки…" else "Тренировка",
+                                person.activityTitle ?: if (loading) stringResource(R.string.workouts_loading) else stringResource(R.string.workout),
                                 fontSize = 15.sp,
                                 lineHeight = 19.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -161,7 +163,7 @@ internal fun CompanionList(
                             )
                             val meta = listOfNotNull(
                                 person.location.ifBlank { null },
-                                if (person.following == true) "Вы подписаны" else null
+                                if (person.following == true) stringResource(R.string.subscribed) else null
                             ).joinToString(" · ")
                             if (meta.isNotEmpty()) {
                                 Text(
@@ -177,7 +179,7 @@ internal fun CompanionList(
                         if (person.activityId != null) {
                             Icon(
                                 Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                "Открыть тренировку",
+                                stringResource(R.string.open_workout),
                                 tint = Orange
                             )
                         }

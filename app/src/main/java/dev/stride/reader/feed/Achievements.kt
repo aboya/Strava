@@ -16,6 +16,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -120,8 +121,8 @@ internal fun AwardsSummary(awards: List<Award>, highlight: Highlight?, modifier:
     val icons = awards.summary(highlight)
     if (icons.isEmpty()) return
     val count = awards.size
-    Column(modifier.semantics { contentDescription = "Достижения: $count" }, horizontalAlignment = Alignment.End) {
-        Text("Достижения", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, lineHeight = 17.sp)
+    Column(modifier.semantics { contentDescription = localized(R.string.achievements_count, count) }, horizontalAlignment = Alignment.End) {
+        Text(stringResource(R.string.achievements), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, lineHeight = 17.sp)
         Row(Modifier.heightIn(min = 25.dp), verticalAlignment = Alignment.CenterVertically) {
             icons.forEach { AwardIcon(it, 18.dp) }
             if (count > 0) Text(count.toString(), Modifier.padding(start = 3.dp), fontSize = 20.sp,

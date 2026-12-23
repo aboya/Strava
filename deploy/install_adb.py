@@ -34,20 +34,25 @@ def host(service):
         return read_message(sock)
 
 
+# Wireless debugging and "adb tcpip 5555". A phone announcing both is one target, the first service wins.
+SERVICES = ("_adb-tls-connect._tcp", "_adb._tcp")
+
+
 def endpoints(services):
-    found = set()
+    found = {}
     for line in services.splitlines():
         parts = line.split()
-        if len(parts) != 3 or parts[1].rstrip(".") != "_adb-tls-connect._tcp":
+        if len(parts) != 3 or parts[1].rstrip(".") not in SERVICES:
             continue
         address, _, port = parts[2].rpartition(":")
         try:
             ipaddress.ip_address(address.strip("[]"))
             if 0 < int(port) <= 65535:
-                found.add(parts[2])
+                rank = SERVICES.index(parts[1].rstrip("."))
+                found[address] = min(found.get(address, (rank, parts[2])), (rank, parts[2]))
         except ValueError:
             continue
-    return found
+    return {target for _, target in found.values()}
 
 
 def discover(adb=None):

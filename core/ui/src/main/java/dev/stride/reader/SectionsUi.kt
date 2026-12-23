@@ -16,15 +16,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.stride.reader.ui.R
 
 // "Не удалось … (причина). Повторить" with the reason of the last failure.
 @Composable
 fun RetryButton(text: String, failure: Failure?, modifier: Modifier = Modifier, retry: () -> Unit) {
     TextButton(retry, modifier) {
-        Text(text + (failure?.message?.let { " ($it)" }.orEmpty()) + ". Повторить", textAlign = TextAlign.Center)
+        Text(text + (failure?.message?.let { " ($it)" }.orEmpty()) + stringResource(R.string.ui_retry_suffix), textAlign = TextAlign.Center)
     }
 }
 
@@ -48,7 +50,7 @@ fun PagerEnd(pager: Pager<*, *>, skipped: List<MarkupIssue> = emptyList()) {
     Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
         val failure = pager.moreFailure
         when {
-            failure != null -> RetryButton("Не удалось загрузить продолжение", failure, retry = pager::retryMore)
+            failure != null -> RetryButton(stringResource(R.string.ui_more_failed), failure, retry = pager::retryMore)
             pager.loadingMore || pager.hasMore ->
                 CircularProgressIndicator(Modifier.size(24.dp), color = Orange, strokeWidth = 2.dp)
             skipped.isNotEmpty() -> Text(skippedNote(skipped).trim(), fontSize = 13.sp,
@@ -59,4 +61,4 @@ fun PagerEnd(pager: Pager<*, *>, skipped: List<MarkupIssue> = emptyList()) {
 
 // Entries the parser could not read are not silently missing from the feed.
 fun skippedNote(skipped: List<MarkupIssue>) =
-    if (skipped.isEmpty()) "" else "\nНе удалось разобрать записей: ${skipped.size}"
+    if (skipped.isEmpty()) "" else localized(R.string.ui_rows_skipped, skipped.size)

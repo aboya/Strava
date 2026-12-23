@@ -4,6 +4,7 @@ import android.os.Bundle
 import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
@@ -22,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -98,7 +100,12 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun Stride(session: Session, window: android.view.Window) {
     var settings by remember(session.screen) { mutableStateOf(false) }
-    Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
+    // The journal and the calendar are darker than their tiles, up to the edges of the screen.
+    val nav = session.timeline.nav
+    val journal = session.screen in listOf(Screen.FEED, Screen.HOME) && !settings && !nav.pinned &&
+        (nav.tab == Tab.TRAINING || nav.tab == Tab.CALENDAR)
+    Box(Modifier.fillMaxSize().then(if (journal) Modifier.background(MaterialTheme.colorScheme.surfaceVariant) else Modifier)
+        .safeDrawingPadding().imePadding()) {
         // Keep the feed, its scroll position and any open browser alive under settings.
         Box(if (settings) Modifier.clearAndSetSemantics {} else Modifier) {
             StrideContent(session) { settings = true }
@@ -117,7 +124,7 @@ private fun StrideContent(session: Session, settings: () -> Unit) {
             Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
                 BackButton(session::back)
                 Column(Modifier.weight(1f)) {
-                    Text(if (page == Screen.LOGIN) "Вход в Strava" else "Strava",
+                    Text(if (page == Screen.LOGIN) stringResource(R.string.sign_in_title) else "Strava",
                         fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text("strava.com", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
                 }
@@ -125,7 +132,7 @@ private fun StrideContent(session: Session, settings: () -> Unit) {
             }
             if (page == Screen.LOGIN && session.hasPassword) {
                 TextButton(onClick = session::useSavedPassword, modifier = Modifier.fillMaxWidth()) {
-                    Text("Подставить сохранённый пароль")
+                    Text(stringResource(R.string.use_saved_password))
                 }
             }
             if (session.loading) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
@@ -148,9 +155,9 @@ private fun StrideContent(session: Session, settings: () -> Unit) {
                     CircularProgressIndicator(color = Orange, strokeWidth = 3.dp)
                     Spacer(Modifier.height(18.dp))
                     Text(when (page) {
-                        Screen.AUTH -> "Входим в Strava…"
-                        Screen.CHECK -> "Загружаем ленту…"
-                        else -> "Завершаем сеанс…"
+                        Screen.AUTH -> stringResource(R.string.signing_in)
+                        Screen.CHECK -> stringResource(R.string.loading_feed)
+                        else -> stringResource(R.string.ending_session)
                     })
                 }
                 else -> Unit
@@ -180,11 +187,11 @@ private fun Welcome(session: Session, settings: () -> Unit) {
                 }
                 Column(Modifier.widthIn(max = 480.dp).padding(horizontal = 24.dp, vertical = 24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(if (failed) "Нет соединения" else "Лента тренировок",
+                    Text(if (failed) stringResource(R.string.no_connection) else stringResource(R.string.feed_title),
                         fontSize = 29.sp, lineHeight = 34.sp, textAlign = TextAlign.Center,
                         fontWeight = FontWeight.ExtraBold, letterSpacing = (-0.8).sp)
                     Spacer(Modifier.height(10.dp))
-                    Text(session.message.ifBlank { "Войдите в Strava, чтобы следить за тренировками друзей." },
+                    Text(session.message.ifBlank { stringResource(R.string.sign_in_intro) },
                         color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center,
                         fontSize = 16.sp, lineHeight = 22.sp)
                     Spacer(Modifier.height(24.dp))
@@ -194,13 +201,13 @@ private fun Welcome(session: Session, settings: () -> Unit) {
                         colors = ButtonDefaults.buttonColors(containerColor = Orange, contentColor = Color.White),
                         shape = ButtonShape
                     ) {
-                        Text(if (failed) "Повторить" else "Войти в Strava", fontSize = 17.sp,
+                        Text(if (failed) stringResource(R.string.retry) else stringResource(R.string.sign_in), fontSize = 17.sp,
                             fontWeight = FontWeight.Bold)
                     }
                     Spacer(Modifier.height(8.dp))
                     OutlinedButton(onClick = session::sample, shape = ButtonShape,
                         modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp)) {
-                        Text("Пример ленты", fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                        Text(stringResource(R.string.sample_feed), fontSize = 16.sp, fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface)
                     }
                 }

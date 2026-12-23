@@ -19,12 +19,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.stride.reader.*
+import dev.stride.reader.R
 import dev.stride.reader.workout.TrendBlue
 import dev.stride.reader.workout.drawSmoothCurve
 import java.time.LocalDateTime
@@ -125,8 +127,8 @@ internal fun <T> EffortHistoryView(
         if (selecting) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                Text("Выбрано ${chosen.size} из $MAX_ATTEMPTS", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
-                TextButton(selection::clear) { Text("Отмена") }
+                Text(stringResource(R.string.chosen_of, chosen.size, MAX_ATTEMPTS), Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                TextButton(selection::clear) { Text(stringResource(R.string.cancel)) }
             }
         }
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = listState, contentPadding = PaddingValues(bottom = 20.dp)) {
@@ -162,7 +164,7 @@ internal fun <T> EffortHistoryView(
                                 .semantics { if (selecting) selected = marked }
                                 .combinedClickable(
                                     onClick = { if (selecting) selection.toggle(entry.id) else source.onOpen(row.item) },
-                                    onLongClickLabel = if (allowCompare) "Выбрать для сравнения" else null,
+                                    onLongClickLabel = if (allowCompare) stringResource(R.string.choose_to_compare) else null,
                                     onLongClick = if (allowCompare) ({ selection.toggle(entry.id) }) else null
                                 )
                                 .height(IntrinsicSize.Min),
@@ -203,7 +205,7 @@ internal fun <T> EffortHistoryView(
                                             .border(1.dp, if (marked) Orange else Color.Gray, CircleShape),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        if (marked) Icon(Icons.Default.Check, "Выбрано", Modifier.size(16.dp), tint = Color.White)
+                                        if (marked) Icon(Icons.Default.Check, stringResource(R.string.chosen), Modifier.size(16.dp), tint = Color.White)
                                     }
                                 }
                             }

@@ -16,6 +16,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -31,7 +32,7 @@ private val silver = Color(0xFF98A3A6)
 internal fun ResultBadge(row: ResultRow, personalRecord: Boolean = false) {
     Box(Modifier.size(42.dp), contentAlignment = Alignment.Center) {
         when {
-            row.crown -> Icon(painterResource(R.drawable.ic_crown), "Рекорд сегмента", Modifier.size(28.dp), tint = gold)
+            row.crown -> Icon(painterResource(R.drawable.ic_crown), stringResource(R.string.segment_record), Modifier.size(28.dp), tint = gold)
             row.rank != null -> {
                 val color = when (row.rank) {
                     1 -> gold
@@ -57,7 +58,7 @@ internal fun ResultBadge(row: ResultRow, personalRecord: Boolean = false) {
 @Composable
 internal fun ResultLine(row: ResultRow, preview: Boolean = false, open: (() -> Unit)? = null,
                         compare: (() -> Unit)? = null) {
-    val action = if (open == null) Modifier else Modifier.clickable(onClickLabel = "Открыть сегмент", onClick = open)
+    val action = if (open == null) Modifier else Modifier.clickable(onClickLabel = stringResource(R.string.open_segment), onClick = open)
     Row(Modifier.fillMaxWidth().then(action).padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         ResultBadge(row)
         Column(Modifier.weight(1f).padding(start = 12.dp, end = 6.dp)) {
@@ -67,7 +68,7 @@ internal fun ResultLine(row: ResultRow, preview: Boolean = false, open: (() -> U
         }
         row.segment?.let { SegmentStar(it.id, row.starred) }
         if (compare != null) OutlinedButton(onClick = compare, contentPadding = PaddingValues(horizontal = 10.dp)) {
-            Text("Сравнить", fontSize = 13.sp)
+            Text(stringResource(R.string.compare), fontSize = 13.sp)
         }
     }
 }
@@ -75,12 +76,12 @@ internal fun ResultLine(row: ResultRow, preview: Boolean = false, open: (() -> U
 @Composable
 private fun ResultStatus(results: WorkoutResults, retry: () -> Unit) {
     if (results.loading) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
-    if (results.failed) TextButton(onClick = retry) { Text("Не удалось загрузить Best Efforts. Повторить") }
+    if (results.failed) TextButton(onClick = retry) { Text(stringResource(R.string.best_efforts_failed_retry)) }
 }
 
 @Composable
 internal fun ResultsSummary(results: WorkoutResults, retry: () -> Unit, segment: (Segment) -> Unit, open: () -> Unit) {
-    Column(Modifier.clickable(onClickLabel = "Все результаты", onClick = open)) {
+    Column(Modifier.clickable(onClickLabel = stringResource(R.string.all_results), onClick = open)) {
         SectionBlock {
             Text("Results", Modifier.padding(vertical = 8.dp), fontSize = 22.sp, fontWeight = FontWeight.Bold)
             val known = !results.loading && !results.failed
@@ -137,7 +138,7 @@ internal fun ResultsScreen(results: WorkoutResults, retry: () -> Unit, segment: 
                         val known = !results.failed && !results.loading
                         ResultHeader("Best Efforts", results.best.size.takeIf { known })
                         ResultStatus(results, retry)
-                        if (known && results.best.isEmpty()) Text("Нет доступных результатов")
+                        if (known && results.best.isEmpty()) Text(stringResource(R.string.results_empty))
                     }
                 }
                 items(results.best) { Box(Modifier.padding(horizontal = 16.dp)) { ResultLine(it) } }
@@ -145,7 +146,7 @@ internal fun ResultsScreen(results: WorkoutResults, retry: () -> Unit, segment: 
                     HorizontalDivider(Modifier.padding(top = 18.dp), thickness = 6.dp, color = Color(0xFF080808))
                     Column(Modifier.padding(horizontal = 16.dp)) {
                         ResultHeader("Segments", results.segments.size)
-                        if (results.segments.isEmpty()) Text("Нет доступных сегментов")
+                        if (results.segments.isEmpty()) Text(stringResource(R.string.segments_unavailable))
                     }
                 }
                 items(results.segments) { row ->

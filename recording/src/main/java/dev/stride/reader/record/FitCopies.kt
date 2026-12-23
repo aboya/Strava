@@ -5,6 +5,7 @@ import android.content.Context
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import dev.stride.reader.localized
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.channels.FileChannel
@@ -41,7 +42,7 @@ class FitCopies(private val context: Context? = null,
             put(MediaStore.Downloads.IS_PENDING, 1)
         }
         val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-            ?: error("Не удалось создать рабочую копию FIT")
+            ?: error(localized(R.string.recording_fit_copy_failed))
         return FitFileRef(name, uri, null, 0, System.currentTimeMillis())
     }
 
@@ -54,7 +55,7 @@ class FitCopies(private val context: Context? = null,
 
     private fun remove(ref: FitFileRef) {
         val deleted = ref.file?.delete() ?: (resolver.delete(requireNotNull(ref.uri), null, null) == 1)
-        check(deleted) { "Не удалось удалить прежний файл FIT" }
+        check(deleted) { localized(R.string.recording_fit_delete_failed) }
     }
 
     private fun expose(ref: FitFileRef, name: String) {
@@ -64,7 +65,7 @@ class FitCopies(private val context: Context? = null,
             put(MediaStore.Downloads.DISPLAY_NAME, name)
             put(MediaStore.Downloads.IS_PENDING, 0)
         }
-        check(resolver.update(requireNotNull(ref.uri), values, null, null) == 1) { "Не удалось опубликовать FIT" }
+        check(resolver.update(requireNotNull(ref.uri), values, null, null) == 1) { localized(R.string.recording_fit_publish_failed) }
     }
 
     private fun copy(source: FitFileRef, target: FileChannel): FitSummary {
@@ -75,7 +76,7 @@ class FitCopies(private val context: Context? = null,
             val size = input.channel.size()
             while (offset < size) {
                 val n = input.channel.transferTo(offset, size - offset, target)
-                check(n > 0) { "Не удалось скопировать FIT" }
+                check(n > 0) { localized(R.string.recording_fit_transfer_failed) }
                 offset += n
             }
             summary

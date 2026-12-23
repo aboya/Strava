@@ -14,6 +14,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -24,6 +25,7 @@ import dev.stride.reader.Route
 import dev.stride.reader.TimelineState
 import dev.stride.reader.TopBar
 import dev.stride.reader.geoPoint
+import dev.stride.reader.localized
 import dev.stride.reader.map.RouteMap
 import dev.stride.reader.map.rememberTileSource
 import dev.stride.reader.upload.UploadUiState
@@ -116,7 +118,7 @@ internal fun TracksScreen(timeline: TimelineState) {
             selectedSummary = summary
         }.onFailure { err ->
             if (err is CancellationException) throw err
-            loadError = err.message ?: "Не удалось прочитать FIT-файл"
+            loadError = err.message ?: localized(R.string.fit_read_failed)
         }
     }
 
@@ -147,7 +149,7 @@ internal fun TracksScreen(timeline: TimelineState) {
                         }
                         files.isEmpty() -> Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
                             Text(
-                                "Записанных треков пока нет",
+                                stringResource(R.string.tracks_empty),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
@@ -177,13 +179,13 @@ internal fun TracksScreen(timeline: TimelineState) {
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                             Text(
-                                                "${dateFmt.format(Date(ref.modifiedMs))} · ${(ref.sizeBytes / 1024).coerceAtLeast(1)} КБ",
+                                                stringResource(R.string.track_date_size, dateFmt.format(Date(ref.modifiedMs)), (ref.sizeBytes / 1024).coerceAtLeast(1)),
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                             when (upState) {
                                                 is UploadUiState.Uploaded -> Text(
-                                                    "Загружено · #${upState.activityId}",
+                                                    stringResource(R.string.track_uploaded, upState.activityId),
                                                     style = MaterialTheme.typography.bodySmall,
                                                     color = Orange,
                                                     maxLines = 1,
@@ -201,7 +203,7 @@ internal fun TracksScreen(timeline: TimelineState) {
                                         }
                                         UploadIconButton(upState, onClick = { startUpload(ref) })
                                         IconButton(onClick = { FitStorage.share(context, ref) }) {
-                                            Icon(Icons.Default.Share, contentDescription = "Поделиться .fit")
+                                            Icon(Icons.Default.Share, contentDescription = stringResource(R.string.share_fit))
                                         }
                                     }
                                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
@@ -230,7 +232,7 @@ private fun UploadIconButton(state: UploadUiState, onClick: () -> Unit) {
         } else {
             Icon(
                 painterResource(R.drawable.ic_upload),
-                contentDescription = "Загрузить в Strava",
+                contentDescription = stringResource(R.string.upload_to_strava),
                 tint = if (state is UploadUiState.Uploaded) Orange else LocalContentColor.current
             )
         }
@@ -252,7 +254,7 @@ private fun TrackDetailContent(
         TopBar(summary?.sport?.label ?: ref.displayName, onBack) {
             UploadIconButton(uploadState, onClick = onUpload)
             IconButton(onClick = onShare) {
-                Icon(Icons.Default.Share, contentDescription = "Поделиться .fit")
+                Icon(Icons.Default.Share, contentDescription = stringResource(R.string.share_fit))
             }
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -265,7 +267,7 @@ private fun TrackDetailContent(
                     CircularProgressIndicator(color = Orange)
                 }
                 summary.records.size < 2 -> Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-                    Text("Недостаточно точек для отображения трека", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(stringResource(R.string.track_too_short), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 else -> {
                     val mapPoints = remember(summary) { summary.records.map { geoPoint(it.lat, it.lon) } }
@@ -321,19 +323,19 @@ private fun TrackStatsCard(summary: FitSummary, modifier: Modifier = Modifier) {
     ) {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                StatCell("Время", formatTrackClock(durationMs))
-                StatCell("Дистанция", String.format(Locale.US, "%.2f км", distKm))
+                StatCell(stringResource(R.string.time), formatTrackClock(durationMs))
+                StatCell(stringResource(R.string.distance), stringResource(R.string.km_value, String.format(Locale.US, "%.2f", distKm)))
                 if (summary.sport == WorkoutSport.RUN) {
                     val paceSec = if (avgSpeedMps > 0.1) (1000.0 / avgSpeedMps).roundToInt() else 0
-                    StatCell("Темп", if (paceSec > 0) String.format(Locale.US, "%d:%02d", paceSec / 60, paceSec % 60) else "—")
+                    StatCell(stringResource(R.string.pace), if (paceSec > 0) String.format(Locale.US, "%d:%02d", paceSec / 60, paceSec % 60) else "—")
                 } else {
-                    StatCell("Ср. ск.", String.format(Locale.US, "%.1f км/ч", avgSpeedMps * 3.6))
+                    StatCell(stringResource(R.string.average_speed_short), stringResource(R.string.speed_value, String.format(Locale.US, "%.1f", avgSpeedMps * 3.6)))
                 }
-                StatCell("Набор", "+${summary.totalAscentMeters.roundToInt()} м")
+                StatCell(stringResource(R.string.ascent), stringResource(R.string.ascent_value, summary.totalAscentMeters.roundToInt()))
             }
             val extras = buildList {
                 if (hrs.isNotEmpty()) add("♥ ${hrs.average().roundToInt()} / ${hrs.max()}")
-                if (pwrs.isNotEmpty()) add("⚡ ${pwrs.average().roundToInt()} / ${pwrs.max()} Вт")
+                if (pwrs.isNotEmpty()) add(stringResource(R.string.power_average_max, pwrs.average().roundToInt(), pwrs.max()))
                 if (cads.isNotEmpty()) add("↻ ${cads.average().roundToInt()}")
                 if (temps.isNotEmpty()) add("🌡 ${temps.average().roundToInt()}°C")
             }
@@ -374,8 +376,8 @@ private fun RunSplitsOverlay(splits: List<RunSplit>, modifier: Modifier = Modifi
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Круг", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text("Время", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(stringResource(R.string.lap), fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(stringResource(R.string.time), fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
             LazyColumn(

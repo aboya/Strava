@@ -10,6 +10,7 @@ import android.os.Environment
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
 import androidx.core.content.FileProvider
+import dev.stride.reader.localized
 import java.io.Closeable
 import java.io.File
 import java.io.FileInputStream
@@ -117,9 +118,9 @@ object FitStorage {
                 put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/$SUBFOLDER")
             }
             val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                ?: error("Не удалось создать FIT-файл в Download/$SUBFOLDER")
+                ?: error(localized(R.string.recording_fit_create_failed, SUBFOLDER))
             val pfd = context.contentResolver.openFileDescriptor(uri, "rw")
-                ?: error("Не удалось открыть FIT-файл для записи")
+                ?: error(localized(R.string.recording_fit_open_failed))
             val channel = DualFdChannel(pfd)
             val ref = FitFileRef(name, uri, null, 0L, startTimeMs)
             FitFileHandle(ref, channel, channel)
@@ -174,7 +175,7 @@ object FitStorage {
         } else {
             val uri = requireNotNull(ref.uri)
             val pfd = context.contentResolver.openFileDescriptor(uri, "rw")
-                ?: error("Не удалось открыть последний FIT-файл")
+                ?: error(localized(R.string.recording_fit_latest_open_failed))
             val channel = DualFdChannel(pfd)
             FitFileHandle(ref, channel, channel)
         }
@@ -247,9 +248,9 @@ object FitStorage {
                 put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/$SUBFOLDER")
             }
             val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                ?: error("Не удалось создать лог-файл в Download/$SUBFOLDER")
+                ?: error(localized(R.string.recording_log_create_failed, SUBFOLDER))
             val pfd = context.contentResolver.openFileDescriptor(uri, "rw")
-                ?: error("Не удалось открыть лог-файл для записи")
+                ?: error(localized(R.string.recording_log_open_failed))
             val channel = DualFdChannel(pfd)
             val ref = FitFileRef(name, uri, null, 0L, startTimeMs)
             FitFileHandle(ref, channel, channel)
@@ -349,7 +350,7 @@ object FitStorage {
 
     fun openStream(context: Context, ref: FitFileRef): InputStream {
         if (ref.file != null) return ref.file.inputStream()
-        val uri = requireNotNull(ref.uri) { "Лог недоступен" }
-        return context.contentResolver.openInputStream(uri) ?: error("Не удалось прочитать лог")
+        val uri = requireNotNull(ref.uri) { localized(R.string.recording_log_unavailable) }
+        return context.contentResolver.openInputStream(uri) ?: error(localized(R.string.recording_log_read_failed))
     }
 }

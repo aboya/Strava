@@ -5,20 +5,24 @@ import com.google.gson.JsonParser
 import org.jsoup.Jsoup
 import java.util.Locale
 
-enum class ChallengeSport(val label: String, val code: String) {
-    ALL("Все", ""), RUN("Бег", "sport_run"), RIDE("Вело", "sport_ride"),
-    SWIM("Плавание", "sport_swim"), WALK("Ходьба", "sport_walk"),
-    HIKE("Походы", "sport_hike"), WORKOUT("Тренировки", "sport_workout");
+enum class ChallengeSport(private val labelText: ModelText, val code: String) {
+    ALL(ModelText.ALL, ""), RUN(ModelText.RUN, "sport_run"), RIDE(ModelText.CYCLING_SHORT, "sport_ride"),
+    SWIM(ModelText.SWIM, "sport_swim"), WALK(ModelText.WALK, "sport_walk"),
+    HIKE(ModelText.HIKES, "sport_hike"), WORKOUT(ModelText.WORKOUTS, "sport_workout");
+
+    val label get() = localized(labelText)
 
     val url get() = "$ORIGIN/frontend/challenges" + if (this == ALL) "" else "?filters%5B%5D=$code"
 }
 
 enum class LeaderboardFilter { OVERALL, FOLLOWING, CLUB, COUNTRY }
 
-enum class GenderFilter(val subCategory: String, val label: String) {
-    ALL("overall", "Все"),
-    MEN("men", "Мужчины"),
-    WOMEN("women", "Женщины");
+enum class GenderFilter(val subCategory: String, private val labelText: ModelText) {
+    ALL("overall", ModelText.ALL),
+    MEN("men", ModelText.MEN),
+    WOMEN("women", ModelText.WOMEN);
+
+    val label get() = localized(labelText)
 
     fun next(): GenderFilter = entries[(ordinal + 1) % entries.size]
 }

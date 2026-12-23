@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import dev.stride.reader.*
+import dev.stride.reader.R
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -23,11 +24,11 @@ internal data class ProfileForm(
 
     // Null when the form can be sent.
     fun problem(profile: ProfileSettingsData): String? {
-        if (firstName.isBlank() || lastName.isBlank()) return "Укажите имя и фамилию."
+        if (firstName.isBlank() || lastName.isBlank()) return localized(R.string.name_required)
         val value = weightValue
         if (weight.isNotBlank() && (value == null || value < profile.weightMin || value > profile.weightMax)) {
-            return "Вес должен быть от ${StravaSettingsParser.formatWeight(profile.weightMin)} до " +
-                "${StravaSettingsParser.formatWeight(profile.weightMax)} ${profile.weightLabel}."
+            return localized(R.string.weight_range, StravaSettingsParser.formatWeight(profile.weightMin),
+                StravaSettingsParser.formatWeight(profile.weightMax), profile.weightLabel)
         }
         return null
     }
@@ -132,7 +133,7 @@ internal class AccountSettingsState(
                     .onSuccess { if (success != null) notify(success) }
                     .onFailure {
                         revert?.invoke()
-                        if (it !is LoginRequired) notify(settingsError(it, "Не удалось сохранить настройку"))
+                        if (it !is LoginRequired) notify(settingsError(it, localized(R.string.setting_save_failed)))
                     }
             } catch (cancelled: CancellationException) {
                 revert?.invoke()
@@ -148,7 +149,7 @@ internal class AccountSettingsState(
         val sent = form
         formProblem = sent.problem(p)
         if (formProblem != null) return
-        change("Профиль сохранён") {
+        change(localized(R.string.profile_saved)) {
             api.updateAthlete(p.athleteId, p.csrfToken, "/settings/profile", sent.fields())
             applyProfile(sent.applyTo(p))
         }
@@ -156,7 +157,7 @@ internal class AccountSettingsState(
 
     fun setLocation(chosen: LocationSuggestion?) {
         val p = profile ?: return
-        change("Местоположение обновлено") {
+        change(localized(R.string.location_updated)) {
             api.updateAthlete(p.athleteId, p.csrfToken, "/settings/profile", locationFields(chosen))
             applyProfile(p.copy(city = chosen?.city.orEmpty(), state = chosen?.state.orEmpty(),
                 country = chosen?.country.orEmpty(), isUpdatingZone = chosen != null))
@@ -165,12 +166,12 @@ internal class AccountSettingsState(
 
     fun uploadAvatar(upload: suspend (ProfileSettingsData) -> ProfileSettingsData) {
         val p = profile ?: return
-        change("Фото профиля обновлено") { applyProfile(upload(p)) }
+        change(localized(R.string.photo_updated)) { applyProfile(upload(p)) }
     }
 
     fun removeAvatar() {
         val p = profile ?: return
-        change("Фото удалено") { applyProfile(api.removeAvatar(p.athleteId, p.formToken, p.csrfToken)) }
+        change(localized(R.string.photo_deleted)) { applyProfile(api.removeAvatar(p.athleteId, p.formToken, p.csrfToken)) }
     }
 
     /** One field of /settings/display. Units change the weight label, so the profile is read again. */
@@ -190,7 +191,7 @@ internal class AccountSettingsState(
         val previous = privacy ?: return
         if (saving) return
         privacy = previous.copy(settings = previous.settings.map { if (it.name == setting.name) it.copy(selectedValue = value) else it })
-        change("Настройка приватности обновлена", revert = { privacy = previous }) {
+        change(localized(R.string.privacy_updated), revert = { privacy = previous }) {
             api.updateAthlete(p.athleteId, previous.csrfToken, "/settings/privacy", mapOf(setting.name to value))
         }
     }
@@ -201,7 +202,7 @@ internal class AccountSettingsState(
         if (saving) return
         val visibility = if (hidden) "only_me" else "everyone"
         privacy = previous.copy(mapVisibility = maps.copy(defaultActivityMapVisibility = visibility))
-        change("Видимость карт обновлена", revert = { privacy = previous }) {
+        change(localized(R.string.maps_visibility_updated), revert = { privacy = previous }) {
             api.updateAthleteSettings(previous.csrfToken, maps.athleteSettingsPath, mapOf("default_activity_map_visibility" to visibility))
         }
     }

@@ -3,13 +3,17 @@ package dev.stride.reader
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
 
-enum class Connections(val wire: String, val label: String) {
-    FOLLOWING("following", "Подписки"), FOLLOWERS("followers", "Подписчики"),
-    SUGGESTED("suggested", "Рекомендации"), BLOCKED("blocked", "Заблокированные")
+enum class Connections(val wire: String, private val labelText: ModelText) {
+    FOLLOWING("following", ModelText.FOLLOWING), FOLLOWERS("followers", ModelText.FOLLOWERS),
+    SUGGESTED("suggested", ModelText.SUGGESTED), BLOCKED("blocked", ModelText.BLOCKED);
+
+    val label get() = localized(labelText)
 }
 
-enum class SegmentSport(val code: Int?, val label: String) {
-    ALL(null, "Все"), RUN(9, "Бег"), RIDE(1, "Велосипед"), HIKE(4, "Поход"), WALK(10, "Ходьба")
+enum class SegmentSport(val code: Int?, private val labelText: ModelText) {
+    ALL(null, ModelText.ALL), RUN(9, ModelText.RUN), RIDE(1, ModelText.RIDE), HIKE(4, ModelText.HIKE), WALK(10, ModelText.WALK);
+
+    val label get() = localized(labelText)
 }
 
 data class Trophy(val title: String, val icon: String, val date: String, val effort: String)
@@ -79,12 +83,12 @@ object AthleteTabs {
     }
 
     private val labels = FeedParser.labels + mapOf(
-        "Last 4 Weeks" to "Последние 4 недели", "Activities / Week" to "Тренировок в неделю",
-        "Avg Distance / Week" to "Дистанция в неделю", "Avg Time / Week" to "Время в неделю",
-        "Elev Gain / Week" to "Набор высоты в неделю", "Best Efforts" to "Лучшие результаты",
-        "Activities" to "Тренировки", "All-Time" to "За всё время", "Half-Marathon" to "Полумарафон",
-        "Marathon" to "Марафон", "Longest Ride" to "Самая длинная поездка", "Biggest Climb" to "Самый большой подъём",
-        "Elevation Gain" to "Набор высоты", "All-Time PRs" to "Личные рекорды"
+        "Last 4 Weeks" to localized(ModelText.LAST_4_WEEKS), "Activities / Week" to localized(ModelText.WORKOUTS_PER_WEEK),
+        "Avg Distance / Week" to localized(ModelText.DISTANCE_PER_WEEK), "Avg Time / Week" to localized(ModelText.TIME_PER_WEEK),
+        "Elev Gain / Week" to localized(ModelText.ELEVATION_PER_WEEK), "Best Efforts" to localized(ModelText.BEST_EFFORTS),
+        "Activities" to localized(ModelText.WORKOUTS), "All-Time" to localized(ModelText.ALL_TIME), "Half-Marathon" to localized(ModelText.HALF_MARATHON),
+        "Marathon" to localized(ModelText.MARATHON), "Longest Ride" to localized(ModelText.LONGEST_RIDE), "Biggest Climb" to localized(ModelText.BIGGEST_CLIMB),
+        "Elevation Gain" to localized(ModelText.ELEVATION_GAIN), "All-Time PRs" to localized(ModelText.PERSONAL_RECORDS)
     )
 
     private val bestEffort = Regex("""/activities/([1-9][0-9]{0,19})/best-efforts/?""")

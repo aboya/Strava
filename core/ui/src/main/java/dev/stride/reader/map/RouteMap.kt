@@ -24,6 +24,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
@@ -129,8 +130,8 @@ fun RouteMap(route: Route?, source: MapTiles?, expand: (() -> Unit)?, modifier: 
             )
         }
         val gestures = Modifier.matchParentSize().semantics {
-            contentDescription = "Карта маршрута"
-            if (expand != null) onClick("Открыть на весь экран") { expand(); true }
+            contentDescription = localized(R.string.ui_route_map)
+            if (expand != null) onClick(localized(R.string.ui_open_full_screen)) { expand(); true }
         }.pointerInput(Unit) {
             awaitPointerEventScope {
                 while (true) {
@@ -225,7 +226,7 @@ fun RouteMap(route: Route?, source: MapTiles?, expand: (() -> Unit)?, modifier: 
             }
             if (images.any { it.failed }) {
                 TextButton(onClick = { retry++ }, modifier = Modifier.align(if (state == null && routeLayer == null) Alignment.TopStart else Alignment.CenterStart)
-                    .padding(8.dp).background(Color.White, RoundedCornerShape(12.dp))) { Text("Повторить загрузку карты") }
+                    .padding(8.dp).background(Color.White, RoundedCornerShape(12.dp))) { Text(stringResource(R.string.ui_retry_map_download)) }
             }
             if (source?.mapy == true) {
                 Image(painterResource(R.drawable.mapy_logo), "Mapy.com",
@@ -242,7 +243,7 @@ fun RouteMap(route: Route?, source: MapTiles?, expand: (() -> Unit)?, modifier: 
             controls()
             if (rotatable) {
                 // Unlocking lets two fingers turn the map. Locking returns north to the top.
-                MapButton(if (free) "Запретить вращение, север вверх" else "Разрешить вращение карты",
+                MapButton(if (free) stringResource(R.string.ui_lock_rotation) else stringResource(R.string.ui_allow_rotation),
                     if (free) Orange else null, onClick = {
                         if (free) moved = moved?.let { it.turn(0.0, 0.0, -it.bearing) }
                         free = !free
@@ -250,7 +251,7 @@ fun RouteMap(route: Route?, source: MapTiles?, expand: (() -> Unit)?, modifier: 
                 Spacer(Modifier.height(6.dp))
             }
             // Zoom is a pinch. Only the return to the whole route needs a button.
-            MapButton(if (state == null && onCenter == null) "Показать весь маршрут" else "Центрировать карту",
+            MapButton(if (state == null && onCenter == null) stringResource(R.string.ui_show_whole_route) else stringResource(R.string.ui_center_map),
                 onClick = {
                     moved = null
                     onCenter?.invoke()

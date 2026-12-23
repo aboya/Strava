@@ -18,7 +18,7 @@ data class ResultRow(
     val estimated: Boolean = false
 ) {
     val values get() = listOfNotNull(details.ifBlank { null }, pulse?.let { "$it bpm" },
-        watts?.let { if (estimated) "≈ $it Вт" else "$it Вт" }).joinToString("    ")
+        watts?.let { if (estimated) localized(ModelText.WATTS_ESTIMATED, it) else localized(ModelText.WATTS_VALUE, it) }).joinToString("    ")
     val awarded get() = rank != null || crown || note.isNotEmpty()
 
     fun withMeasurements(streams: SegmentStreams): ResultRow {
@@ -113,9 +113,9 @@ object ResultParser {
                 "    " + duration(seconds * 1000 / (end - start)) + " /km" else ""
             val rank = ranks[e.text("id")]
             val note = when (rank) {
-                1 -> "Личный рекорд"
-                2 -> "2-й результат за всё время"
-                3 -> "3-й результат за всё время"
+                1 -> localized(ModelText.PERSONAL_RECORD)
+                2 -> localized(ModelText.SECOND_ALL_TIME)
+                3 -> localized(ModelText.THIRD_ALL_TIME)
                 else -> ""
             }
             ResultRow(name, duration(seconds) + pace, rank, note = note, range = range, watts = watts)

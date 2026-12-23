@@ -37,7 +37,7 @@ data class MapSegment(
                 val athlete = e.obj("athlete")
                 val person = athlete?.id("id")?.let {
                     val name = listOf(athlete.text("firstName"), athlete.text("lastName")).joinToString(" ").trim()
-                    Person(it, name.ifBlank { "Спортсмен" }, athlete.text("profileImageUrl").ifEmpty { null })
+                    Person(it, name.ifBlank { localized(ModelText.ATHLETE) }, athlete.text("profileImageUrl").ifEmpty { null })
                 }
                 return SegmentEffort(e.id("segmentEffortId") ?: e.id("id") ?: return null,
                     e.obj("timing")?.number("elapsedTime")?.takeIf { it > 0 } ?: return null,
@@ -54,7 +54,7 @@ data class MapSegment(
             val personal = p.personalRecord(meters) ?: initial?.record
                 ?: initial?.rows?.firstOrNull { viewer != null && it.person?.id == viewer }
             return MapSegment(route, p.text("totalAthletes").toIntOrNull(), p.text("totalEfforts").toIntOrNull(),
-                points, p.text("isStarred").toBooleanStrictOrNull(), leader, if (kom != null) "KOM" else "Лидер",
+                points, p.text("isStarred").toBooleanStrictOrNull(), leader, if (kom != null) "KOM" else localized(ModelText.LEADER),
                 meters, metrics?.number("avgGrade"), metrics?.number("elevGain"),
                 personal, viewer, personal != null || initial?.personalRank != null ||
                     (p.text("athleteEffortCount").toIntOrNull() ?: 0) > 0,

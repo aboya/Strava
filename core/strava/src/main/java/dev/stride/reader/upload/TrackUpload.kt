@@ -5,8 +5,10 @@ import dev.stride.reader.asObj
 import dev.stride.reader.field
 import dev.stride.reader.int
 import dev.stride.reader.id
+import dev.stride.reader.localized
 import dev.stride.reader.obj
 import com.google.gson.JsonParser
+import dev.stride.reader.strava.R
 import okhttp3.MultipartBody
 import okhttp3.RequestBody
 import org.jsoup.Jsoup
@@ -57,25 +59,25 @@ object TrackUploadParser {
     fun parseProgressResponse(json: String): TrackUploadProgress = parseFirstEntry(json)
 
     fun formatFailure(entry: TrackUploadProgress): String {
-        if (entry.workflow == "empty") return "Файл трека пустой"
+        if (entry.workflow == "empty") return localized(R.string.site_track_file_empty)
         val dupName = entry.duplicateName?.takeIf { it.isNotBlank() }
         val err = entry.error?.takeIf { it.isNotBlank() }
         return when {
             dupName != null && err != null -> "$err ($dupName)"
-            dupName != null -> "Дубликат тренировки: $dupName"
+            dupName != null -> localized(R.string.site_workout_duplicate, dupName)
             err != null -> err
-            else -> "Ошибка обработки файла на Strava"
+            else -> localized(R.string.site_file_processing_error)
         }
     }
 
     private fun parseFirstEntry(json: String): TrackUploadProgress {
         val array = JsonParser.parseString(json).asList
-            ?: throw TrackUploadException("Некорректный ответ сервера загрузки")
+            ?: throw TrackUploadException(localized(R.string.site_upload_bad_response))
         val item = array.firstOrNull().asObj
-            ?: throw TrackUploadException("Пустой ответ сервера загрузки")
+            ?: throw TrackUploadException(localized(R.string.site_upload_empty_response))
 
         val uploadId = item.field("id_str") ?: item.field("id")
-            ?: throw TrackUploadException("Сервер не вернул ID загрузки")
+            ?: throw TrackUploadException(localized(R.string.site_upload_id_missing))
         val workflow = item.field("workflow").orEmpty()
         val progress = item.int("progress")?.coerceIn(0, 100) ?: 0
         val error = item.field("error")

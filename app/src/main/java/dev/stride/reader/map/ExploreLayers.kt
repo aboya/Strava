@@ -19,11 +19,13 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.stride.reader.*
+import dev.stride.reader.R
 import dev.stride.reader.feed.FeedStore
 import dev.stride.reader.workout.remotePhoto
 import kotlinx.coroutines.CancellationException
@@ -235,10 +237,10 @@ internal fun BoxScope.ExploreLayers(browser: MapBrowser, camera: Camera, width: 
     val heatError = heat.any { it.second.failed }
     val loading = results.any { it.data == null && !it.failed }
     val message = when {
-        failed -> "Объекты не загружены · Повторить"
-        heatError -> "Тепловая карта недоступна · Повторить"
-        tooFar && mode != ExploreMode.NONE -> "Приблизьте карту"
-        saved == null && !loading && lines.isEmpty() && mode != ExploreMode.NONE -> "В этой области ничего не найдено"
+        failed -> stringResource(R.string.map_objects_failed_retry)
+        heatError -> stringResource(R.string.heatmap_failed_retry)
+        tooFar && mode != ExploreMode.NONE -> stringResource(R.string.zoom_in_map)
+        saved == null && !loading && lines.isEmpty() && mode != ExploreMode.NONE -> stringResource(R.string.area_empty)
         else -> null
     }
     if (loading || heat.any { it.second.data == null && !it.second.failed }) {

@@ -28,12 +28,12 @@ data class Failure(
     val reason: String? = null
 ) {
     val message: String get() = when (kind) {
-        FailureKind.LOGIN -> "Требуется вход"
+        FailureKind.LOGIN -> localized(ModelText.LOGIN_REQUIRED)
         FailureKind.HTTP -> "HTTP $status"
-        FailureKind.NETWORK -> "Ошибка сети"
-        FailureKind.MARKUP -> "Strava изменила страницу" + (parser?.let { " ($it)" } ?: "")
-        FailureKind.REJECTED -> "Strava не приняла изменения"
-        FailureKind.UNKNOWN -> "Неизвестный формат данных"
+        FailureKind.NETWORK -> localized(ModelText.NETWORK_ERROR)
+        FailureKind.MARKUP -> localized(ModelText.PAGE_CHANGED) + (parser?.let { " ($it)" } ?: "")
+        FailureKind.REJECTED -> localized(ModelText.CHANGES_REJECTED)
+        FailureKind.UNKNOWN -> localized(ModelText.UNKNOWN_FORMAT)
     }
 
     // Probe output: kinds and names only, no response text.

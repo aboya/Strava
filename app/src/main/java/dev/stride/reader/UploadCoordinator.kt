@@ -18,7 +18,7 @@ internal class UploadCoordinator(private val store: FeedStore, private val nav: 
                                  private val snackbar: SnackbarHostState, private val scope: CoroutineScope,
                                  private val uploads: TrackUploadState) {
     operator fun get(key: String) = uploads[key]
-    val status get() = uploads.current?.let { "Загрузка ${it.name} (${it.progress}%)…" }
+    val status get() = uploads.current?.let { localized(R.string.uploading_file, it.name, it.progress) }
 
     fun start(appContext: Context, uri: Uri) {
         scope.launch { upload(UploadFile.picked(appContext, uri)) }
@@ -39,7 +39,7 @@ internal class UploadCoordinator(private val store: FeedStore, private val nav: 
             return
         } catch (_: Exception) {
             val failed = uploads[file.key] as? UploadUiState.Failed ?: return
-            val action = if (failed.canCheckAgain) "Проверить ещё раз" else null
+            val action = if (failed.canCheckAgain) localized(R.string.check_again) else null
             if (snackbar.showSnackbar(failed.message, actionLabel = action, duration = SnackbarDuration.Long)
                 == SnackbarResult.ActionPerformed && failed.canCheckAgain) {
                 scope.launch { upload(file, failed) }
@@ -47,9 +47,9 @@ internal class UploadCoordinator(private val store: FeedStore, private val nav: 
             return
         }
         val label = result.activityName?.takeIf { it.isNotBlank() } ?: "#${result.activityId}"
-        if (snackbar.showSnackbar("Тренировка загружена: $label", actionLabel = "Открыть",
+        if (snackbar.showSnackbar(localized(R.string.workout_uploaded, label), actionLabel = localized(R.string.open),
                 duration = SnackbarDuration.Short) == SnackbarResult.ActionPerformed) {
-            nav.openCreatedActivity(result.activityId, label, Sport.labels[result.activityType] ?: "Тренировка")
+            nav.openCreatedActivity(result.activityId, label, Sport.labels[result.activityType] ?: localized(R.string.workout))
         }
     }
 }

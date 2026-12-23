@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- CompactTextField -->
+    <string name="ui_clear">Очистить</string>
+    <!-- SectionsUi -->
+    <string name="ui_retry_suffix">. Повторить</string>
+    <string name="ui_more_failed">Не удалось загрузить продолжение</string>
+    <string name="ui_rows_skipped">\nНе удалось разобрать записей: %1$s</string>
+    <!-- Theme -->
+    <string name="ui_back">Назад</string>
+    <!-- RouteMap -->
+    <string name="ui_route_map">Карта маршрута</string>
+    <string name="ui_open_full_screen">Открыть на весь экран</string>
+    <string name="ui_retry_map_download">Повторить загрузку карты</string>
+    <string name="ui_lock_rotation">Запретить вращение, север вверх</string>
+    <string name="ui_allow_rotation">Разрешить вращение карты</string>
+    <string name="ui_show_whole_route">Показать весь маршрут</string>
+    <string name="ui_center_map">Центрировать карту</string>
+</resources>

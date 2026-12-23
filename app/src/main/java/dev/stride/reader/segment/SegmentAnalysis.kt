@@ -29,6 +29,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -41,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import dev.stride.reader.*
+import dev.stride.reader.R
 import dev.stride.reader.map.MapTiles
 import dev.stride.reader.activity.ActivityApi
 import dev.stride.reader.athlete.Avatar
@@ -210,7 +212,7 @@ internal fun SegmentAnalysis(state: AnalysisState, attempts: List<Attempt>, curr
             if (base != null) {
                 AnalysisGraph(base, gap, state, inlineMap, hasMapToggle = hasMap)
             } else {
-                Text("Нет доступных измерений на этом отрезке.", Modifier.padding(16.dp), color = Color.LightGray)
+                Text(stringResource(R.string.effort_no_measurements), Modifier.padding(16.dp), color = Color.LightGray)
             }
             if (history != null && !history.incomplete) BoardStatus(history, false)
             if (loading) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
@@ -246,17 +248,17 @@ internal fun SegmentAnalysis(state: AnalysisState, attempts: List<Attempt>, curr
                 }
             }
             if (attempts.size < 2 && (complete || state.order != null)) Text(when {
-                state.order != null -> "Добавьте попытку для сравнения."
-                current.start == null -> "Для сравнения не хватает даты прохождения."
-                history?.incomplete == true -> "В доступной истории нет более раннего результата."
-                else -> "Более ранних личных результатов нет."
+                state.order != null -> stringResource(R.string.add_attempt_hint)
+                current.start == null -> stringResource(R.string.compare_date_missing)
+                history?.incomplete == true -> stringResource(R.string.compare_no_earlier)
+                else -> stringResource(R.string.compare_no_earlier_own)
             }, Modifier.padding(horizontal = 16.dp, vertical = 6.dp), fontSize = 13.sp, lineHeight = 17.sp, color = Color.LightGray)
             if (attempts.size > 1) {
                 HorizontalDivider()
                 if (base != null) gap.interpolate(base.meters * fraction)?.let {
-                    Difference(if (attempts.size > 2) "В выбранной точке, 1 и 2" else "В выбранной точке", it)
+                    Difference(if (attempts.size > 2) stringResource(R.string.at_point_1_2) else stringResource(R.string.at_point), it)
                 }
-                if (attempts.size == 2) Difference("На финише", attempts[0].effort.seconds - attempts[1].effort.seconds)
+                if (attempts.size == 2) Difference(stringResource(R.string.at_finish), attempts[0].effort.seconds - attempts[1].effort.seconds)
             }
             Spacer(Modifier.height(20.dp))
         }
@@ -277,7 +279,7 @@ internal fun SegmentAnalysis(state: AnalysisState, attempts: List<Attempt>, curr
     }
     details?.let { attempt ->
         AttemptDialog(attempt, page.workout.sport, demo, { details = null },
-            heading = if (segmentId == null) "На забеге" else "На сегменте") { open(attempt) }
+            heading = if (segmentId == null) stringResource(R.string.on_run) else stringResource(R.string.on_segment)) { open(attempt) }
     }
 }
 
@@ -286,9 +288,9 @@ private fun Difference(label: String, delta: Double) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
         Text(label, Modifier.weight(1f), fontSize = 14.sp)
         val value = when {
-            abs(delta) < .05 -> "Одинаково"
-            delta < 0 -> "Быстрее на ${gapAmount(delta)}"
-            else -> "Медленнее на ${gapAmount(delta)}"
+            abs(delta) < .05 -> stringResource(R.string.equal)
+            delta < 0 -> stringResource(R.string.faster_by, gapAmount(delta))
+            else -> stringResource(R.string.slower_by, gapAmount(delta))
         }
         Text(value, fontSize = 14.sp, color = gapColor(delta))
     }
@@ -321,9 +323,9 @@ private fun ComparisonLine(attempt: Attempt, first: Boolean, time: Double?, trac
     Box(modifier.fillMaxWidth().shadow(if (lifted) 10.dp else 0.dp).onSizeChanged { width = it.width }
         .semantics {
             customActions = listOfNotNull(
-                up?.let { CustomAccessibilityAction("Поднять выше") { it(); true } },
-                down?.let { CustomAccessibilityAction("Опустить ниже") { it(); true } },
-                if (removable) CustomAccessibilityAction("Убрать из сравнения") { onRemove(); true } else null)
+                up?.let { CustomAccessibilityAction(localized(R.string.move_up)) { it(); true } },
+                down?.let { CustomAccessibilityAction(localized(R.string.move_down)) { it(); true } },
+                if (removable) CustomAccessibilityAction(localized(R.string.remove_from_comparison)) { onRemove(); true } else null)
         }
         .pointerInput(Unit) {
             fun end() {
@@ -356,17 +358,17 @@ private fun ComparisonLine(attempt: Attempt, first: Boolean, time: Double?, trac
                 horizontalArrangement = if (swipe.value > 0) Arrangement.Start else Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Default.Delete, null, tint = Color.White)
-                Text("Убрать", Modifier.padding(start = 6.dp), color = Color.White, fontSize = 14.sp)
+                Text(stringResource(R.string.remove), Modifier.padding(start = 6.dp), color = Color.White, fontSize = 14.sp)
             }
         }
         Row(Modifier.fillMaxWidth().offset { IntOffset(swipe.value.roundToInt(), 0) }
             .background(if (lifted) Color(0xFF262624) else surface)
-            .clickable(onClickLabel = "Заменить попытку") {
+            .clickable(onClickLabel = stringResource(R.string.replace_attempt)) {
                 if (SystemClock.uptimeMillis() - released > 300) replace()
             }
             .padding(vertical = 2.8.dp, horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             AttemptAvatar(attempt, first, 40, Modifier.clip(CircleShape)
-                .clickable(onClickLabel = "Детали тренировки", onClick = details))
+                .clickable(onClickLabel = stringResource(R.string.workout_details), onClick = details))
             Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     AthleteName(attempt.label, 14.sp, Modifier.weight(1f, fill = false), weight = FontWeight.SemiBold)
@@ -399,19 +401,19 @@ private fun ComparisonLine(attempt: Attempt, first: Boolean, time: Double?, trac
                     }, fontSize = 13.sp, lineHeight = 16.sp, color = gapColor(delta))
                 }
                 if (add != null) Box(Modifier.padding(top = 2.dp).size(24.dp).clip(CircleShape).background(Orange)
-                    .clickable(onClickLabel = "Добавить попытку", onClick = add), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Default.Add, "Добавить попытку", Modifier.size(18.dp), tint = Color.Black)
+                    .clickable(onClickLabel = stringResource(R.string.add_attempt), onClick = add), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Default.Add, stringResource(R.string.add_attempt), Modifier.size(18.dp), tint = Color.Black)
                 }
             }
         }
     }
 }
 
-private fun gapAmount(delta: Double) = if (abs(delta) < 60) gapSeconds(delta) + " с" else duration(abs(delta))
+private fun gapAmount(delta: Double) = if (abs(delta) < 60) gapSeconds(delta) + localized(R.string.seconds_suffix) else duration(abs(delta))
 
 @Composable
 internal fun AttemptDialog(attempt: Attempt, sport: String, demo: Boolean,
-                          dismiss: () -> Unit, heading: String = "На сегменте", open: () -> Unit) {
+                          dismiss: () -> Unit, heading: String = stringResource(R.string.on_segment), open: () -> Unit) {
     val account = LocalAccount.current
     val row = attempt.effort
     var workout by remember(row.id) { mutableStateOf<Workout?>(null) }
@@ -434,9 +436,9 @@ internal fun AttemptDialog(attempt: Attempt, sport: String, demo: Boolean,
             TextButton({
                 dismiss()
                 open()
-            }) { Text("Открыть тренировку", color = Orange) }
+            }) { Text(stringResource(R.string.open_workout), color = Orange) }
         },
-        dismissButton = { TextButton(dismiss) { Text("Закрыть") } },
+        dismissButton = { TextButton(dismiss) { Text(stringResource(R.string.close)) } },
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 AttemptAvatar(attempt, false, 40)
@@ -457,17 +459,17 @@ internal fun AttemptDialog(attempt: Attempt, sport: String, demo: Boolean,
                         Spacer(Modifier.height(8.dp))
                         for (metric in item.metrics) DialogValue(metric.label, metric.value)
                     }
-                    failed -> Text("Не удалось загрузить тренировку.", color = Color.LightGray)
+                    failed -> Text(stringResource(R.string.workout_load_failed), color = Color.LightGray)
                     !demo -> LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
                 }
                 HorizontalDivider(Modifier.padding(vertical = 10.dp))
                 Text(heading, fontSize = 13.sp, color = Color.LightGray)
-                DialogValue("Дата", row.day)
-                DialogValue("Время", row.time)
-                DialogValue("Темп", row.pace)
-                row.pulse?.let { DialogValue("Пульс", "$it bpm") }
-                row.watts?.let { DialogValue("Мощность", "$it W") }
-                row.rank?.let { if (!attempt.mine) DialogValue("Место", it.toString()) }
+                DialogValue(stringResource(R.string.date), row.day)
+                DialogValue(stringResource(R.string.time), row.time)
+                DialogValue(stringResource(R.string.pace), row.pace)
+                row.pulse?.let { DialogValue(stringResource(R.string.heart_rate), "$it bpm") }
+                row.watts?.let { DialogValue(stringResource(R.string.power), "$it W") }
+                row.rank?.let { if (!attempt.mine) DialogValue(stringResource(R.string.place), it.toString()) }
             }
         })
 }
@@ -505,10 +507,10 @@ private fun AnalysisGraph(
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 12.dp, end = 12.dp, bottom = 3.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             @Composable fun toggle(chart: Chart, label: String, color: Color) = Toggle(label, color, shown(chart)) { state.toggle(chart) }
-            if (trace.height.isNotEmpty()) toggle(Chart.TERRAIN, "Рельеф", terrain)
-            if (trace.pace.isNotEmpty()) toggle(Chart.PACE, "Темп", blue)
-            if (trace.heart.isNotEmpty()) toggle(Chart.HEART, "Пульс", red)
-            if (trace.power.isNotEmpty()) toggle(Chart.POWER, if (trace.estimated) "≈ Вт" else "Мощность", violet)
+            if (trace.height.isNotEmpty()) toggle(Chart.TERRAIN, stringResource(R.string.terrain), terrain)
+            if (trace.pace.isNotEmpty()) toggle(Chart.PACE, stringResource(R.string.pace), blue)
+            if (trace.heart.isNotEmpty()) toggle(Chart.HEART, stringResource(R.string.heart_rate), red)
+            if (trace.power.isNotEmpty()) toggle(Chart.POWER, if (trace.estimated) stringResource(R.string.watts_estimated) else stringResource(R.string.power), violet)
             if (gap.isNotEmpty()) toggle(Chart.DIFF, "Diff", ahead)
             if (hasMapToggle) toggle(Chart.MAP, "Map", Orange)
         }
@@ -527,7 +529,7 @@ private fun AnalysisGraph(
                         delta < 0 -> "−" + gapSeconds(delta)
                         else -> "+" + gapSeconds(delta)
                     }
-                    Plot(gap, trace.meters, fraction, gapColor(delta), label, "сек", isGap = true)
+                    Plot(gap, trace.meters, fraction, gapColor(delta), label, stringResource(R.string.seconds_unit), isGap = true)
                 }
                 if (trace.height.isNotEmpty() && shown(Chart.TERRAIN)) Plot(trace.height, trace.meters, fraction, terrain,
                     trace.grade(at)?.let { String.format(Locale.ROOT, "%.1f", it) } ?: "—", "%")
@@ -541,7 +543,7 @@ private fun AnalysisGraph(
             layout(slider.width, (slider.height - 8.dp.roundToPx()).coerceAtLeast(0)) { slider.place(0, 0) }
         }) {
             Slider(fraction, onValueChange = change, modifier = Modifier.fillMaxWidth().padding(start = 44.dp, end = 6.dp)
-                .semantics { contentDescription = "Положение на сегменте" },
+                .semantics { contentDescription = localized(R.string.segment_position) },
                 colors = SliderDefaults.colors(thumbColor = Orange, activeTrackColor = Orange, inactiveTrackColor = Color.DarkGray))
             Text(String.format(Locale.ROOT, "%.2f / %.2f km", at / 1000, trace.meters / 1000),
                 Modifier.align(Alignment.TopCenter).padding(start = 38.dp), fontSize = 11.sp, lineHeight = 12.sp,

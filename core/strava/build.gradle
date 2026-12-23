@@ -42,4 +42,5 @@ dependencies {
     implementation 'com.vpncore:vpn-vless'
     implementation 'com.vpncore:vpn-vless-sub'
     testImplementation 'junit:junit:4.13.2'
+    testImplementation testFixtures(project(':core:model'))
 }

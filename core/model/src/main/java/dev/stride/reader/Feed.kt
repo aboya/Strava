@@ -93,8 +93,10 @@ data class Workout(
     }
 }
 
-enum class FeedType(val wire: String, val label: String) {
-    MINE("my_activity", "Я"), FOLLOWING("following", "Подписки")
+enum class FeedType(val wire: String, private val labelText: ModelText) {
+    MINE("my_activity", ModelText.ME), FOLLOWING("following", ModelText.FOLLOWING);
+
+    val label get() = localized(labelText)
 }
 
 // cursorData of an entry. A larger rank is higher in the feed. updated_at is in seconds.
@@ -174,10 +176,13 @@ object FeedParser {
     private val tags = Regex("<[^>]+>")
     val labels = MetricLabel.site
 
+    private val minutes = Regex("""(\d)m\b""")
+    private val seconds = Regex("""(\d)s\b""")
+
     // Times come as "1h 5m" or "30s", with the letter next to the digit. Meters have a space: "123 m".
     private fun metricText(raw: String) = siteUnits(raw.replace(tags, "")
         .replace("&nbsp;", " ").replace("&amp;", "&").trim()
-        .replace(Regex("""(\d)m\b"""), "$1 мин").replace(Regex("""(\d)s\b"""), "$1 с"))
+        .replace(minutes) { localized(ModelText.MINUTES_VALUE, it.groupValues[1]) }.replace(seconds) { localized(ModelText.SECONDS_VALUE, it.groupValues[1]) })
 
     // The initial dashboard comes as HTML. Subsequent pages are JSON.
     // Never execute the scripts from a captured page.
@@ -314,9 +319,9 @@ object FeedParser {
             photos = Photo.parseList(media?.get("photoList")),
             id = activity.text("id").takeIf { it.matches(Regex("[0-9]{1,20}")) },
             author = child("athlete").text("athleteName").ifEmpty {
-                if (activity.text("ownedByCurrentAthlete") == "true") "Вы" else "Спортсмен"
+                if (activity.text("ownedByCurrentAthlete") == "true") localized(ModelText.YOU) else localized(ModelText.ATHLETE)
             },
-            title = activity.text("activityName").ifEmpty { if (Sport.of(sport) == Sport.RUN) "Пробежка" else sport },
+            title = activity.text("activityName").ifEmpty { if (Sport.of(sport) == Sport.RUN) localized(ModelText.RUN_TITLE) else sport },
             sport = sport,
             date = child("timeAndLocation").text("displayDateAtTime").ifEmpty {
                 child("timeAndLocation").text("displayDate")

@@ -107,6 +107,15 @@ internal suspend fun refactorProbe(dir: File): Map<String, Any?> = coroutineScop
         writes.attempt { }
         mapOf(
             // Another sign-in starts with nothing of the previous one.
+            "texts" to ModelText.entries.count { localized(it, 1, 2).isNotBlank() },
+            // 10 m a second, the packet of the third second is lost and comes with the fourth: 40.
+            "wheelDistanceM" to WheelDistance().run {
+                listOf(10.0, 10.0, null, 20.0).sumOf { wheel ->
+                    add(SensorSnapshot(bikeDistanceDeltaM = wheel))
+                    step(10.0).also { taken(10.0) }
+                }.toInt()
+            },
+            "textSpaces" to localized(ModelText.AGO).startsWith(" "),
             "freshAccount" to AccountSession(cookies).run { avatars["42"] == null && client.csrf.known == null && facts.get("42") == null },
             "keptConfirmedEdit" to kept, "staleAccountRejected" to rejected,
             "stackRestored" to (restored.nav.layers.size == 4 && (restored.nav.layers.last() as? Layer.Discussion)?.item?.id == card.id &&

@@ -43,10 +43,12 @@ import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.stride.reader.*
+import dev.stride.reader.R
 import dev.stride.reader.activity.ActivityApi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -75,7 +77,7 @@ internal fun remotePhoto(url: String, edge: Int): ImageBitmap? {
 @Composable
 internal fun FeedMedia(item: Workout, demo: Boolean, open: (Int) -> Unit, expand: (() -> Unit)? = null) {
     // With expand, a tap on the map opens it full screen instead of the activity details.
-    val tap = if (expand == null) Modifier else Modifier.clickable(onClickLabel = "Открыть карту", onClick = expand)
+    val tap = if (expand == null) Modifier else Modifier.clickable(onClickLabel = stringResource(R.string.open_map), onClick = expand)
     if (item.photos.isEmpty()) return WorkoutMap(item, demo, tap)
     val map = if (demo) item.mine else item.mapUrl != null || item.darkMapUrl != null
     val cfg = LocalConfiguration.current
@@ -112,9 +114,9 @@ internal fun WorkoutGallery(photos: List<Photo>, open: (Int) -> Unit) {
 @Composable
 internal fun MediaTile(photo: Photo, image: ImageBitmap?, index: Int, modifier: Modifier, open: (Int) -> Unit,
                        compact: Boolean = false, overlay: @Composable BoxScope.() -> Unit = {}) {
-    val label = if (photo.video) "Видео" else "Фото"
+    val label = if (photo.video) stringResource(R.string.video) else stringResource(R.string.photo)
     Box(modifier.background(Color(0xFF2A2A28))
-        .clickable(onClickLabel = if (photo.video) "Воспроизвести видео" else "Открыть фото") { open(index) },
+        .clickable(onClickLabel = if (photo.video) stringResource(R.string.play_video) else stringResource(R.string.open_photo)) { open(index) },
         contentAlignment = Alignment.Center) {
         if (image != null) Image(image, "$label ${index + 1}", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         if (photo.video) {
@@ -130,7 +132,7 @@ internal fun MediaTile(photo: Photo, image: ImageBitmap?, index: Int, modifier: 
 @Composable
 internal fun PhotoWorkoutButton(workout: Workout, modifier: Modifier, open: (Workout) -> Unit) {
     IconButton(onClick = { open(workout) }, modifier = modifier.size(48.dp)) {
-        Icon(painterResource(sportIcon(workout.sport)), "Открыть тренировку",
+        Icon(painterResource(sportIcon(workout.sport)), stringResource(R.string.open_workout),
             Modifier.size(32.dp).background(Color.Black.copy(alpha = .7f), CircleShape).padding(6.dp),
             tint = Color.White)
     }
@@ -152,7 +154,7 @@ internal fun PhotoViewer(layer: Layer.Photos, state: TimelineState) {
         Column(Modifier.fillMaxSize()) {
             Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
                 BackButton { if (editing) closeEditor() else state.nav.pop() }
-                Text("${pager.currentPage + 1} из ${photos.size}", Modifier.weight(1f), fontSize = 17.sp)
+                Text(stringResource(R.string.count_of, pager.currentPage + 1, photos.size), Modifier.weight(1f), fontSize = 17.sp)
                 if (!editing) layer.workouts[current.url]?.let(state.workouts::current)?.let { workout ->
                     PhotoWorkoutButton(workout, Modifier, state.nav::openLinkedWorkout)
                 }
@@ -190,11 +192,11 @@ internal fun PhotoViewer(layer: Layer.Photos, state: TimelineState) {
                 } else if (editable || caption.isNotBlank()) {
                     Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, bottom = 8.dp),
                         verticalAlignment = Alignment.CenterVertically) {
-                        Text(caption.ifBlank { "Добавить описание" },
+                        Text(caption.ifBlank { stringResource(R.string.caption_add) },
                             Modifier.weight(1f).heightIn(max = 132.dp).verticalScroll(rememberScrollState()).padding(vertical = 10.dp),
                             color = if (caption.isBlank()) Color.LightGray else Color.White, fontSize = 15.sp, lineHeight = 20.sp)
                         if (editable) IconButton({ editing = true }, enabled = !pager.isScrollInProgress) {
-                            Icon(Icons.Default.Edit, "Изменить описание", Modifier.size(19.dp), tint = Orange)
+                            Icon(Icons.Default.Edit, stringResource(R.string.caption_edit), Modifier.size(19.dp), tint = Orange)
                         }
                     }
                 }
@@ -211,19 +213,19 @@ private fun CaptionEditor(caption: String, saving: Boolean, failed: Boolean, can
     MaterialTheme(colorScheme = WorkoutColors) {
         Surface(color = Color(0xFF1E1E1C)) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)) {
-                if (failed) Text("Не удалось сохранить описание. Повторите попытку.",
+                if (failed) Text(stringResource(R.string.caption_save_failed),
                     Modifier.padding(horizontal = 8.dp), color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    CompactTextField(draft, { draft = it }, "Описание",
+                    CompactTextField(draft, { draft = it }, stringResource(R.string.description),
                         Modifier.weight(1f).focusRequester(focus), maxLines = 5, enabled = !saving,
                         trailing = {
                             IconButton(cancel, enabled = !saving) {
-                                Icon(Icons.Default.Close, "Отменить", Modifier.size(18.dp), tint = Color.LightGray)
+                                Icon(Icons.Default.Close, stringResource(R.string.undo), Modifier.size(18.dp), tint = Color.LightGray)
                             }
                         })
                     if (saving) CircularProgressIndicator(Modifier.padding(14.dp).size(20.dp), color = Orange, strokeWidth = 2.dp)
                     else IconButton({ save(draft) }, enabled = draft != caption) {
-                        Icon(Icons.Default.Check, "Сохранить описание",
+                        Icon(Icons.Default.Check, stringResource(R.string.caption_save),
                             tint = if (draft != caption) Orange else MaterialTheme.colorScheme.outline)
                     }
                 }
@@ -252,7 +254,7 @@ private fun ZoomablePhoto(photo: Photo) {
             return Offset(value.x.coerceIn(-x, x), value.y.coerceIn(-y, y))
         }
         val center = Offset(width / 2, height / 2)
-        Image(image, "Фото", Modifier.fillMaxSize()
+        Image(image, stringResource(R.string.photo), Modifier.fillMaxSize()
             .pointerInput(image) {
                 detectTapGestures(onDoubleTap = { point ->
                     if (scale > 1f) {

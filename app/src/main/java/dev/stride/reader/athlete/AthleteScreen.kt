@@ -1,6 +1,7 @@
 package dev.stride.reader.athlete
 
 import android.content.Intent
+import androidx.annotation.StringRes
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -31,6 +32,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -49,9 +51,11 @@ import dev.stride.reader.workout.remotePhoto
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-private enum class AthleteTab(val title: String) {
-    OVERVIEW("Обзор"), FOLLOWING("Following"), TROPHIES("Трофеи"), SEGMENTS("KOMs / CRs / Top 10"),
-    PHOTOS("Фото"), STATS("Статистика")
+private enum class AthleteTab(@StringRes private val titleText: Int) {
+    OVERVIEW(R.string.overview), FOLLOWING(R.string.mutual_following), TROPHIES(R.string.trophies), SEGMENTS(R.string.top_places),
+    PHOTOS(R.string.photo), STATS(R.string.statistics);
+
+    val title get() = localized(titleText)
 }
 
 @Composable
@@ -72,7 +76,7 @@ private fun <T : Any> LoadTab(name: String, filter: Any, load: suspend () -> T, 
         }
     }
     when {
-        failure != null -> TextButton(onClick = { attempt++ }) { Text("$failure · Повторить") }
+        failure != null -> TextButton(onClick = { attempt++ }) { Text(stringResource(R.string.failure_retry, failure.orEmpty())) }
         value == null -> LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
         else -> key(filter) { content(requireNotNull(value)) }
     }
@@ -84,7 +88,7 @@ internal fun ProfileMenu(value: String, choices: List<String>, choose: (Int) -> 
     Box {
         OutlinedButton(onClick = { expanded = true }, contentPadding = PaddingValues(start = 14.dp, end = 6.dp)) {
             Text(value, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-            Icon(Icons.Default.ArrowDropDown, "Выбрать")
+            Icon(Icons.Default.ArrowDropDown, stringResource(R.string.choose))
         }
         DropdownMenu(expanded, onDismissRequest = { expanded = false },
             modifier = Modifier.heightIn(max = LocalConfiguration.current.screenHeightDp.dp * .8f)) {
@@ -107,7 +111,7 @@ internal fun ProfileSwitch(options: List<String>, selected: Int, icons: Boolean 
                 .background(if (active) Orange else Color.Transparent)
                 .clickable(onClickLabel = label) { change(index) }.heightIn(min = 24.dp),
                 contentAlignment = Alignment.Center) {
-                if (icons && label != "Все") Icon(painterResource(sportIcon(label)), label, Modifier.size(19.dp), tint)
+                if (icons && label != stringResource(R.string.all)) Icon(painterResource(sportIcon(label)), label, Modifier.size(19.dp), tint)
                 else Text(label, color = tint, textAlign = TextAlign.Center, fontSize = 14.sp,
                     lineHeight = 18.sp, fontWeight = FontWeight.Medium)
             }
@@ -157,7 +161,7 @@ internal fun AthleteScreen(layer: Layer.Athlete, state: TimelineState) {
         try {
             context.startActivity(intent)
         } catch (_: android.content.ActivityNotFoundException) {
-            android.widget.Toast.makeText(context, "Не удалось открыть Strava", android.widget.Toast.LENGTH_SHORT).show()
+            android.widget.Toast.makeText(context, localized(R.string.strava_open_error), android.widget.Toast.LENGTH_SHORT).show()
         }
     }
     Overlay {
@@ -172,22 +176,22 @@ internal fun AthleteScreen(layer: Layer.Athlete, state: TimelineState) {
                 AthleteName(info?.name ?: person.name, 19.sp, weight = FontWeight.Bold)
                 state.store.statsFor(person.id)?.let { stats ->
                     val streak = stats.streakWeeks?.let {
-                        val weeks = quantity(it.toLong(), "неделя", "недели", "недель")
-                        if (stats.expired) "$weeks подряд (серия завершена)" else "$weeks подряд"
+                        val weeks = quantity(it.toLong(), stringResource(R.string.week_one), stringResource(R.string.week_few), stringResource(R.string.week_many))
+                        if (stats.expired) stringResource(R.string.streak_ended, weeks) else stringResource(R.string.streak_active, weeks)
                     }
-                    val total = stats.activityCount?.let { quantity(it.toLong(), "тренировка", "тренировки", "тренировок") }
+                    val total = stats.activityCount?.let { quantity(it.toLong(), stringResource(R.string.workout_one), stringResource(R.string.workout_few), stringResource(R.string.workout_many)) }
                     Text(listOfNotNull(streak, total).joinToString(" · "), fontWeight = FontWeight.Medium,
                         fontSize = 13.sp, lineHeight = 17.sp)
                 }
                 val followSubtitle = when (effectiveFollow) {
-                    is FollowStatus.Following -> "Вы подписаны"
-                    is FollowStatus.Requested -> "Запрос отправлен"
+                    is FollowStatus.Following -> stringResource(R.string.subscribed)
+                    is FollowStatus.Requested -> stringResource(R.string.request_sent)
                     FollowStatus.NotFollowing -> null
-                    null -> if (person.following == true) "Вы подписаны" else null
+                    null -> if (person.following == true) stringResource(R.string.subscribed) else null
                 }
                 val subtitle = listOfNotNull(
                     (info?.location ?: person.location).ifBlank { null },
-                    if (person.private) "Закрытый профиль" else followSubtitle
+                    if (person.private) stringResource(R.string.private_profile) else followSubtitle
                 )
                 if (subtitle.isNotEmpty()) Text(subtitle.joinToString(" · "), fontSize = 12.sp,
                     maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -199,9 +203,9 @@ internal fun AthleteScreen(layer: Layer.Athlete, state: TimelineState) {
                 }
                 if (!isOwn && (state.demo || effectiveFollow != null)) {
                     val label = when (effectiveFollow) {
-                        is FollowStatus.Following -> "Отписаться"
-                        is FollowStatus.Requested -> "Отменить запрос"
-                        FollowStatus.NotFollowing, null -> "Подписаться"
+                        is FollowStatus.Following -> stringResource(R.string.unfollow)
+                        is FollowStatus.Requested -> stringResource(R.string.cancel_request)
+                        FollowStatus.NotFollowing, null -> stringResource(R.string.follow)
                     }
                     Box(
                         Modifier
@@ -233,13 +237,13 @@ internal fun AthleteScreen(layer: Layer.Athlete, state: TimelineState) {
                         Modifier
                             .size(34.dp, 40.dp)
                             .clip(CircleShape)
-                            .clickable(onClickLabel = "Поделиться") {
+                            .clickable(onClickLabel = stringResource(R.string.share)) {
                                 launch(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
-                                    .putExtra(Intent.EXTRA_TEXT, person.url), "Поделиться профилем"))
+                                    .putExtra(Intent.EXTRA_TEXT, person.url), localized(R.string.share_profile)))
                             },
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Default.Share, "Поделиться", Modifier.size(22.dp))
+                        Icon(Icons.Default.Share, stringResource(R.string.share), Modifier.size(22.dp))
                     }
                 }
             }
@@ -257,12 +261,12 @@ internal fun AthleteScreen(layer: Layer.Athlete, state: TimelineState) {
                 if (tab == AthleteTab.OVERVIEW) {
                     val workouts = state.store.tabs.flatMap { it.feed?.workouts.orEmpty() }.distinct().filter { it.athleteId == person.id }
                     LazyColumn {
-                        item { ProfileNotice("Демонстрационные тренировки") }
+                        item { ProfileNotice(stringResource(R.string.demo_workouts)) }
                         items(workouts) { workout ->
                             TimelineCard(workout, state) { map -> state.nav.layers += Layer.Detail(workout, mapFirst = map) }
                         }
                     }
-                } else ProfileNotice("Войдите в Strava, чтобы увидеть этот раздел.")
+                } else ProfileNotice(stringResource(R.string.sign_in_for_section))
                 return@Column
             }
             LoadTab("profile", person.id, {
@@ -280,14 +284,14 @@ internal fun AthleteScreen(layer: Layer.Athlete, state: TimelineState) {
                         LaunchedEffect(trophies) { if (trophies.failure == null) trophies.next() }
                         val failure = trophies.failure
                         if (failure != null) TextButton(onClick = { trophies.next() }) {
-                            Text("$failure · Повторить")
+                            Text(stringResource(R.string.failure_retry, failure))
                         } else if (trophies.more) {
                             LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
-                            Text("Загружаем трофеи…", Modifier.padding(12.dp))
+                            Text(stringResource(R.string.trophies_loading), Modifier.padding(12.dp))
                         }
                         val awards = if (trophies.more) profile.recentTrophies else trophies.items
                         if (awards.isNotEmpty()) Trophies(awards, trophyScroll)
-                        else if (!trophies.more) ProfileNotice("Пока нет трофеев.")
+                        else if (!trophies.more) ProfileNotice(stringResource(R.string.trophies_empty))
                     }
                     AthleteTab.FOLLOWING -> ConnectionsTab(profile, people, connections,
                         { connections = it }, state.nav::openAthlete)
@@ -315,7 +319,7 @@ internal fun AthleteScreen(layer: Layer.Athlete, state: TimelineState) {
                                     avatar = profile.info.avatar ?: person.avatar))
                                 val segment = item.segmentId
                                 if (segment == null || effort == null) {
-                                    tabScope.launch { state.snackbar.showSnackbar("Нет данных для открытия прохождения") }
+                                    tabScope.launch { state.snackbar.showSnackbar(localized(R.string.effort_no_data)) }
                                     return
                                 }
                                 state.nav.layers += Layer.ProfileSegment(segment, item.sport, effort,
@@ -334,7 +338,7 @@ internal fun AthleteScreen(layer: Layer.Athlete, state: TimelineState) {
                     }
                     AthleteTab.STATS -> LoadTab("stats", year ?: 0, { account.athletes.stats(person, year) }) { stats ->
                         StatsTab(stats, statsList, statsSport, { statsSport = it }, { year = it }) { id, sportName ->
-                            state.nav.openLinkedWorkout(Workout(id, profile.info.name ?: person.name, "Тренировка",
+                            state.nav.openLinkedWorkout(Workout(id, profile.info.name ?: person.name, localized(R.string.workout),
                                 sportName, "", emptyList(), 0, 0, mine = profile.mine,
                                 avatar = profile.info.avatar ?: person.avatar, athleteId = person.id))
                         }
@@ -372,7 +376,7 @@ private fun TrophyIcon(item: Trophy) {
         when {
             bitmap != null -> Image(bitmap, item.title, Modifier.fillMaxSize())
             failed -> IconButton(onClick = { attempt++ }) {
-                Icon(Icons.Default.Refresh, "Повторить загрузку значка", tint = Orange)
+                Icon(Icons.Default.Refresh, stringResource(R.string.badge_retry), tint = Orange)
             }
             else -> CircularProgressIndicator(Modifier.size(24.dp), color = Orange, strokeWidth = 2.dp)
         }
@@ -398,8 +402,8 @@ private fun Trophies(list: List<Trophy>, scroll: LazyGridState) {
 @Composable
 private fun PhotoGrid(profile: AthleteOverview, workouts: Map<String, Workout>, detail: (Workout) -> Unit, open: (Int) -> Unit) {
     val photos = profile.photos
-    if (photos.isEmpty()) ProfileNotice("Нет доступных фотографий.")
-    if (profile.morePhotos) Text("Последние фото · ${photos.size}", Modifier.padding(10.dp), fontSize = 13.sp)
+    if (photos.isEmpty()) ProfileNotice(stringResource(R.string.photos_empty))
+    if (profile.morePhotos) Text(stringResource(R.string.recent_photos, photos.size), Modifier.padding(10.dp), fontSize = 13.sp)
     LazyVerticalGrid(GridCells.Fixed(3), horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp)) {
         itemsIndexed(photos, key = { _, photo -> photo.url }) { i, photo ->
@@ -432,7 +436,7 @@ private fun StatsTab(stats: List<SportStats>, list: LazyListState,
                 }
                 itemsIndexed(section.rows) { i, metric ->
                     val id = metric.activityId
-                    val action = if (id == null) Modifier else Modifier.clickable(onClickLabel = "Открыть тренировку") {
+                    val action = if (id == null) Modifier else Modifier.clickable(onClickLabel = stringResource(R.string.open_workout)) {
                         open(id, current.sport)
                     }.heightIn(min = 48.dp)
                     Row(Modifier.fillMaxWidth().background(if (i % 2 == 0) Color.White.copy(.05f) else Color.Transparent)

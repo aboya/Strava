@@ -11,11 +11,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.stride.reader.ui.R
 
 val Orange = Color(0xFFFC4C02)
 val ButtonShape = RoundedCornerShape(8.dp)
@@ -31,7 +33,7 @@ fun isCompactLandscape(config: Configuration): Boolean =
 
 @Composable
 fun BackButton(back: () -> Unit) {
-    IconButton(onClick = back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") }
+    IconButton(onClick = back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.ui_back)) }
 }
 
 // Overlays use the dark palette of the workout screen.

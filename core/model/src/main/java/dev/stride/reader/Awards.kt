@@ -57,14 +57,14 @@ fun List<Award>.summary(highlight: Highlight?): List<Award> {
 }
 
 fun Award.label() = when (kind) {
-    AwardKind.CROWN -> "Рекорд сегмента"
-    AwardKind.LEGEND -> "Местная легенда"
-    AwardKind.TROPHY -> rank?.let { "$it место на сегменте" } ?: "Место на сегменте"
+    AwardKind.CROWN -> localized(ModelText.SEGMENT_RECORD)
+    AwardKind.LEGEND -> localized(ModelText.LOCAL_LEGEND)
+    AwardKind.TROPHY -> rank?.let { localized(ModelText.SEGMENT_PLACE, it) } ?: localized(ModelText.SEGMENT_PLACE_UNKNOWN)
     AwardKind.MEDAL -> when (rank) {
-        1 -> "Личный рекорд"
-        2 -> "Второй результат"
-        3 -> "Третий результат"
-        else -> "Лучший результат"
+        1 -> localized(ModelText.PERSONAL_RECORD)
+        2 -> localized(ModelText.SECOND_RESULT)
+        3 -> localized(ModelText.THIRD_RESULT)
+        else -> localized(ModelText.BEST_RESULT)
     }
-    AwardKind.BADGE -> "Достижение"
+    AwardKind.BADGE -> localized(ModelText.ACHIEVEMENT)
 }

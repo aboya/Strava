@@ -5,7 +5,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import dev.stride.reader.*
+import dev.stride.reader.R
 import dev.stride.reader.activity.ActivityApi
 import kotlinx.coroutines.CancellationException
 import kotlin.math.abs
@@ -56,7 +58,7 @@ internal suspend fun Layer.ProfileSegment.againstLeader(board: SegmentPage, view
                                                         personal: suspend () -> SegmentEffort?): Layer.Comparison {
     val leader = board.rows.firstOrNull { it.rank == 1 }
         ?: board.rows.firstOrNull()?.takeIf { it.rank == null }
-        ?: throw ComparisonUnavailable("Результат лидера недоступен")
+        ?: throw ComparisonUnavailable(localized(R.string.leader_result_unavailable))
     // On another athlete's profile only the signed-in viewer's result belongs in the first slot.
     val own = if (mine) {
         // The leaderboard supplies the activity ID but often omits the profile photo.
@@ -66,10 +68,10 @@ internal suspend fun Layer.ProfileSegment.againstLeader(board: SegmentPage, view
             ranked.copy(person = owner)
         } else ranked
     } else board.rows.firstOrNull { viewer != null && it.person?.id == viewer } ?: board.record ?: personal()
-    if (own == null) throw ComparisonUnavailable("Нет доступного личного результата на этом сегменте")
+    if (own == null) throw ComparisonUnavailable(localized(R.string.own_result_missing))
     val pair = withPersonalResult(own, listOf(leader))
     if (pair.isEmpty() || viewer != null && leader.person?.id == viewer) {
-        throw ComparisonUnavailable("Вы уже лидируете на этом сегменте")
+        throw ComparisonUnavailable(localized(R.string.already_leading))
     }
     return Layer.Comparison(segmentId, sport, pair, own.id)
 }
@@ -84,7 +86,7 @@ internal fun LinkedSegmentScreen(layer: Layer.LinkedSegment, timeline: TimelineS
         Overlay {
             TopBar(if (layer is Layer.ProfileSegment && !layer.compare) "Segment" else "Analyze Effort", timeline.nav::pop)
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                if (state.failure != null) TextButton({ state.reload() }) { Text("${state.failure} · Повторить") }
+                if (state.failure != null) TextButton({ state.reload() }) { Text(stringResource(R.string.failure_retry, state.failure.orEmpty())) }
                 else CircularProgressIndicator()
             }
         }

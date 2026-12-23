@@ -28,12 +28,14 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.stride.reader.*
+import dev.stride.reader.R
 import dev.stride.reader.feed.FeedStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -81,7 +83,7 @@ internal fun ClubsScreen(
                     selected = tab == ClubsTab.MINE,
                     onClick = { tab = ClubsTab.MINE },
                     icon = { MyClubsIcon(tab == ClubsTab.MINE) },
-                    label = { Text("Мои клубы") }
+                    label = { Text(stringResource(R.string.my_clubs)) }
                 )
                 NavigationBarItem(
                     selected = tab == ClubsTab.SEARCH,
@@ -89,11 +91,11 @@ internal fun ClubsScreen(
                     icon = {
                         Icon(
                             Icons.Default.Search,
-                            contentDescription = "Поиск клубов",
+                            contentDescription = stringResource(R.string.club_search),
                             tint = if (tab == ClubsTab.SEARCH) Orange else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     },
-                    label = { Text("Поиск") }
+                    label = { Text(stringResource(R.string.search)) }
                 )
             }
         }
@@ -104,7 +106,7 @@ internal fun ClubsScreen(
                 Text("Clubs", Modifier.weight(1f), fontSize = 22.sp, fontWeight = FontWeight.Bold)
                 if (tab == ClubsTab.MINE) {
                     IconButton({ clubs.mine.reload(clear = true) }, enabled = pendingClubId == null) {
-                        Icon(Icons.Default.Refresh, "Обновить")
+                        Icon(Icons.Default.Refresh, stringResource(R.string.refresh))
                     }
                 }
             }
@@ -114,9 +116,9 @@ internal fun ClubsScreen(
                     val list = clubs.mine.value
                     val failure = clubs.mine.failure
                     when {
-                        failure != null -> RetryButton("Не удалось загрузить", failure) { clubs.mine.reload(clear = true) }
+                        failure != null -> RetryButton(stringResource(R.string.load_failed), failure) { clubs.mine.reload(clear = true) }
                         list == null -> CircularProgressIndicator(color = Orange)
-                        list.isEmpty() -> Text("Вы пока не состоите ни в одном клубе",
+                        list.isEmpty() -> Text(stringResource(R.string.my_clubs_empty),
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                         else -> LazyColumn(
                             Modifier.fillMaxSize(),
@@ -126,7 +128,7 @@ internal fun ClubsScreen(
                             items(list, key = { it.id }) { club ->
                                 ClubRow(
                                     club = club,
-                                    actionLabel = "Покинуть",
+                                    actionLabel = stringResource(R.string.leave),
                                     actionOutlined = true,
                                     busy = pendingClubId == club.id,
                                     enabled = pendingClubId == null,
@@ -141,8 +143,8 @@ internal fun ClubsScreen(
                 Column(Modifier.fillMaxSize()) {
                     RoundedSearch(
                         query = clubs.text,
-                        label = "Название клуба",
-                        placeholder = "Название клуба",
+                        label = stringResource(R.string.club_name),
+                        placeholder = stringResource(R.string.club_name),
                         edit = { clubs.text = it }
                     )
                     Row(
@@ -153,8 +155,8 @@ internal fun ClubsScreen(
                         CompactTextField(
                             value = clubs.country,
                             onValueChange = { clubs.country = it },
-                            label = "Страна или город",
-                            placeholder = "Страна (напр. Cyprus)",
+                            label = stringResource(R.string.country_or_city),
+                            placeholder = stringResource(R.string.country_example),
                             modifier = Modifier.weight(1f),
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                             keyboardActions = KeyboardActions(onSearch = { triggerSearch() })
@@ -184,7 +186,7 @@ internal fun ClubsScreen(
                             colors = ButtonDefaults.buttonColors(containerColor = Orange, contentColor = Color.White),
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
                         ) {
-                            Icon(Icons.Default.Search, "Найти", Modifier.size(18.dp))
+                            Icon(Icons.Default.Search, stringResource(R.string.find), Modifier.size(18.dp))
                         }
                     }
 
@@ -193,13 +195,13 @@ internal fun ClubsScreen(
                         val searchFailure = clubs.results.section.failure
                         when {
                             clubs.query == null -> Text(
-                                "Введите название или страну и нажмите поиск",
+                                stringResource(R.string.club_search_hint),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 fontSize = 14.sp
                             )
                             clubs.results.section.loading -> CircularProgressIndicator(color = Orange)
-                            searchFailure != null -> RetryButton("Ошибка поиска", searchFailure) { triggerSearch() }
-                            searchResults.isEmpty() -> Text("Клубы не найдены",
+                            searchFailure != null -> RetryButton(stringResource(R.string.search_failed), searchFailure) { triggerSearch() }
+                            searchResults.isEmpty() -> Text(stringResource(R.string.clubs_not_found),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                             else -> LazyColumn(
                                 state = searchListState,
@@ -209,7 +211,7 @@ internal fun ClubsScreen(
                             ) {
                                 items(searchResults, key = { it.id }) { club ->
                                     val label = when {
-                                        club.canJoin && !club.joined -> "Вступить"
+                                        club.canJoin && !club.joined -> stringResource(R.string.join)
                                         else -> null
                                     }
                                     ClubRow(

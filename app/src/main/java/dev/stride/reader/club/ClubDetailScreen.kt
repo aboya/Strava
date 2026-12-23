@@ -42,6 +42,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -97,7 +98,7 @@ internal fun ClubDetailScreen(
         if (!post.canKudo || post.liked) return
         scope.launch {
             val updated = club.kudo(post)
-            if (updated == null) snackbar.showSnackbar("Не удалось поставить кудос")
+            if (updated == null) snackbar.showSnackbar(localized(R.string.kudos_failed))
         }
     }
 
@@ -110,19 +111,19 @@ internal fun ClubDetailScreen(
                     selected = tab == ClubPageTab.HOME,
                     onClick = { tab = ClubPageTab.HOME },
                     icon = { ClubShieldIcon(tab == ClubPageTab.HOME) },
-                    label = { Text("Клуб") }
+                    label = { Text(stringResource(R.string.club)) }
                 )
                 NavigationBarItem(
                     selected = tab == ClubPageTab.RECENT,
                     onClick = { tab = ClubPageTab.RECENT },
                     icon = { ClubActivityIcon(tab == ClubPageTab.RECENT) },
-                    label = { Text("Тренировки") }
+                    label = { Text(stringResource(R.string.tab_workouts)) }
                 )
                 NavigationBarItem(
                     selected = tab == ClubPageTab.POSTS,
                     onClick = { tab = ClubPageTab.POSTS },
                     icon = { ClubPostsIcon(tab == ClubPageTab.POSTS) },
-                    label = { Text("Посты") }
+                    label = { Text(stringResource(R.string.posts)) }
                 )
             }
         }
@@ -149,7 +150,7 @@ internal fun ClubDetailScreen(
                         val detailFailure = club.detail.failure
                         if (detailFailure != null && detail == null) {
                             item {
-                                RetryButton("Не удалось загрузить описание клуба", detailFailure, Modifier.padding(12.dp)) {
+                                RetryButton(stringResource(R.string.club_description_failed), detailFailure, Modifier.padding(12.dp)) {
                                     club.detail.reload()
                                 }
                             }
@@ -186,7 +187,7 @@ internal fun ClubDetailScreen(
                                     ) {
                                         WeekToggleIcon(Orange)
                                         Text(
-                                            if (club.lastWeek) "Прошлая" else "Эта нед.",
+                                            if (club.lastWeek) stringResource(R.string.week_previous) else stringResource(R.string.week_current),
                                             fontSize = 12.sp,
                                             color = Orange,
                                             fontWeight = FontWeight.SemiBold
@@ -200,7 +201,7 @@ internal fun ClubDetailScreen(
                         when {
                             leaderboardFailure != null -> item {
                                 Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
-                                    RetryButton("Не удалось загрузить рейтинг", leaderboardFailure) { club.leaderboard.reload() }
+                                    RetryButton(stringResource(R.string.ranking_failed), leaderboardFailure) { club.leaderboard.reload() }
                                 }
                             }
                             leaderboard == null -> item {
@@ -210,7 +211,7 @@ internal fun ClubDetailScreen(
                             }
                             leaderboard.isEmpty() -> item {
                                 Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
-                                    Text("Нет результатов за выбранную неделю",
+                                    Text(stringResource(R.string.ranking_empty),
                                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
@@ -246,11 +247,11 @@ internal fun ClubDetailScreen(
                         Column(Modifier.weight(1f)) {
                             Text(club.name, fontSize = 18.sp, fontWeight = FontWeight.Bold,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("Последняя тренировка", fontSize = 12.sp,
+                            Text(stringResource(R.string.recent_workout), fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         IconButton(club.recent::reload) {
-                            Icon(Icons.Default.Refresh, "Обновить")
+                            Icon(Icons.Default.Refresh, stringResource(R.string.refresh))
                         }
                     }
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -258,9 +259,9 @@ internal fun ClubDetailScreen(
                         val failure = club.recent.section.failure
                         when {
                             failure != null && feed == null ->
-                                RetryButton("Не удалось загрузить ленту", failure) { club.recent.section.reload() }
+                                RetryButton(stringResource(R.string.feed_failed), failure) { club.recent.section.reload() }
                             feed == null -> CircularProgressIndicator(color = Orange)
-                            feed.workouts.isEmpty() -> Text("Нет последних тренировок",
+                            feed.workouts.isEmpty() -> Text(stringResource(R.string.recent_workouts_empty),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                             else -> LazyColumn(
                                 state = recentListState,
@@ -296,18 +297,18 @@ internal fun ClubDetailScreen(
                         Column(Modifier.weight(1f)) {
                             Text(club.name, fontSize = 18.sp, fontWeight = FontWeight.Bold,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("Посты", fontSize = 12.sp,
+                            Text(stringResource(R.string.posts), fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         if (club.isAdmin) {
                             TextButton({ showCreatePost = true }) {
                                 Icon(Icons.Default.Add, null, Modifier.size(18.dp), tint = Orange)
                                 Spacer(Modifier.width(4.dp))
-                                Text("Создать пост", color = Orange)
+                                Text(stringResource(R.string.post_create), color = Orange)
                             }
                         }
                         IconButton(club.posts::reload) {
-                            Icon(Icons.Default.Refresh, "Обновить")
+                            Icon(Icons.Default.Refresh, stringResource(R.string.refresh))
                         }
                     }
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -315,9 +316,9 @@ internal fun ClubDetailScreen(
                         val failure = club.posts.section.failure
                         when {
                             failure != null && page == null ->
-                                RetryButton("Не удалось загрузить посты", failure) { club.posts.section.reload() }
+                                RetryButton(stringResource(R.string.posts_failed), failure) { club.posts.section.reload() }
                             page == null -> CircularProgressIndicator(color = Orange)
-                            page.posts.isEmpty() -> Text("Нет постов",
+                            page.posts.isEmpty() -> Text(stringResource(R.string.posts_empty),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                             else -> LazyColumn(
                                 state = postsListState,
@@ -416,7 +417,7 @@ private fun ClubCoverHeader(
                     onClick = back,
                     modifier = Modifier.size(38.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.42f))
                 ) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад", tint = Color.White)
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back), tint = Color.White)
                 }
             }
             Column(
@@ -477,7 +478,7 @@ private fun ClubCoverHeader(
                 onClick = back,
                 modifier = Modifier.size(38.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.42f))
             ) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад", tint = Color.White)
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back), tint = Color.White)
             }
         }
         Column(
@@ -529,9 +530,9 @@ private fun ClubTopThreeColumns(
         Modifier.fillMaxWidth().padding(horizontal = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        LeaderSummaryColumn("Дистанция", byDist, { fmtKm(it.distanceMeters) }, openAthlete, Modifier.weight(1f))
-        LeaderSummaryColumn("Макс.", byBest, { fmtKm(it.bestActivityMeters) }, openAthlete, Modifier.weight(1f))
-        LeaderSummaryColumn("Подъём", byElev, { fmtMeters(it.elevGainMeters) }, openAthlete, Modifier.weight(1f))
+        LeaderSummaryColumn(stringResource(R.string.distance), byDist, { fmtKm(it.distanceMeters) }, openAthlete, Modifier.weight(1f))
+        LeaderSummaryColumn(stringResource(R.string.longest_short), byBest, { fmtKm(it.bestActivityMeters) }, openAthlete, Modifier.weight(1f))
+        LeaderSummaryColumn(stringResource(R.string.climb), byElev, { fmtMeters(it.elevGainMeters) }, openAthlete, Modifier.weight(1f))
     }
 }
 
@@ -600,7 +601,7 @@ private fun LeaderboardSortHeader(
         SortHeaderCell(ClubLeaderboardSort.ELEVATION, active, asc, TextAlign.End, Modifier.width(44.dp), onSelect)
         SortHeaderCell(
             ClubLeaderboardSort.VELOCITY, active, asc, TextAlign.End, Modifier.width(42.dp), onSelect,
-            labelOverride = if (isPace) "Темп" else "Скор."
+            labelOverride = if (isPace) stringResource(R.string.pace) else stringResource(R.string.speed_short)
         )
         SortHeaderCell(ClubLeaderboardSort.ACTIVITIES, active, asc, TextAlign.End, Modifier.width(34.dp), onSelect)
     }
@@ -686,7 +687,7 @@ private fun ClubPostCard(
                         Text(post.authorName, fontWeight = FontWeight.Bold, fontSize = 14.sp,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (post.announcement) {
-                            Text("Важно", fontSize = 10.sp, color = Orange, fontWeight = FontWeight.Bold)
+                            Text(stringResource(R.string.important), fontSize = 10.sp, color = Orange, fontWeight = FontWeight.Bold)
                         }
                     }
                     if (post.date.isNotBlank()) {
@@ -737,7 +738,7 @@ private fun ClubPostCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Icon(painterResource(R.drawable.ic_comments), "Комментарии",
+                    Icon(painterResource(R.drawable.ic_comments), stringResource(R.string.comments),
                         Modifier.size(18.dp), tint = colors.onSurfaceVariant)
                     Text(post.comments.toString(), fontSize = 13.sp, color = colors.onSurfaceVariant)
                 }
@@ -783,25 +784,25 @@ private fun ClubPostDetailOverlay(
     if (confirmDeletePost) {
         AlertDialog(
             onDismissRequest = { confirmDeletePost = false },
-            title = { Text("Удалить пост?") },
+            title = { Text(stringResource(R.string.delete_post_question)) },
             text = { Text(post.title.ifBlank { post.body }.take(120)) },
             confirmButton = {
                 TextButton(enabled = !busy, onClick = {
                     confirmDeletePost = false
                     open.delete(onDeleted)
-                }) { Text("Удалить", color = colors.error) }
+                }) { Text(stringResource(R.string.delete), color = colors.error) }
             },
-            dismissButton = { TextButton(onClick = { confirmDeletePost = false }) { Text("Отмена") } }
+            dismissButton = { TextButton(onClick = { confirmDeletePost = false }) { Text(stringResource(R.string.cancel)) } }
         )
     }
 
     Overlay {
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             BackButton(back)
-            Text("Пост", Modifier.weight(1f), fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Text(stringResource(R.string.post), Modifier.weight(1f), fontSize = 18.sp, fontWeight = FontWeight.Bold)
             if (post.deletable) {
                 IconButton(onClick = { confirmDeletePost = true }, enabled = !busy) {
-                    Icon(Icons.Default.Delete, "Удалить пост", tint = colors.error)
+                    Icon(Icons.Default.Delete, stringResource(R.string.delete_post), tint = colors.error)
                 }
             }
         }
@@ -859,7 +860,7 @@ private fun ClubPostDetailOverlay(
             if (post.thread.isEmpty()) {
                 item {
                     Text(
-                        if (post.comments == 0) "Пока нет комментариев." else "Комментарии: ${post.comments}",
+                        if (post.comments == 0) stringResource(R.string.post_comments_empty) else stringResource(R.string.post_comments_count, post.comments),
                         color = colors.onSurfaceVariant
                     )
                 }
@@ -917,26 +918,26 @@ private fun CreateClubPostDialog(
 
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
-        title = { Text("Создать пост") },
+        title = { Text(stringResource(R.string.post_create)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                CompactTextField(title, { title = it }, "Тема", enabled = !busy)
-                CompactTextField(body, { body = it }, "Текст поста", enabled = !busy, minLines = 3, maxLines = 6)
+                CompactTextField(title, { title = it }, stringResource(R.string.post_title), enabled = !busy)
+                CompactTextField(body, { body = it }, stringResource(R.string.post_text), enabled = !busy, minLines = 3, maxLines = 6)
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
                         onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                         enabled = !busy
                     ) {
-                        Text(if (photoUri == null) "Добавить фото" else "Заменить фото")
+                        Text(if (photoUri == null) stringResource(R.string.add_photo) else stringResource(R.string.replace_photo))
                     }
                     if (photoUri != null) {
                         IconButton(onClick = { photoUri = null }, enabled = !busy) {
-                            Icon(Icons.Default.Close, "Убрать фото")
+                            Icon(Icons.Default.Close, stringResource(R.string.remove_photo))
                         }
                     }
                 }
                 if (photoUri != null) {
-                    Text("Фото выбрано", fontSize = 12.sp, color = Orange)
+                    Text(stringResource(R.string.photo_chosen), fontSize = 12.sp, color = Orange)
                 }
                 post.error?.let { Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.error) }
             }
@@ -951,11 +952,11 @@ private fun CreateClubPostDialog(
                 }
             ) {
                 if (busy) CircularProgressIndicator(Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
-                else Text("Опубликовать")
+                else Text(stringResource(R.string.publish))
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !busy) { Text("Отмена") }
+            TextButton(onClick = onDismiss, enabled = !busy) { Text(stringResource(R.string.cancel)) }
         }
     )
 }
@@ -984,10 +985,10 @@ private fun SmallAvatar(url: String?, name: String, size: androidx.compose.ui.un
 private fun fmtKm(meters: Double, short: Boolean = false): String {
     val km = meters / 1000.0
     val num = String.format(Locale.US, if (km >= 100) "%.0f" else "%.1f", km)
-    return if (short) num else "$num км"
+    return if (short) num else localized(R.string.km_value, num)
 }
 
-private fun fmtMeters(meters: Double): String = "${meters.toInt()} м"
+private fun fmtMeters(meters: Double): String = localized(R.string.meters_value, meters.toInt())
 
 private fun isFootSport(sport: String): Boolean {
     val s = sport.lowercase(Locale.US)

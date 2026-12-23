@@ -60,8 +60,8 @@ object SegmentTiles {
             val id = number("segmentId")?.toLong()?.takeIf { it > 0 } ?: return@mapNotNull null
             val sport = ExploreSport.entries.find { it.segmentType == number("activityType")?.toInt() }
             val lines = geometry?.lines(tile, extent)?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
-            val participants = number("athletesAllTime")?.let { "Спортсменов — $it" }.orEmpty()
-            ExploreLine(id.toString(), tags["name"] as? String ?: "Сегмент", sport?.wire.orEmpty(),
+            val participants = number("athletesAllTime")?.let { localized(ModelText.ATHLETES_COUNT, it) }.orEmpty()
+            ExploreLine(id.toString(), tags["name"] as? String ?: localized(ModelText.SEGMENT), sport?.wire.orEmpty(),
                 number("distance")?.toDouble() ?: 0.0, number("elevGain")?.toDouble(),
                 number("avgGrade")?.toDouble(), participants, lines, segment = true)
         }

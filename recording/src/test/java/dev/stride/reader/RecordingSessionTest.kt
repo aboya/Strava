@@ -50,7 +50,8 @@ class RecordingSessionTest {
             return OpenedRecording(copy.handle, copy.writer, copy.previous.sport, copy.previous, listOf(source) + replaces)
         }
         override fun latest() = dir.listFiles().orEmpty().maxByOrNull { it.lastModified() }?.let { FitFileRef(it.name, null, it, it.length(), 0) }
-        override fun finish(raw: FitFileRef, endMs: Long, activeMs: Long, smoothFrom: Int, count: Int, replaces: List<FitFileRef>): FitSummary {
+        override fun finish(raw: FitFileRef, endMs: Long, activeMs: Long, smoothFrom: Int, count: Int, replaces: List<FitFileRef>,
+                            track: RawTrack?): FitSummary {
             if (failFinish) throw IOException("disk")
             return copies.finish(raw, endMs, activeMs, smoothFrom, count, replaces.lastOrNull())
                 .also { replaces.dropLast(1).forEach(copies::retire) }

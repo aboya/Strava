@@ -26,11 +26,13 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.stride.reader.*
+import dev.stride.reader.R
 import dev.stride.reader.athlete.Avatar
 import dev.stride.reader.athlete.remoteThumbnail
 import dev.stride.reader.feed.AthleteName
@@ -85,7 +87,7 @@ internal fun ChallengeLeaderboardScreen(
                         lineHeight = 22.sp
                     )
                     IconButton(board.board::reload) {
-                        Icon(Icons.Default.Refresh, "Обновить")
+                        Icon(Icons.Default.Refresh, stringResource(R.string.refresh))
                     }
                 }
 
@@ -100,9 +102,9 @@ internal fun ChallengeLeaderboardScreen(
                         val totalSize = page.size
                         val rankText = when {
                             viewerPlace != null && totalSize > 0 ->
-                                "Ваше место ${formatCount(viewerPlace)} из ${formatCount(totalSize)}"
-                            totalSize > 0 -> "Участников: ${formatCount(totalSize)}"
-                            else -> "Нет участников"
+                                stringResource(R.string.your_place, formatCount(viewerPlace), formatCount(totalSize))
+                            totalSize > 0 -> stringResource(R.string.participants_count, formatCount(totalSize))
+                            else -> stringResource(R.string.participants_empty)
                         }
                         Text(
                             rankText,
@@ -142,7 +144,7 @@ internal fun ChallengeLeaderboardScreen(
                                 )
                             }
                             LeaderboardFilter.FOLLOWING -> Text(
-                                "Подписки",
+                                stringResource(R.string.tab_following),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = Orange
@@ -155,11 +157,11 @@ internal fun ChallengeLeaderboardScreen(
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     val list = page?.entries
                     when {
-                        failure != null -> RetryButton("Не удалось загрузить", failure) { board.board.section.reload() }
+                        failure != null -> RetryButton(stringResource(R.string.load_failed), failure) { board.board.section.reload() }
                         list == null -> CircularProgressIndicator(color = Orange)
                         list.isEmpty() -> Text(
-                            if (board.noClubsJoined) "Вы не состоите ни в одном клубе"
-                            else "Нет участников"
+                            if (board.noClubsJoined) stringResource(R.string.no_clubs_joined)
+                            else stringResource(R.string.participants_empty)
                         )
                         else -> LazyColumn(
                             state = listState,
@@ -276,7 +278,7 @@ private fun LeaderboardRow(entry: LeaderboardEntry, onClick: () -> Unit) {
         }
         Avatar(entry.name.ifBlank { "?" }, entry.avatar.ifBlank { null }, Modifier.size(36.dp).clip(CircleShape))
         Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
-            AthleteName(entry.name.ifBlank { "Спортсмен" }, 15.sp, maxLines = 2)
+            AthleteName(entry.name.ifBlank { stringResource(R.string.athlete) }, 15.sp, maxLines = 2)
             if (entry.location.isNotBlank()) {
                 Text(
                     entry.location,
@@ -529,13 +531,13 @@ private fun CountryPickerDialog(
     }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Страна") },
+        title = { Text(stringResource(R.string.country)) },
         text = {
             Column(Modifier.fillMaxWidth().heightIn(max = 380.dp)) {
                 RoundedSearch(
                     query = query,
-                    label = "Поиск страны",
-                    placeholder = "Поиск страны",
+                    label = stringResource(R.string.country_search),
+                    placeholder = stringResource(R.string.country_search),
                     modifier = Modifier.fillMaxWidth()
                 ) { query = it }
                 Spacer(Modifier.height(6.dp))
@@ -567,7 +569,7 @@ private fun CountryPickerDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Закрыть") }
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.close)) }
         }
     )
 }

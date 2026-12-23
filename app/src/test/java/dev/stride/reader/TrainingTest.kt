@@ -1,12 +1,16 @@
 package dev.stride.reader
 
+import dev.stride.reader.settings.FavoriteSports
+import dev.stride.reader.training.CalendarState
 import dev.stride.reader.training.TrainingResults
 import dev.stride.reader.training.TrainingState
+import dev.stride.reader.training.journalNote
 import dev.stride.reader.workout.FaceLayout
 import dev.stride.reader.workout.faceLayout
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.Assert.*
 import org.junit.Test
+import java.time.YearMonth
 
 class TrainingTest {
     @Test fun rawValuesSurviveDisplayRoundingAndInvalidNeighbors() {
@@ -33,6 +37,59 @@ class TrainingTest {
         assertFalse(cropped.rawDistance || cropped.rawElevation)
         // A fresh raw row wins over an older one.
         assertEquals(905.0, card.stats.mergePage(ActivityStats(905.0, rawDistance = true)).distanceMeters!!, 0.001)
+    }
+
+    // 2026-12-01 00:10, 2026-11-30 23:50 and 08:00 of the same day by the athlete's clock.
+    private val december = """{"page":1,"perPage":3,"total":3,"models":[
+        {"id":1,"sport_type":"Run","start_date_local_raw":1796083800,"distance_raw":10000,"moving_time_raw":3000,"elevation_gain_raw":54.6},
+        {"id":2,"sport_type":"Ride","start_date_local_raw":1796082600,"distance_raw":30000,"moving_time_raw":3600,"elevation_gain_raw":0},
+        {"id":3,"sport_type":"Yoga","start_date_local_raw":1796025600,"moving_time_raw":1800}]}"""
+
+    @Test fun journalStartsAMonthOnceAndOnlyByDate() {
+        val results = TrainingResults(TrainingFilter())
+        results.append(TrainingPage.parse(december, 1))
+        assertEquals(listOf("2026-12-01", "2026-11-30", "2026-11-30"), results.rows.map { results.date(it).toString() })
+        assertEquals(listOf("2026-12", "2026-11", "null"), results.rows.indices.map { results.monthStart(it).toString() })
+        val longest = TrainingResults(TrainingFilter(order = TrainingOrder.DISTANCE))
+        longest.append(TrainingPage.parse(december, 1))
+        assertTrue(longest.rows.indices.all { longest.monthStart(it) == null })
+    }
+
+    @Test fun journalNoteFollowsTheSport() {
+        val rows = TrainingPage.parse(december, 1).rows
+        assertEquals("5:00 /км · ↑ 55 м", journalNote(rows[0]))
+        assertEquals("30.0 км/ч", journalNote(rows[1]))
+        assertEquals(rows[2].sport, journalNote(rows[2]))
+    }
+
+    @Test fun favoriteSportsShortenListsButKeepTheChosenValue() {
+        var stored = setOf("Run", "Swim")
+        val sports = FavoriteSports(stored) { stored = it }
+        val options = listOf("Run", "Ride", "Swim", "Walk")
+        assertEquals(listOf("Run", "Swim"), sports.of(options, "Run"))
+        assertEquals(listOf("Run", "Swim", "Walk"), sports.of(options, "Walk", null))
+        // Nothing in common with the list: it would be empty.
+        assertEquals(listOf("Golf"), sports.of(listOf("Golf")))
+        sports.save(emptySet())
+        assertEquals(options, sports.of(options))
+        assertTrue(stored.isEmpty())
+    }
+
+    @Test fun calendarOpensAMonthFromTheYearAndGoesHome() {
+        val calendar = CalendarState(offline = true)
+        assertFalse(calendar.monthOpen)
+        calendar.open(YearMonth.of(2025, 12))
+        assertTrue(calendar.monthOpen)
+        calendar.move(1)
+        assertEquals(YearMonth.of(2026, 1), calendar.month)
+        // The year view then shows the year of that month.
+        calendar.closeMonth()
+        assertEquals(2026, calendar.month.year)
+        assertFalse(calendar.monthOpen)
+        calendar.open(YearMonth.of(2020, 5))
+        calendar.home()
+        assertFalse(calendar.monthOpen)
+        assertEquals(YearMonth.now(), calendar.month)
     }
 
     @Test fun serverSearchKeepsTheSameFiltersAcrossPages() {

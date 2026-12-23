@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -40,7 +41,7 @@ internal fun NotificationBell(state: TimelineState) {
     LoadOnce("notifications", state) { state.notifications.check() }
     IconButton(onClick = { visible = true }) {
         Box {
-            Icon(Icons.Default.Notifications, "Уведомления")
+            Icon(Icons.Default.Notifications, stringResource(R.string.notifications))
             if (state.notifications.unread) {
                 Box(
                     Modifier
@@ -67,7 +68,7 @@ internal fun NotificationBell(state: TimelineState) {
         }) { item ->
             val id = item.activityId ?: return@NotificationDialog
             visible = false
-            state.nav.openLinkedWorkout(Workout.ref(id, title = "Тренировка"),
+            state.nav.openLinkedWorkout(Workout.ref(id, title = localized(R.string.workout)),
                 openComments = item.opensComments)
         }
     }
@@ -105,20 +106,20 @@ private fun NotificationDialog(store: FeedStore, onLoaded: suspend (List<FeedNot
                 Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.Notifications, null, tint = Orange)
-                    Text("Уведомления", Modifier.weight(1f).padding(start = 10.dp), fontSize = 20.sp,
+                    Text(stringResource(R.string.notifications), Modifier.weight(1f).padding(start = 10.dp), fontSize = 20.sp,
                         fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    IconButton(onClick = close) { Icon(Icons.Default.Close, "Закрыть") }
+                    IconButton(onClick = close) { Icon(Icons.Default.Close, stringResource(R.string.close)) }
                 }
                 HorizontalDivider()
                 val list = notifications
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     when {
                         failed -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text("Не удалось загрузить уведомления")
-                            TextButton(onClick = { attempt++ }) { Text("Повторить") }
+                            Text(stringResource(R.string.notifications_failed))
+                            TextButton(onClick = { attempt++ }) { Text(stringResource(R.string.retry)) }
                         }
                         list == null -> CircularProgressIndicator(color = Orange)
-                        list.isEmpty() -> Text("Пока нет уведомлений", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        list.isEmpty() -> Text(stringResource(R.string.notifications_empty), color = MaterialTheme.colorScheme.onSurfaceVariant)
                         else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 12.dp)) {
                             itemsIndexed(list) { index, item ->
                                 if (index > 0) HorizontalDivider(Modifier.padding(start = 68.dp, end = 16.dp))
@@ -137,7 +138,7 @@ private fun NotificationRow(item: FeedNotification, profile: Person?, openProfil
     val colors = MaterialTheme.colorScheme
     val link = item.activityId
     val action = if (link == null) Modifier else Modifier.clickable(
-        onClickLabel = if (item.opensComments) "Открыть комментарии" else "Открыть тренировку"
+        onClickLabel = if (item.opensComments) stringResource(R.string.open_comments) else stringResource(R.string.open_workout)
     ) { open(item) }
     Row(Modifier.fillMaxWidth().then(if (item.unread) Modifier.background(Orange.copy(alpha = .09f)) else Modifier)
         .then(action).padding(horizontal = 14.dp, vertical = 14.dp)) {
@@ -147,7 +148,7 @@ private fun NotificationRow(item: FeedNotification, profile: Person?, openProfil
                 fontWeight = FontWeight.SemiBold)
             if (item.text.isNotBlank()) Text(item.text, fontSize = 14.sp, lineHeight = 19.sp)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (item.unread) Text("Новое", color = colors.primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                if (item.unread) Text(stringResource(R.string.new_mark), color = colors.primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 if (item.date.isNotBlank()) Text(item.date, color = colors.onSurfaceVariant, fontSize = 12.sp)
             }
         }
@@ -160,7 +161,7 @@ private fun NotificationRow(item: FeedNotification, profile: Person?, openProfil
 private fun NotificationIcon(item: FeedNotification, profile: Person?, openProfile: (Person) -> Unit) {
     val photo = remoteThumbnail(item.icon)
     val colors = MaterialTheme.colorScheme
-    val action = if (profile == null) Modifier else Modifier.clickable(onClickLabel = "Открыть профиль") { openProfile(profile) }
+    val action = if (profile == null) Modifier else Modifier.clickable(onClickLabel = stringResource(R.string.open_profile)) { openProfile(profile) }
     Box(Modifier.size(42.dp).clip(CircleShape).background(colors.secondaryContainer).then(action),
         contentAlignment = Alignment.Center) {
         if (photo != null) Image(photo, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)

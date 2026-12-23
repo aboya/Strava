@@ -3,6 +3,7 @@ package dev.stride.reader
 import org.junit.Assert.*
 import org.junit.Test
 import java.time.LocalDate
+import java.time.YearMonth
 
 class CalendarTest {
     // Shape of flows_navigation record 546, names and ids changed, most days left out.
@@ -32,6 +33,23 @@ class CalendarTest {
             "," + month("мар", 2026, """"3":{"activities":[{"id":2,"name":"b","type":"Run"}]}"""))
         // 2026 has no 29 February: that day is dropped, the rest stays.
         assertEquals(listOf(LocalDate.of(2026, 3, 3)), CalendarParser.parse(html, 2026)!!.days.keys.toList())
+    }
+
+    @Test fun yearTotalsCountDaysStreaksAndRaces() {
+        fun entry(id: Int) = CalendarEntry("$id", "x", "Бег")
+        val year = CalendarYear(2026, mapOf(
+            LocalDate.of(2026, 3, 2) to listOf(entry(5)),
+            LocalDate.of(2026, 1, 31) to listOf(entry(1), entry(2)),
+            LocalDate.of(2026, 2, 1) to listOf(entry(3)),
+            LocalDate.of(2026, 2, 2) to listOf(entry(4)),
+            LocalDate.of(2026, 2, 3) to emptyList(),
+            LocalDate.of(2026, 2, 4) to listOf(entry(6)))).marked(setOf("2", "4"))
+        assertEquals(5, year.activeDays)
+        // The streak crosses the end of January and stops at the empty day.
+        assertEquals(3, year.longestStreak)
+        assertEquals(2, year.races)
+        assertEquals(3, year.month(YearMonth.of(2026, 2)).values.sumOf { it.size })
+        assertEquals(0, CalendarYear(2026, emptyMap()).longestStreak)
     }
 
     @Test fun otherPagesAreRejected() {

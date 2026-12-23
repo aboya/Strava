@@ -1,15 +1,12 @@
 package dev.stride.reader.training
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
@@ -18,22 +15,24 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.stride.reader.*
+import dev.stride.reader.R
 import dev.stride.reader.activity.ActivityApi
 import dev.stride.reader.athlete.profileError
+import dev.stride.reader.settings.listMenuHeight
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import java.time.LocalDate
+import java.time.YearMonth
 import java.util.UUID
 
 internal class TrainingResults(val filter: TrainingFilter, val debounce: Boolean = false,
@@ -41,6 +40,7 @@ internal class TrainingResults(val filter: TrainingFilter, val debounce: Boolean
     val searchId = UUID.randomUUID().toString()
     val list = LazyListState()
     private val seen = hashSetOf<String>()
+    private val dates = hashMapOf<String, LocalDate>()
     private var filteredLocally = false
     private val loaded = mutableStateListOf<Workout>()
     val rows by derivedStateOf { workouts.rows(loaded) }
@@ -51,7 +51,20 @@ internal class TrainingResults(val filter: TrainingFilter, val debounce: Boolean
         private set
     var error by mutableStateOf<String?>(null)
 
+    // The day of a row by the athlete's clock. Null for the sample rows.
+    fun date(workout: Workout): LocalDate? = workout.id?.let(dates::get)
+
+    // The month that starts with this row, while the list goes by date.
+    fun monthStart(index: Int): YearMonth? {
+        if (filter.order != TrainingOrder.DATE) return null
+        val month = date(rows[index])?.let(YearMonth::from) ?: return null
+        return month.takeIf { index == 0 || date(rows[index - 1])?.let(YearMonth::from) != month }
+    }
+
     fun append(page: TrainingPage) {
+        page.stats.forEach { stat ->
+            stat.local?.let { dates[stat.id] = LocalDate.ofEpochDay(Math.floorDiv(it, 86_400L)) }
+        }
         val added = page.rows.filter { row -> row.id?.let(seen::add) ?: true }
         loaded.addAll(added)
         filteredLocally = filteredLocally || page.filteredLocally
@@ -120,141 +133,125 @@ internal fun TrainingList(state: TimelineState, compact: Boolean = false, bottom
             if (state.demo) state.sampleTraining(filter) else account.activities.training(filter, searchId, page)
         }
     }
-    if (compact) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            RoundedSearch(filter.keywords, "Поиск тренировок", "Поиск тренировок", modifier = Modifier.weight(1f).padding(start = 12.dp)) {
-                training.apply(filter.copy(keywords = it))
-            }
-            Box(Modifier.widthIn(max = 280.dp)) {
-                TrainingSort(filter) { order ->
-                    focus.clearFocus()
-                    training.apply(filter.sortedBy(order))
-                }
-            }
-        }
-    } else {
-        RoundedSearch(filter.keywords, "Поиск тренировок", "Поиск тренировок") {
-            training.apply(filter.copy(keywords = it))
-        }
+    val filters: @Composable () -> Unit = {
         TrainingFilters(filter, training.options ?: TrainingOptions()) {
             focus.clearFocus()
             training.apply(it)
         }
+    }
+    val sort: @Composable () -> Unit = {
         TrainingSort(filter) { order ->
             focus.clearFocus()
             training.apply(filter.sortedBy(order))
         }
     }
+    if (compact) {
+        Row(Modifier.fillMaxWidth().padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            RoundedSearch(filter.keywords, stringResource(R.string.workouts_search), stringResource(R.string.workouts_search), modifier = Modifier.weight(1f).padding(start = 12.dp)) {
+                training.apply(filter.copy(keywords = it))
+            }
+            sort()
+        }
+    } else {
+        RoundedSearch(filter.keywords, stringResource(R.string.workouts_search), stringResource(R.string.workouts_search)) {
+            training.apply(filter.copy(keywords = it))
+        }
+        filters()
+    }
     if (training.optionsFailed) TextButton(onClick = { training.optionsFailed = false }) {
-        Text("Не все фильтры загружены · Повторить")
+        Text(stringResource(R.string.filters_failed_retry))
     }
     val colors = MaterialTheme.colorScheme
-    LazyColumn(Modifier.fillMaxSize().background(colors.surfaceVariant.copy(alpha = .38f)),
-        state = results.list, verticalArrangement = Arrangement.spacedBy(6.dp),
-        contentPadding = PaddingValues(start = 8.dp, top = 8.dp, end = 8.dp, bottom = if (bottomBar) 84.dp else 16.dp)) {
-        if (compact) item(key = "filters") {
-            TrainingFilters(filter, training.options ?: TrainingOptions()) {
-                focus.clearFocus()
-                training.apply(it)
+    if (!compact) {
+        // The month of the first visible row stays above the list.
+        val month by remember(results) {
+            derivedStateOf {
+                results.rows.getOrNull(results.list.firstVisibleItemIndex)?.takeIf { filter.order == TrainingOrder.DATE }
+                    ?.let(results::date)?.let(YearMonth::from)
             }
         }
-        itemsIndexed(results.rows, key = { i, workout -> workout.id ?: "sample-$i" }) { _, workout ->
-            TrainingCard(workout) {
-                focus.clearFocus()
-                state.nav.openWorkout(workout)
+        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(month?.let(::monthTitle) ?: stringResource(R.string.workouts_all), Modifier.weight(1f),
+                fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            sort()
+        }
+        HorizontalDivider(color = colors.outlineVariant)
+    }
+    LazyColumn(Modifier.fillMaxSize(), state = results.list,
+        contentPadding = PaddingValues(bottom = if (bottomBar) 84.dp else 16.dp)) {
+        if (compact) item(key = "filters") { filters() }
+        itemsIndexed(results.rows, key = { i, workout -> workout.id ?: "sample-$i" }) { i, workout ->
+            val start = results.monthStart(i)
+            val date = results.date(workout)
+            Column {
+                if (start != null && (i > 0 || compact)) Text(monthTitle(start),
+                    Modifier.padding(start = 16.dp, top = 18.dp, end = 16.dp, bottom = 6.dp), fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                val distance = workout.stat(MetricLabel.DISTANCE).takeIf { (workout.stats.distanceMeters ?: 0.0) > 0 }
+                val time = workout.stats.movingSeconds?.let { duration(it.toDouble()) }
+                val byDate = filter.order == TrainingOrder.DATE
+                JournalRow(date.takeIf { !byDate || i == 0 || results.date(results.rows[i - 1]) != date },
+                    workout.kind?.family ?: SportFamily.OTHER, workout.sport, workout.title, journalNote(workout), workout.race == true,
+                    month = !byDate, value = distance ?: time, extra = time.takeIf { distance != null }) {
+                    focus.clearFocus()
+                    state.nav.openWorkout(workout)
+                }
             }
         }
         item {
             Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
                 when {
-                    results.error != null -> TextButton(onClick = { results.error = null }) { Text("${results.error} · Повторить") }
+                    results.error != null -> TextButton(onClick = { results.error = null }) { Text(stringResource(R.string.failure_retry, results.error.orEmpty())) }
                     results.next != null -> CircularProgressIndicator(Modifier.size(26.dp), color = Orange, strokeWidth = 3.dp)
-                    results.rows.isEmpty() -> Text("Тренировок не найдено", color = colors.onSurfaceVariant)
+                    results.rows.isEmpty() -> Text(stringResource(R.string.workouts_not_found), color = colors.onSurfaceVariant)
                 }
             }
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun TrainingCard(workout: Workout, open: () -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    Surface(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.clickable(onClickLabel = "Открыть тренировку", onClick = open)
-            .padding(horizontal = 14.dp, vertical = 10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Box(Modifier.size(36.dp).background(Orange.copy(alpha = .12f), CircleShape),
-                    contentAlignment = Alignment.Center) {
-                    Icon(painterResource(sportIcon(workout.sport)), null, Modifier.size(21.dp), tint = Orange)
-                }
-                Column(Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(workout.sport, Modifier.weight(1f), fontSize = 13.sp, lineHeight = 17.sp,
-                            color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(workout.date, color = colors.onSurfaceVariant, fontSize = 12.sp, lineHeight = 17.sp)
-                    }
-                    Text(workout.title, fontSize = 17.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold,
-                        maxLines = 2, overflow = TextOverflow.Ellipsis)
-                }
-            }
-            if (workout.metrics.isNotEmpty()) {
-                FlowRow(Modifier.fillMaxWidth().padding(top = 7.dp), maxItemsInEachRow = 3,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    workout.metrics.forEach { metric ->
-                        Column(Modifier.weight(1f).widthIn(min = 80.dp)) {
-                            Text(metric.label, color = colors.onSurfaceVariant, fontSize = 12.sp, lineHeight = 16.sp)
-                            Text(metric.value, fontSize = 17.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
+private fun monthTitle(month: YearMonth) = "${monthNames[month.monthValue - 1]} ${month.year}"
 
 @Composable
 private fun TrainingSort(filter: TrainingFilter, select: (TrainingOrder) -> Unit) {
     val colors = MaterialTheme.colorScheme
-    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
-        val compact = maxWidth.value / LocalDensity.current.fontScale < 340
-        Row(Modifier.fillMaxWidth().background(colors.onSurface.copy(alpha = .06f), RoundedCornerShape(12.dp))
-            .padding(3.dp), verticalAlignment = Alignment.CenterVertically) {
+    var expanded by remember { mutableStateOf(false) }
+    val direction = stringResource(if (filter.ascending) R.string.ascending else R.string.descending)
+    val label = stringResource(R.string.workouts_sort)
+    val arrow = if (filter.ascending) "↑" else "↓"
+    Box {
+        TextButton(onClick = { expanded = true }, contentPadding = PaddingValues(horizontal = 8.dp),
+            modifier = Modifier.semantics { contentDescription = "$label: ${filter.order.label}, $direction" }) {
+            Text("${filter.order.label} $arrow", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = colors.primary)
+        }
+        DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
             TrainingOrder.entries.forEach { order ->
-                val active = filter.order == order
-                val weight = when (order) {
-                    TrainingOrder.DATE -> .8f
-                    TrainingOrder.DISTANCE -> 1.4f
-                    else -> 1f
-                }
-                val button = Modifier.weight(weight).then(if (active) Modifier.semantics {
-                    stateDescription = if (filter.ascending) "По возрастанию" else "По убыванию"
-                } else Modifier)
-                Surface(selected = active, onClick = { select(order) }, modifier = button,
-                    shape = RoundedCornerShape(9.dp),
-                    color = if (active) colors.surface else androidx.compose.ui.graphics.Color.Transparent,
-                    shadowElevation = if (active) 1.dp else 0.dp) {
-                    Row(Modifier.fillMaxWidth().heightIn(min = 34.dp),
-                        horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                        Text(order.label, fontSize = if (compact) 12.sp else 14.sp, lineHeight = 17.sp,
-                            color = if (active) colors.onSurface else colors.onSurfaceVariant,
-                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium)
-                        if (active) Text(if (filter.ascending) "↑" else "↓", color = Orange,
-                            fontSize = if (compact) 13.sp else 16.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
+                val active = order == filter.order
+                // The chosen order again turns the list around.
+                DropdownMenuItem(text = {
+                    Text(order.label, fontWeight = if (active) FontWeight.Bold else null, color = if (active) colors.primary else colors.onSurface)
+                }, trailingIcon = if (active) ({ Text(arrow, color = colors.primary, fontWeight = FontWeight.Bold) }) else null, onClick = {
+                    expanded = false
+                    select(order)
+                })
             }
         }
     }
 }
 
+// A filter in the row under the search. With [menu] it opens a list, otherwise it switches.
 @Composable
-private fun TrainingCheck(label: String, checked: Boolean, change: () -> Unit) {
-    Row(Modifier.toggleable(checked, role = Role.Checkbox, onValueChange = { change() })
-        .heightIn(min = 36.dp).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Checkbox(checked, onCheckedChange = null, colors = CheckboxDefaults.colors(checkedColor = Orange))
-        Text(label, Modifier.padding(start = 4.dp), fontSize = 14.sp, lineHeight = 18.sp,
-            fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Normal)
+private fun TrainingChip(label: String, active: Boolean, menu: Boolean = false, click: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Surface(selected = active, onClick = click, shape = RoundedCornerShape(18.dp),
+        color = if (active) colors.secondaryContainer else colors.surface,
+        contentColor = if (active) colors.primary else colors.onSurface,
+        border = BorderStroke(1.dp, if (active) colors.primary else colors.outlineVariant)) {
+        Row(Modifier.heightIn(min = 36.dp).padding(start = 12.dp, end = if (menu) 8.dp else 12.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(label, Modifier.widthIn(max = 150.dp), fontSize = 14.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (menu) Icon(Icons.Default.KeyboardArrowDown, null, Modifier.size(16.dp))
+        }
     }
 }
 
@@ -263,15 +260,8 @@ private fun <T : Any> TrainingChoices(title: String, options: Map<T, String>, se
     if (options.isEmpty()) return
     var expanded by remember { mutableStateOf(false) }
     Box {
-        Row(Modifier.clickable { expanded = true }.heightIn(min = 36.dp).padding(horizontal = 6.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            Text(options[selected] ?: title, Modifier.widthIn(max = 136.dp), fontSize = 14.sp,
-                maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium,
-                color = if (selected in options) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
-            Icon(Icons.Default.KeyboardArrowDown, null, Modifier.size(16.dp))
-        }
-        val menuHeight = mainMenuMaxHeight(LocalConfiguration.current.screenHeightDp.dp)
-        DropdownMenu(expanded, onDismissRequest = { expanded = false }, modifier = Modifier.heightIn(max = menuHeight)) {
+        TrainingChip(options[selected] ?: title, selected in options, menu = true) { expanded = true }
+        DropdownMenu(expanded, onDismissRequest = { expanded = false }, modifier = Modifier.heightIn(max = listMenuHeight())) {
             options.forEach { (id, label) ->
                 DropdownMenuItem(text = { Text(label) }, leadingIcon = {
                     Checkbox(selected == id, onCheckedChange = null, colors = CheckboxDefaults.colors(checkedColor = Orange))
@@ -286,35 +276,60 @@ private fun <T : Any> TrainingChoices(title: String, options: Map<T, String>, se
 
 @Composable
 private fun TrainingFilters(filter: TrainingFilter, options: TrainingOptions, apply: (TrainingFilter) -> Unit) {
+    val favorites = AppGraph.of(LocalContext.current).sports
+    val shown = favorites.of(options.sports.keys.toList(), filter.effectiveSport)
+    val sports = options.sports.filterKeys(shown::contains)
     val quick = listOf("Run", "Ride")
-    Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             quick.forEach { id ->
-                options.sports[id]?.let { label ->
+                sports[id]?.let { label ->
                     val checked = filter.effectiveSport == id
-                    TrainingCheck(label, checked) {
-                        apply(filter.withSport(if (checked) "" else id, options))
-                    }
+                    TrainingChip(label, checked) { apply(filter.withSport(if (checked) "" else id, options)) }
                 }
             }
-            TrainingChoices("Ещё", options.sports - quick, filter.sport) { apply(filter.withSport(it.orEmpty(), options)) }
-            TrainingChoices("Экипировка", options.gear(filter.sport), filter.gear) { apply(filter.withGear(it, options)) }
+            TrainingChoices(stringResource(R.string.more), sports - quick, filter.sport) { apply(filter.withSport(it.orEmpty(), options)) }
+            TrainingChoices(stringResource(R.string.gear), options.gear(filter.sport), filter.gear) { apply(filter.withGear(it, options)) }
+            TrainingTags(filter, options, apply)
         }
         if (filter.filtered) {
-            IconButton(onClick = { apply(filter.reset()) }, modifier = Modifier.size(36.dp)) {
-                Icon(Icons.Default.Close, "Сбросить фильтры", Modifier.size(18.dp))
+            IconButton(onClick = { apply(filter.reset()) }) {
+                Icon(Icons.Default.Close, stringResource(R.string.reset_filters), Modifier.size(18.dp))
             }
         }
     }
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        options.tags(filter.effectiveSport).forEach { (id, label) ->
-            val selected = id in filter.tags
-            TrainingCheck(label, selected) {
-                apply(filter.copy(tags = if (selected) filter.tags - id else filter.tags + id))
+}
+
+// Several can be chosen at once, so the menu stays open.
+@Composable
+private fun TrainingTags(filter: TrainingFilter, options: TrainingOptions, apply: (TrainingFilter) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    val tags = options.tags(filter.effectiveSport)
+    val hidden = stringResource(R.string.private_plural)
+    val indoor = stringResource(R.string.indoor)
+    val chosen = filter.tags.mapNotNull(tags::get) + listOfNotNull(hidden.takeIf { filter.privateOnly }, indoor.takeIf { filter.indoor })
+    val title = stringResource(R.string.tags)
+    Box {
+        TrainingChip(when (chosen.size) {
+            0 -> title
+            1 -> chosen.single()
+            else -> "$title: ${chosen.size}"
+        }, chosen.isNotEmpty(), menu = true) { expanded = true }
+        DropdownMenu(expanded, onDismissRequest = { expanded = false }, modifier = Modifier.heightIn(max = listMenuHeight())) {
+            tags.forEach { (id, label) ->
+                val selected = id in filter.tags
+                TagItem(label, selected) { apply(filter.copy(tags = if (selected) filter.tags - id else filter.tags + id)) }
             }
+            TagItem(hidden, filter.privateOnly) { apply(filter.copy(privateOnly = !filter.privateOnly)) }
+            TagItem(indoor, filter.indoor) { apply(filter.copy(indoor = !filter.indoor)) }
         }
-        TrainingCheck("Приватные", filter.privateOnly) { apply(filter.copy(privateOnly = !filter.privateOnly)) }
-        TrainingCheck("В помещении", filter.indoor) { apply(filter.copy(indoor = !filter.indoor)) }
     }
+}
+
+@Composable
+private fun TagItem(label: String, checked: Boolean, change: () -> Unit) {
+    DropdownMenuItem(text = { Text(label) }, leadingIcon = {
+        Checkbox(checked, onCheckedChange = null, colors = CheckboxDefaults.colors(checkedColor = Orange))
+    }, onClick = change)
 }

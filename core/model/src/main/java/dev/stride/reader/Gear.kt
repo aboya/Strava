@@ -77,12 +77,12 @@ data class ShoeDraft(
 )
 
 object GearLabels {
-    val bikeFrameTypes = listOf(
-        3 to "Шоссейный",
-        1 to "Горный (MTB)",
-        5 to "Гравийный",
-        2 to "Велокросс",
-        4 to "Разделочный (TT)"
+    val bikeFrameTypes get() = listOf(
+        3 to localized(ModelText.BIKE_ROAD),
+        1 to localized(ModelText.BIKE_MOUNTAIN),
+        5 to localized(ModelText.BIKE_GRAVEL),
+        2 to localized(ModelText.BIKE_CYCLOCROSS),
+        4 to localized(ModelText.BIKE_TIME_TRIAL)
     )
 
     val bikeSports = listOf(
@@ -105,8 +105,8 @@ object GearLabels {
         else listOf(250, 300, 350, 400, 450, 500, 600, 700, 800).map { (it * METERS_PER_MILE).roundToInt() }
 
     fun formatNotificationDistance(meters: Int, metric: Boolean): String =
-        if (metric) "${(meters / 1000.0).roundToInt()} км"
-        else "${(meters / METERS_PER_MILE).roundToInt()} миль"
+        if (metric) localized(ModelText.KM_VALUE, (meters / 1000.0).roundToInt())
+        else localized(ModelText.MILES_COUNT, (meters / METERS_PER_MILE).roundToInt())
 }
 
 object GearParser {
@@ -185,7 +185,7 @@ object GearParser {
             val id = el.text("id").ifBlank { return@mapNotNull null }
             BikeGear(
                 id = id,
-                name = el.text("display_name").ifBlank { "Велосипед #$id" },
+                name = el.text("display_name").ifBlank { localized(ModelText.BIKE_NUMBER, id) },
                 totalDistance = el.text("total_distance").ifBlank { "0" },
                 description = el.text("description"),
                 active = el.flag("active") == true,
@@ -204,7 +204,7 @@ object GearParser {
             val model = el.text("model_name")
             val nickname = el.text("name")
             val displayName = el.text("display_name").ifBlank {
-                listOf(brand, model, nickname).filter { it.isNotBlank() }.joinToString(" ").ifBlank { "Кроссовки #$id" }
+                listOf(brand, model, nickname).filter { it.isNotBlank() }.joinToString(" ").ifBlank { localized(ModelText.SHOES_NUMBER, id) }
             }
             ShoeGear(
                 id = id,

@@ -1,6 +1,8 @@
 package dev.stride.reader.workout
 
+import androidx.annotation.StringRes
 import dev.stride.reader.*
+import dev.stride.reader.R
 import kotlin.math.*
 
 internal data class Axis(val from: Double, val to: Double, val tick: Double)
@@ -22,10 +24,12 @@ internal fun chartAxis(values: List<Double>, average: Double?, scale: Scale): Ax
     return Axis(from, max(from + tick, to), tick)
 }
 
-internal enum class ChartView(val title: String) {
-    KILOMETERS("Столбцы по километрам"),
-    LAPS("Столбцы по кругам устройства"),
-    LINE("Непрерывный график")
+internal enum class ChartView(@StringRes private val titleText: Int) {
+    KILOMETERS(R.string.bars_by_km),
+    LAPS(R.string.bars_by_laps),
+    LINE(R.string.line_chart);
+
+    val title get() = localized(titleText)
 }
 
 internal data class ChartBar(val start: Double, val end: Double, val value: Double?)

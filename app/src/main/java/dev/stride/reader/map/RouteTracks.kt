@@ -21,12 +21,14 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.stride.reader.*
+import dev.stride.reader.R
 import dev.stride.reader.club.sorted
 import dev.stride.reader.workout.Channel
 import dev.stride.reader.workout.heightAt
@@ -61,10 +63,10 @@ private enum class Track(val color: Color) {
 
     // Rides read better as speed. The same button then shows km/h.
     fun label(onFoot: Boolean) = when (this) {
-        PACE -> if (onFoot) "темп" else "скорость"
-        HEART -> "пульс"
-        POWER -> "мощность"
-        HEIGHT -> "высота и набор"
+        PACE -> if (onFoot) localized(R.string.channel_pace) else localized(R.string.channel_speed)
+        HEART -> localized(R.string.channel_heart)
+        POWER -> localized(R.string.channel_power)
+        HEIGHT -> localized(R.string.channel_height)
     }
 }
 
@@ -115,7 +117,7 @@ internal fun RouteTracks(route: Route?, source: MapTiles?, profile: Profile?, on
             for (track in tracks) {
                 val on = track in shown
                 val name = track.label(onFoot)
-                MapButton(if (on) "Скрыть график: $name" else "Показать график: $name",
+                MapButton(if (on) stringResource(R.string.hide_chart, name) else stringResource(R.string.show_chart, name),
                     if (on) track.color else null, onClick = { shown = if (on) shown - track else shown + track }) {
                     TrackIcon(track, if (on) panelInk else track.color)
                 }
@@ -144,8 +146,8 @@ private fun TrackPanel(profile: Profile, tracks: List<Track>, onFoot: Boolean, a
         // The height chart has its own label. Laps give height from the start, not above sea level.
         val height = profile.heightAt(at)?.takeIf { !profile.byLap && Track.HEIGHT !in tracks }
         Text(buildString {
-            append(String.format(Locale.ROOT, "%.2f км из %.2f", at / 1000, total / 1000))
-            if (height != null) append(" · высота ${height.roundToInt()} м")
+            append(stringResource(R.string.km_of_km, String.format(Locale.ROOT, "%.2f", at / 1000), String.format(Locale.ROOT, "%.2f", total / 1000)))
+            if (height != null) append(stringResource(R.string.height_note, height.roundToInt()))
         }, Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp,
             lineHeight = 15.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
     }
@@ -174,14 +176,14 @@ private fun TrackGraph(profile: Profile, track: Track, onFoot: Boolean, at: Doub
     val value = points.interpolate(at)
     val reading = when {
         value == null -> "—"
-        speed -> String.format(Locale.ROOT, "%.1f км/ч", value)
-        track == Track.PACE -> "${duration(value)} /км"
-        track == Track.HEART -> "${value.roundToInt()} уд/мин"
-        track == Track.POWER -> "${value.roundToInt()} Вт"
+        speed -> stringResource(R.string.speed_value, String.format(Locale.ROOT, "%.1f", value))
+        track == Track.PACE -> stringResource(R.string.pace_value, duration(value))
+        track == Track.HEART -> stringResource(R.string.heart_value, value.roundToInt())
+        track == Track.POWER -> stringResource(R.string.power_value, value.roundToInt())
         else -> {
             val climb = gain.interpolate(at)?.roundToInt() ?: 0
-            if (profile.byLap) String.format(Locale.ROOT, "≈ %+d м от старта · ↑ %d м", value.roundToInt(), climb)
-            else "${value.roundToInt()} м · ↑ $climb м"
+            if (profile.byLap) stringResource(R.string.relative_height_climb, String.format(Locale.ROOT, "%+d", value.roundToInt()), climb)
+            else stringResource(R.string.height_climb, value.roundToInt(), climb)
         }
     }
     val inset = 10.dp

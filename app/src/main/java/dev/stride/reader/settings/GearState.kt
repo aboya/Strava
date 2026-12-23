@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import dev.stride.reader.*
+import dev.stride.reader.R
 
 /**
  * The gear lists and their changes without Compose UI. One change runs at a time and the lists are read
@@ -37,8 +38,8 @@ internal class GearState(
         val failure = result.exceptionOrNull()
         if (failure is LoginRequired) return
         notify(when {
-            failure != null -> settingsError(failure, "Не удалось обновить снаряжение")
-            lists.failed -> "$message. Список не обновился (${lists.failure?.message})"
+            failure != null -> settingsError(failure, localized(R.string.gear_refresh_failed))
+            lists.failed -> localized(R.string.gear_list_stale, message, lists.failure?.message)
             else -> message
         })
     }

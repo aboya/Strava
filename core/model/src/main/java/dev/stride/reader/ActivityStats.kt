@@ -5,17 +5,17 @@ import kotlin.math.abs
 // Labels of the summary cells. Parsers name metrics with them and the stats below read them back,
 // so a label is spelled in one place.
 object MetricLabel {
-    const val DISTANCE = "Дистанция"
-    const val PACE = "Темп"
-    const val TIME = "Время"
-    const val ELEVATION = "Набор высоты"
-    const val SPEED = "Скорость"
-    const val MOVING = "В движении"
-    const val ELAPSED = "Общее время"
-    const val CALORIES = "Калории"
-    const val HEART = "Пульс"
-    const val CADENCE = "Каденс"
-    const val POWER = "Мощность"
+    val DISTANCE get() = localized(ModelText.DISTANCE)
+    val PACE get() = localized(ModelText.PACE)
+    val TIME get() = localized(ModelText.TIME)
+    val ELEVATION get() = localized(ModelText.ELEVATION_GAIN)
+    val SPEED get() = localized(ModelText.SPEED)
+    val MOVING get() = localized(ModelText.MOVING_TIME)
+    val ELAPSED get() = localized(ModelText.ELAPSED_TIME)
+    val CALORIES get() = localized(ModelText.CALORIES)
+    val HEART get() = localized(ModelText.HEART_RATE)
+    val CADENCE get() = localized(ModelText.CADENCE)
+    val POWER get() = localized(ModelText.POWER)
     const val GAP = "GAP"
 
     // English labels of the website.
@@ -30,12 +30,20 @@ object MetricLabel {
 
 const val METERS_PER_MILE = 1609.344
 
-private val units = mapOf("km/h" to "км/ч", "mi/h" to "ми/ч", "km" to "км", "mi" to "ми", "ft" to "фт", "m" to "м",
-    "bpm" to "уд/мин")
 private val unit = Regex("""(?<!\p{L})(?:km/h|mi/h|km|mi|ft|m|bpm)(?!\p{L})""")
 
 // Units of the website in Russian, the same for the feed, the lists and the activity page.
-fun siteUnits(value: String) = value.replace(unit) { units.getValue(it.value) }
+fun siteUnits(value: String) = value.replace(unit) {
+    localized(when (it.value) {
+        "km/h" -> ModelText.UNIT_KMH
+        "mi/h" -> ModelText.UNIT_MPH
+        "km" -> ModelText.UNIT_KM
+        "mi" -> ModelText.UNIT_MI
+        "ft" -> ModelText.UNIT_FT
+        "m" -> ModelText.UNIT_M
+        else -> ModelText.UNIT_BPM
+    })
+}
 
 /**
  * The numbers behind the summary cells, read once from their text. Calculations use these,

@@ -6,7 +6,6 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
 import dev.stride.reader.Debug
-import dev.stride.reader.MapPoint
 import dev.stride.reader.optional
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -14,29 +13,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
-
-enum class RecordingPhase { IDLE, RECORDING, PAUSED }
-
-data class RecordingState(
-    val phase: RecordingPhase = RecordingPhase.IDLE,
-    val sport: WorkoutSport = WorkoutSport.RUN,
-    val points: List<FitRecord> = emptyList(),
-    val currentLocation: MapPoint? = null,
-    val compassAzimuthDeg: Float? = null,
-    val hasCompass: Boolean = false,
-    val trackBearingDeg: Float = 0f,
-    val elapsedMs: Long = 0L,
-    val distanceMeters: Double = 0.0,
-    val speedMps: Double = 0.0,
-    val heartRate: Int? = null,
-    val cadence: Int? = null,
-    val power: Int? = null,
-    val temperatureC: Int? = null,
-    val connectedSensors: Set<SensorRole> = emptySet(),
-    val currentFile: FitFileRef? = null,
-    val lastFile: FitFileRef? = null,
-    val error: String? = null
-)
 
 object TrackRecorder {
     private val _state = MutableStateFlow(RecordingState())

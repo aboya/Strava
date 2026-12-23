@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import dev.stride.reader.*
+import dev.stride.reader.R
 import dev.stride.reader.activity.ManualWorkoutDraft
 import dev.stride.reader.activity.ManualWorkoutException
 import dev.stride.reader.activity.ManualWorkoutForm
@@ -32,8 +33,8 @@ internal class ManualWorkoutState(private val api: ManualWorkoutRequests) {
             loadError = when (it) {
                 is LoginRequired -> null
                 is ManualWorkoutException -> it.message
-                is HttpFailure -> "Не удалось загрузить форму Strava (HTTP ${it.status})."
-                else -> "Не удалось загрузить форму ручной тренировки."
+                is HttpFailure -> localized(R.string.strava_form_http, it.status)
+                else -> localized(R.string.manual_form_failed)
             }
         }
     }
@@ -50,9 +51,9 @@ internal class ManualWorkoutState(private val api: ManualWorkoutRequests) {
                 submitError = when (it) {
                     is LoginRequired -> null
                     is ManualWorkoutException -> it.message
-                    is HttpFailure -> if (it.status == 422) "Strava отклонила значения. Проверьте дату, время и дистанцию."
-                        else "Ошибка Strava (HTTP ${it.status})."
-                    else -> "Не удалось создать тренировку. Проверьте подключение."
+                    is HttpFailure -> if (it.status == 422) localized(R.string.manual_values_rejected)
+                        else localized(R.string.strava_error_http, it.status)
+                    else -> localized(R.string.workout_create_failed)
                 }
             }
             return result.getOrNull()

@@ -1,6 +1,7 @@
 package dev.stride.reader.workout
 
 import androidx.activity.compose.BackHandler
+import androidx.annotation.StringRes
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -15,11 +16,13 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.google.gson.JsonObject
 import dev.stride.reader.*
+import dev.stride.reader.R
 import dev.stride.reader.feed.SectionBlock
 import dev.stride.reader.map.rememberTileSource
 import dev.stride.reader.segment.AnalysisState
@@ -45,7 +48,7 @@ internal fun MatchedRunsSummary(matched: MatchedRuns, currentId: String?, open: 
         matched.trendDirection < 0 -> "Trending Slower"
         else -> "Steady Pace"
     }
-    Column(Modifier.clickable(onClickLabel = "Совпадающие забеги", onClick = open)) {
+    Column(Modifier.clickable(onClickLabel = stringResource(R.string.matched_runs), onClick = open)) {
         SectionBlock {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
                 Column(Modifier.padding(end = 14.dp)) {
@@ -134,8 +137,10 @@ internal fun androidx.compose.ui.graphics.drawscope.DrawScope.drawSmoothCurve(
     drawPath(path, color, style = Stroke(widthPx, cap = StrokeCap.Round))
 }
 
-private enum class MatchedView(val title: String) {
-    HISTORY("Matched Runs"), ANALYSIS("Analyze Effort"), PICK("Выбор забега")
+private enum class MatchedView(@StringRes private val titleText: Int) {
+    HISTORY(R.string.matched_runs_tab), ANALYSIS(R.string.analyze_effort), PICK(R.string.run_choice);
+
+    val title get() = localized(titleText)
 }
 
 @Composable
@@ -164,7 +169,7 @@ internal fun MatchedRunsScreen(
         }
         val target = effort.workout(activity.sport, activity.author, activity.avatar, activity.athleteId)
         timeline.nav.openLinkedWorkout(
-            if (demo) target.copy(metrics = listOf(Metric("Время", effort.timeText), Metric("Темп", effort.paceText)))
+            if (demo) target.copy(metrics = listOf(Metric(localized(R.string.time), effort.timeText), Metric(localized(R.string.pace), effort.paceText)))
             else target
         )
     }
@@ -174,8 +179,8 @@ internal fun MatchedRunsScreen(
         val loaded = if (row.id == currentEffort.id) activity else analysis.pages[row.id]?.workout
         val label = loaded?.title?.takeIf { it.isNotBlank() }
             ?: matchedRow?.name?.takeIf { it.isNotBlank() }
-            ?: "Забег"
-        return Attempt(row, label, activity.author.ifBlank { "Вы" }, activity.avatar,
+            ?: localized(R.string.matched_run)
+        return Attempt(row, label, activity.author.ifBlank { localized(R.string.tab_you) }, activity.avatar,
             mine = true, record = row.id == fastestId)
     }
 

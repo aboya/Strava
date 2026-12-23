@@ -7,41 +7,43 @@ enum class SportFamily { RUN, RIDE, WALK, SWIM, OTHER }
  * Strava activity types. [code] is the wire name, [label] the one name the app shows for it.
  * Every code-to-label map in the app comes from here; screens compare [Workout.kind], never labels.
  */
-enum class Sport(val code: String, val label: String, val family: SportFamily) {
-    RUN("Run", "Бег", SportFamily.RUN),
-    TRAIL_RUN("TrailRun", "Трейл", SportFamily.RUN),
-    VIRTUAL_RUN("VirtualRun", "Виртуальный бег", SportFamily.RUN),
-    RIDE("Ride", "Велосипед", SportFamily.RIDE),
-    VIRTUAL_RIDE("VirtualRide", "Велотренажёр", SportFamily.RIDE),
-    MOUNTAIN_BIKE_RIDE("MountainBikeRide", "Горный велосипед", SportFamily.RIDE),
-    GRAVEL_RIDE("GravelRide", "Гравийник", SportFamily.RIDE),
-    E_BIKE_RIDE("EBikeRide", "Электровелосипед", SportFamily.RIDE),
-    E_MOUNTAIN_BIKE_RIDE("EMountainBikeRide", "Электро-МТБ", SportFamily.RIDE),
-    HANDCYCLE("Handcycle", "Хэндбайк", SportFamily.RIDE),
-    VELOMOBILE("Velomobile", "Веломобиль", SportFamily.RIDE),
-    WALK("Walk", "Ходьба", SportFamily.WALK),
-    HIKE("Hike", "Поход", SportFamily.WALK),
-    SWIM("Swim", "Плавание", SportFamily.SWIM),
-    WORKOUT("Workout", "Тренировка", SportFamily.OTHER),
-    KAYAK("Kayak", "Каяк", SportFamily.OTHER),
-    GOLF("Golf", "Гольф", SportFamily.OTHER),
-    SAIL("Sail", "Парусный спорт", SportFamily.OTHER),
-    CANOE("Canoe", "Каноэ", SportFamily.OTHER),
-    ALPINE_SKI("AlpineSki", "Горные лыжи", SportFamily.OTHER),
-    BACKCOUNTRY_SKI("BackcountrySki", "Скитур", SportFamily.OTHER),
-    ICE_SKATE("IceSkate", "Коньки", SportFamily.OTHER),
-    INLINE_SKATE("InlineSkate", "Ролики", SportFamily.OTHER),
-    KITESURF("Kitesurf", "Кайтсёрфинг", SportFamily.OTHER),
-    NORDIC_SKI("NordicSki", "Лыжи", SportFamily.OTHER),
-    ROCK_CLIMBING("RockClimbing", "Скалолазание", SportFamily.OTHER),
-    ROLLER_SKI("RollerSki", "Лыжероллеры", SportFamily.OTHER),
-    ROWING("Rowing", "Гребля", SportFamily.OTHER),
-    SKATEBOARD("Skateboard", "Скейтборд", SportFamily.OTHER),
-    SNOWSHOE("Snowshoe", "Снегоступы", SportFamily.OTHER),
-    STAND_UP_PADDLE("StandUpPaddle", "Сапборд", SportFamily.OTHER),
-    SURFING("Surfing", "Сёрфинг", SportFamily.OTHER),
-    WINDSURF("Windsurf", "Виндсёрфинг", SportFamily.OTHER),
-    WHEELCHAIR("Wheelchair", "Кресло-коляска", SportFamily.OTHER);
+enum class Sport(val code: String, private val labelText: ModelText, val family: SportFamily) {
+    RUN("Run", ModelText.RUN, SportFamily.RUN),
+    TRAIL_RUN("TrailRun", ModelText.TRAIL, SportFamily.RUN),
+    VIRTUAL_RUN("VirtualRun", ModelText.VIRTUAL_RUN, SportFamily.RUN),
+    RIDE("Ride", ModelText.RIDE, SportFamily.RIDE),
+    VIRTUAL_RIDE("VirtualRide", ModelText.VIRTUAL_RIDE, SportFamily.RIDE),
+    MOUNTAIN_BIKE_RIDE("MountainBikeRide", ModelText.MOUNTAIN_BIKE_RIDE, SportFamily.RIDE),
+    GRAVEL_RIDE("GravelRide", ModelText.GRAVEL_RIDE, SportFamily.RIDE),
+    E_BIKE_RIDE("EBikeRide", ModelText.E_BIKE, SportFamily.RIDE),
+    E_MOUNTAIN_BIKE_RIDE("EMountainBikeRide", ModelText.E_MOUNTAIN_BIKE, SportFamily.RIDE),
+    HANDCYCLE("Handcycle", ModelText.HANDCYCLE, SportFamily.RIDE),
+    VELOMOBILE("Velomobile", ModelText.VELOMOBILE, SportFamily.RIDE),
+    WALK("Walk", ModelText.WALK, SportFamily.WALK),
+    HIKE("Hike", ModelText.HIKE, SportFamily.WALK),
+    SWIM("Swim", ModelText.SWIM, SportFamily.SWIM),
+    WORKOUT("Workout", ModelText.WORKOUT, SportFamily.OTHER),
+    KAYAK("Kayak", ModelText.KAYAK, SportFamily.OTHER),
+    GOLF("Golf", ModelText.GOLF, SportFamily.OTHER),
+    SAIL("Sail", ModelText.SAIL, SportFamily.OTHER),
+    CANOE("Canoe", ModelText.CANOE, SportFamily.OTHER),
+    ALPINE_SKI("AlpineSki", ModelText.ALPINE_SKI, SportFamily.OTHER),
+    BACKCOUNTRY_SKI("BackcountrySki", ModelText.BACKCOUNTRY_SKI, SportFamily.OTHER),
+    ICE_SKATE("IceSkate", ModelText.ICE_SKATE, SportFamily.OTHER),
+    INLINE_SKATE("InlineSkate", ModelText.INLINE_SKATE, SportFamily.OTHER),
+    KITESURF("Kitesurf", ModelText.KITESURF, SportFamily.OTHER),
+    NORDIC_SKI("NordicSki", ModelText.NORDIC_SKI, SportFamily.OTHER),
+    ROCK_CLIMBING("RockClimbing", ModelText.ROCK_CLIMBING, SportFamily.OTHER),
+    ROLLER_SKI("RollerSki", ModelText.ROLLER_SKI, SportFamily.OTHER),
+    ROWING("Rowing", ModelText.ROWING, SportFamily.OTHER),
+    SKATEBOARD("Skateboard", ModelText.SKATEBOARD, SportFamily.OTHER),
+    SNOWSHOE("Snowshoe", ModelText.SNOWSHOE, SportFamily.OTHER),
+    STAND_UP_PADDLE("StandUpPaddle", ModelText.STAND_UP_PADDLE, SportFamily.OTHER),
+    SURFING("Surfing", ModelText.SURFING, SportFamily.OTHER),
+    WINDSURF("Windsurf", ModelText.WINDSURF, SportFamily.OTHER),
+    WHEELCHAIR("Wheelchair", ModelText.WHEELCHAIR, SportFamily.OTHER);
+
+    val label get() = localized(labelText)
 
     val running get() = family == SportFamily.RUN
     val riding get() = family == SportFamily.RIDE
@@ -66,7 +68,7 @@ enum class Sport(val code: String, val label: String, val family: SportFamily) {
         fun of(text: String?): Sport? = text?.trim()?.let { byLabel[it] ?: byCode[it] }
 
         // The label for a code, the code itself when Strava sends a type not listed here.
-        fun label(code: String?, fallback: String = "Тренировка"): String =
+        fun label(code: String?, fallback: String = localized(ModelText.WORKOUT)): String =
             fromCode(code)?.label ?: code?.takeIf { it.isNotBlank() } ?: fallback
     }
 }

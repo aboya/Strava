@@ -5,19 +5,21 @@ import com.google.gson.JsonParser
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
 
-enum class ClubSport(val code: String, val label: String) {
-    ALL("all", "Все виды"),
-    CYCLING("cycling", "Велоспорт"),
-    RUNNING("running", "Бег"),
-    TRIATHLON("triathlon", "Триатлон"),
-    HIKING("hiking", "Хайкинг"),
-    WALKING("walking", "Ходьба"),
-    SWIMMING("swimming", "Плавание"),
-    FOOTSPORTS("footsports", "Бег/Ходьба"),
-    EBIKING("ebiking", "Электровелосипед"),
-    VIRTUAL_RIDE("virtual_ride", "Вирт. вело"),
-    VIRTUAL_RUN("virtual_run", "Вирт. бег"),
-    OTHER("other", "Мультиспорт")
+enum class ClubSport(val code: String, private val labelText: ModelText) {
+    ALL("all", ModelText.ALL_SPORTS),
+    CYCLING("cycling", ModelText.CYCLING),
+    RUNNING("running", ModelText.RUN),
+    TRIATHLON("triathlon", ModelText.TRIATHLON),
+    HIKING("hiking", ModelText.HIKING),
+    WALKING("walking", ModelText.WALK),
+    SWIMMING("swimming", ModelText.SWIM),
+    FOOTSPORTS("footsports", ModelText.RUN_WALK),
+    EBIKING("ebiking", ModelText.E_BIKE),
+    VIRTUAL_RIDE("virtual_ride", ModelText.VIRTUAL_RIDE_SHORT),
+    VIRTUAL_RUN("virtual_run", ModelText.VIRTUAL_RUN_SHORT),
+    OTHER("other", ModelText.MULTISPORT);
+
+    val label get() = localized(labelText)
 }
 
 data class ClubSummary(
@@ -80,14 +82,16 @@ data class ClubLeaderboardEntry(
     val velocityMps: Double
 )
 
-enum class ClubLeaderboardSort(val label: String) {
-    DISTANCE("Дист."),
-    BEST_ACTIVITY("Макс."),
-    ELEVATION("Набор"),
-    VELOCITY("Скор."),
-    ACTIVITIES("Трен."),
-    TIME("Время"),
-    NAME("Имя")
+enum class ClubLeaderboardSort(private val labelText: ModelText) {
+    DISTANCE(ModelText.DISTANCE_SHORT),
+    BEST_ACTIVITY(ModelText.LONGEST_SHORT),
+    ELEVATION(ModelText.GAIN),
+    VELOCITY(ModelText.SPEED_SHORT),
+    ACTIVITIES(ModelText.WORKOUTS_SHORT),
+    TIME(ModelText.TIME),
+    NAME(ModelText.NAME);
+
+    val label get() = localized(labelText)
 }
 
 data class MentionEntity(
@@ -269,7 +273,7 @@ object ClubParser {
             val id = o.text("athlete_id_str").ifBlank { o.text("athlete_id") }
             if (id.isBlank()) return@mapNotNull null
             val fullName = listOf(o.text("athlete_firstname"), o.text("athlete_lastname"))
-                .filter { it.isNotBlank() }.joinToString(" ").ifBlank { "Атлет" }
+                .filter { it.isNotBlank() }.joinToString(" ").ifBlank { localized(ModelText.ATHLETE_SHORT) }
             ClubLeaderboardEntry(
                 rank = o.int("rank") ?: 0,
                 athleteId = id,
@@ -352,7 +356,7 @@ object ClubParser {
                 id = id,
                 title = post.text("title"),
                 authorId = post.text("originator_id_str").ifBlank { post.text("originator_id") }.takeIf { it.isNotBlank() },
-                authorName = post.text("originator_name").ifBlank { "Участник" },
+                authorName = post.text("originator_name").ifBlank { localized(ModelText.MEMBER) },
                 authorAvatar = post.text("originator_avatar_url").takeIf { it.startsWith("https://") },
                 date = date,
                 body = text,
@@ -388,7 +392,7 @@ object ClubParser {
                     if (cText.isBlank()) return@let null
                     Comment(
                         id = cid,
-                        author = cAuthor.text("name").ifBlank { "Участник" },
+                        author = cAuthor.text("name").ifBlank { localized(ModelText.MEMBER) },
                         avatar = cAuthor.text("avatarUrl").ifBlank { cAuthor.text("avatar_url") }.ifBlank { null },
                         text = cText,
                         posted = null,

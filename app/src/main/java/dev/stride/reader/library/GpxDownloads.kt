@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import dev.stride.reader.*
+import dev.stride.reader.R
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -41,7 +42,7 @@ internal fun gpxBaseName(title: String): String =
 internal fun rememberGpxExport(denied: (String) -> Unit, save: () -> Unit): () -> Unit {
     val context = LocalContext.current
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) save() else denied("Для сохранения GPX разрешите запись в «Загрузки»")
+        if (granted) save() else denied(localized(R.string.gpx_permission))
     }
     return {
         val permission = android.Manifest.permission.WRITE_EXTERNAL_STORAGE
@@ -135,13 +136,13 @@ internal suspend fun Context.saveAndOpenGpx(title: String, track: GpxTrack): Str
     } catch (e: CancellationException) {
         throw e
     } catch (_: Exception) {
-        return "Не удалось сохранить GPX в «Загрузки»"
+        return localized(R.string.gpx_save_failed)
     }
     return try {
         openGpx(uri)
-        "GPX сохранён в «Загрузки»"
+        localized(R.string.gpx_saved)
     } catch (_: Exception) {
-        "GPX сохранён в «Загрузки». Не удалось открыть файл"
+        localized(R.string.gpx_saved_not_opened)
     }
 }
 
@@ -150,5 +151,5 @@ internal fun Context.openGpx(uri: Uri) {
         setDataAndType(uri, GPX_MIME)
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
-    startActivity(Intent.createChooser(view, "Открыть GPX с помощью"))
+    startActivity(Intent.createChooser(view, localized(R.string.gpx_open_with)))
 }

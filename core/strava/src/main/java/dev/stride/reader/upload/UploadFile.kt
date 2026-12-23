@@ -3,6 +3,8 @@ package dev.stride.reader.upload
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import dev.stride.reader.localized
+import dev.stride.reader.strava.R
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -18,8 +20,8 @@ class UploadFile(val key: String, val name: String, val size: Long, val open: ()
         override fun isOneShot() = true
         override fun writeTo(sink: BufferedSink) {
             val written = open().source().use { sink.writeAll(it) }
-            if (written == 0L) throw TrackUploadException("Файл трека пустой")
-            if (size >= 0 && size != written) throw TrackUploadException("Размер файла изменился")
+            if (written == 0L) throw TrackUploadException(localized(R.string.site_track_file_empty))
+            if (size >= 0 && size != written) throw TrackUploadException(localized(R.string.site_file_size_changed))
         }
     }
 
@@ -38,7 +40,7 @@ class UploadFile(val key: String, val name: String, val size: Long, val open: ()
                 }
             }
             UploadFile(uri.toString(), name, length) {
-                resolver.openInputStream(uri) ?: throw TrackUploadException("Не удалось открыть выбранный файл")
+                resolver.openInputStream(uri) ?: throw TrackUploadException(localized(R.string.site_file_open_failed))
             }
         }
     }

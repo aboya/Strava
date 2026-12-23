@@ -1,6 +1,8 @@
 package dev.stride.reader.record
 
 import android.content.Context
+import androidx.annotation.StringRes
+import dev.stride.reader.localized
 
 const val DEFAULT_GPS_POLL_SECONDS = 1
 const val MIN_GPS_POLL_SECONDS = 1
@@ -9,12 +11,14 @@ const val MAX_GPS_POLL_SECONDS = 60
 fun parseGpsPollSeconds(raw: String): Int? =
     raw.trim().toIntOrNull()?.takeIf { it in MIN_GPS_POLL_SECONDS..MAX_GPS_POLL_SECONDS }
 
-enum class SensorRole(val label: String, val primaryServiceUuid: String) {
-    HEART_RATE("Пульсометр", "0000180d-0000-1000-8000-00805f9b34fb"),
-    BIKE_SPEED("Датчик скорости (вело)", "00001816-0000-1000-8000-00805f9b34fb"),
-    BIKE_POWER_CADENCE("Мощность / каденс (вело)", "00001818-0000-1000-8000-00805f9b34fb"),
-    STRYD("Stryd (бег: мощность и скорость)", "00001814-0000-1000-8000-00805f9b34fb"),
-    TEMPERATURE("Датчик температуры", "0000181a-0000-1000-8000-00805f9b34fb")
+enum class SensorRole(@StringRes private val labelText: Int, val primaryServiceUuid: String) {
+    HEART_RATE(R.string.recording_role_heart, "0000180d-0000-1000-8000-00805f9b34fb"),
+    BIKE_SPEED(R.string.recording_role_bike_speed, "00001816-0000-1000-8000-00805f9b34fb"),
+    BIKE_POWER_CADENCE(R.string.recording_role_bike_power, "00001818-0000-1000-8000-00805f9b34fb"),
+    STRYD(R.string.recording_role_stryd, "00001814-0000-1000-8000-00805f9b34fb"),
+    TEMPERATURE(R.string.recording_role_temperature, "0000181a-0000-1000-8000-00805f9b34fb");
+
+    val label get() = localized(labelText)
 }
 
 data class SavedSensor(

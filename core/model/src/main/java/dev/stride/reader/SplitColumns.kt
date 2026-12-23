@@ -52,10 +52,12 @@ object HeartCost {
 }
 
 // A value that a column of the splits table can show. A tap on the header moves to the next available one.
-enum class SplitValue(val title: String) {
-    TIME("Время"), PACE("Темп"), HEIGHT("Набор и спуск"), HEART("Пульс"), POWER("Мощность"),
-    PER_BEAT("Ватт на удар"), HILL("Ватт на удар с поправкой на уклон"), TEMPERATURE("Температура"),
-    CADENCE("Каденс");
+enum class SplitValue(private val titleText: ModelText) {
+    TIME(ModelText.TIME), PACE(ModelText.PACE), HEIGHT(ModelText.GAIN_AND_LOSS), HEART(ModelText.HEART_RATE), POWER(ModelText.POWER),
+    PER_BEAT(ModelText.WATTS_PER_BEAT), HILL(ModelText.WATTS_PER_BEAT_ADJUSTED), TEMPERATURE(ModelText.TEMPERATURE),
+    CADENCE(ModelText.CADENCE);
+
+    val title get() = localized(titleText)
 
     // Cadence from the streams counts one leg. On foot the table shows steps per minute.
     fun number(split: Split, steps: Boolean = true): Double? = when (this) {

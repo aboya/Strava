@@ -21,10 +21,10 @@ data class FlybyEntry(
             calendarDate(local.toLocalDate()) + " · " + local.format(DateTimeFormatter.ofPattern("HH:mm"))
         }.orEmpty()
         val metrics = buildList {
-            if (meters != null) add(Metric(MetricLabel.DISTANCE, String.format(Locale.getDefault(), "%.2f км", meters / 1000)))
+            if (meters != null) add(Metric(MetricLabel.DISTANCE, localized(ModelText.KM_VALUE, String.format(Locale.getDefault(), "%.2f", meters / 1000))))
             if (elapsed != null) add(Metric(MetricLabel.ELAPSED, duration(elapsed.toDouble())))
         }
-        return Workout(id, name, title.ifBlank { "Тренировка" }, sport, date, metrics, 0, 0,
+        return Workout(id, name, title.ifBlank { localized(ModelText.WORKOUT) }, sport, date, metrics, 0, 0,
             mine = athleteId == ownerId, avatar = avatar, athleteId = athleteId, elapsedSeconds = elapsed)
     }
 }
@@ -36,7 +36,7 @@ fun parseFlybyMatches(body: String, reference: String): List<FlybyEntry> {
     fun entry(activity: JsonObject, match: JsonObject?): FlybyEntry? {
         val id = activity.field("id")?.takeIf(flybyId::matches) ?: return null
         val athlete = activity.field("athleteId")?.takeIf(flybyId::matches) ?: return null
-        val name = athletes?.obj(athlete)?.field("firstName").orEmpty().ifBlank { "Спортсмен" }
+        val name = athletes?.obj(athlete)?.field("firstName").orEmpty().ifBlank { localized(ModelText.ATHLETE) }
         val c = match?.number("correlation")
         val s = match?.number("spatialCorrelation")
         val crossing = c != null && c <= .30 && match.number("closestDistance")?.let { it in 0.0..50.0 } == true

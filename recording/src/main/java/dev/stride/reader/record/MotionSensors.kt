@@ -5,11 +5,11 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
-import kotlin.math.sqrt
+import android.os.SystemClock
 
 /**
  * Compass and motion sensors of a recording. The compass goes to TrackRecorder's state; motion tells
- * TrackFilter whether the phone moves. Gyroscope and barometer are read only for the
+ * TrackFilter whether the phone moves; [turns] go to the smoothing at the end. Gyroscope and barometer are read only for the
  * summaries in the debug log; the samples themselves are written by [ImuLogger].
  */
 class MotionSensors(context: Context) : SensorEventListener {
@@ -20,15 +20,15 @@ class MotionSensors(context: Context) : SensorEventListener {
     private val magSensor: Sensor? = sensorManager.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD)
     private val gyroSensor: Sensor? = if (BuildConfig.DEBUG) sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE) else null
     private val pressureSensor: Sensor? = if (BuildConfig.DEBUG) sensorManager.getDefaultSensor(Sensor.TYPE_PRESSURE) else null
+    private val turnSensor: Sensor? = sensorManager.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
+    val turns = TurnTracker()
     val hasCompass = rotationSensor != null || (accelSensor != null && magSensor != null)
-    private val hasMotionSensor = linearAccelSensor != null || accelSensor != null
+    private val motion = MotionDetector(linear = linearAccelSensor != null, available = linearAccelSensor != null || accelSensor != null)
     val imuTracker = ImuIntervalTracker()
     private val lastAccel = FloatArray(3)
     private val lastMag = FloatArray(3)
     private var hasAccel = false
     private var hasMag = false
-    @Volatile
-    private var lastAccelMotionMs = 0L
 
     // Android delivers at the rate of the fastest listener, and in debug ImuLogger asks for 200 Hz.
     private var lastRotationNs = 0L
@@ -45,6 +45,8 @@ class MotionSensors(context: Context) : SensorEventListener {
     }
 
     fun start() {
+        turns.clear()
+        turnSensor?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
         rotationSensor?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_UI) }
         accelSensor?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL) }
         linearAccelSensor?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL) }
@@ -59,11 +61,9 @@ class MotionSensors(context: Context) : SensorEventListener {
         runCatching { sensorManager.unregisterListener(this) }
     }
 
-    // Null without a motion sensor: the filter then decides by GPS alone.
-    fun moving(nowMs: Long): Boolean? = if (hasMotionSensor) (nowMs - lastAccelMotionMs) <= 2_500L else null
+    fun moving(nowMs: Long): Boolean? = motion.moving(nowMs)
 
-    fun lastMotionAgeMs(nowMs: Long): Long? =
-        if (BuildConfig.DEBUG && lastAccelMotionMs > 0L) (nowMs - lastAccelMotionMs).coerceAtLeast(0L) else null
+    fun lastMotionAgeMs(nowMs: Long): Long? = if (BuildConfig.DEBUG) motion.ageMs(nowMs) else null
 
     fun hardware(): Map<String, Any?> {
         fun sensorMeta(s: Sensor?): Map<String, Any?>? = s?.let {
@@ -99,27 +99,25 @@ class MotionSensors(context: Context) : SensorEventListener {
                 val deg = ((Math.toDegrees(ori[0].toDouble()) + 360.0) % 360.0).toFloat()
                 TrackRecorder.update { it.copy(compassAzimuthDeg = deg, hasCompass = true) }
             }
+            Sensor.TYPE_GAME_ROTATION_VECTOR -> {
+                val q = event.values
+                val x = q[0].toDouble()
+                val y = q[1].toDouble()
+                val z = q[2].toDouble()
+                val at = now - (SystemClock.elapsedRealtimeNanos() - event.timestamp) / 1_000_000L
+                if (q.size > 3) turns.add(at, x, y, z, q[3].toDouble()) else turns.add(at, x, y, z)
+            }
             Sensor.TYPE_LINEAR_ACCELERATION -> {
-                val x = event.values[0]
-                val y = event.values[1]
-                val z = event.values[2]
-                val mag = sqrt(x * x + y * y + z * z)
-                val triggered = mag > 1.1f
-                if (triggered) lastAccelMotionMs = now
-                if (BuildConfig.DEBUG) {
-                    imuTracker.recordLinearAccel(mag, triggered)
-                }
+                val magnitude = MotionDetector.magnitude(event.values)
+                val triggered = motion.linear(magnitude, now)
+                if (BuildConfig.DEBUG) imuTracker.recordLinearAccel(magnitude, triggered)
             }
             Sensor.TYPE_ACCELEROMETER -> {
                 System.arraycopy(event.values, 0, lastAccel, 0, 3)
                 hasAccel = true
-                val mag = sqrt(lastAccel[0] * lastAccel[0] + lastAccel[1] * lastAccel[1] + lastAccel[2] * lastAccel[2])
-                val devFromG = kotlin.math.abs(mag - 9.81f)
-                val triggered = linearAccelSensor == null && devFromG > 1.2f
-                if (triggered) lastAccelMotionMs = now
-                if (BuildConfig.DEBUG) {
-                    imuTracker.recordAccel(devFromG, devFromG > 1.2f)
-                }
+                val deviation = MotionDetector.deviationFromG(lastAccel)
+                val triggered = motion.raw(deviation, now)
+                if (BuildConfig.DEBUG) imuTracker.recordAccel(deviation, triggered)
                 if (rotationSensor == null && hasMag) updateFallbackCompass()
             }
             Sensor.TYPE_MAGNETIC_FIELD -> {
@@ -131,11 +129,7 @@ class MotionSensors(context: Context) : SensorEventListener {
             }
             Sensor.TYPE_GYROSCOPE -> {
                 if (!BuildConfig.DEBUG) return
-                val x = event.values[0]
-                val y = event.values[1]
-                val z = event.values[2]
-                val mag = sqrt(x * x + y * y + z * z)
-                imuTracker.recordGyro(mag)
+                imuTracker.recordGyro(MotionDetector.magnitude(event.values))
             }
             Sensor.TYPE_PRESSURE -> {
                 if (!BuildConfig.DEBUG) return

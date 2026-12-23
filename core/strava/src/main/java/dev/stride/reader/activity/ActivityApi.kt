@@ -4,6 +4,7 @@ import dev.stride.reader.ActivityId
 import dev.stride.reader.MarkupError
 import dev.stride.reader.activityId
 import dev.stride.reader.*
+import dev.stride.reader.strava.R
 import dev.stride.reader.upload.TrackUploadException
 import dev.stride.reader.upload.TrackUploadParser
 import dev.stride.reader.upload.TrackUploadRequests
@@ -222,7 +223,7 @@ class ActivityApi(
                             loaded: (ActivityPage) -> Unit = {}): AttemptPath {
         val page = cached?.takeIf { it.matchSegment(segmentId, reference) != null } ?: run {
             val id = segments.effortActivity(reference)
-            details(reference.workout(id, "Тренировка", mine))
+            details(reference.workout(id, localized(R.string.site_workout), mine))
         }
         avatars.keep(page.workout)
         loaded(page)
@@ -234,7 +235,7 @@ class ActivityApi(
     suspend fun effortGpx(segmentId: String, reference: SegmentEffort, cached: ActivityPage? = null): GpxTrack {
         val page = cached?.takeIf { it.matchSegment(segmentId, reference) != null } ?: run {
             val id = segments.effortActivity(reference)
-            details(reference.workout(id, "Тренировка", false))
+            details(reference.workout(id, localized(R.string.site_workout), false))
         }
         val effort = requireNotNull(page.exportEffort(segmentId, reference))
         val body = streams(page.workout, page.streams, listOf("latlng", "privacy", "time"))
@@ -248,7 +249,7 @@ class ActivityApi(
         }
         return withContext(Dispatchers.Default) {
             TrackUploadParser.parseCsrfToken(html)
-        } ?: throw TrackUploadException("Не удалось получить CSRF-токен для загрузки")
+        } ?: throw TrackUploadException(localized(R.string.site_upload_csrf_missing))
     }
 
     override suspend fun startUpload(file: UploadFile): TrackUploadProgress {
@@ -297,7 +298,7 @@ class ActivityApi(
         }
         if (answer is FormAnswer.Page) throw ManualWorkoutException(
             ManualWorkoutParser.parseFormError(answer.html)
-                ?: "Strava не создала тренировку. Проверьте введённые данные."
+                ?: localized(R.string.site_workout_not_created)
         )
         val target = answer.moved("activity.create") { ManualWorkoutParser.parseRedirectActivityId(it.encodedPath) != null }
         return requireNotNull(ManualWorkoutParser.parseRedirectActivityId(target.encodedPath))

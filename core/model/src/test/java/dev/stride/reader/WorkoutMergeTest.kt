@@ -41,6 +41,18 @@ class WorkoutMergeTest {
         }
     }
 
+    @Test fun openedPageLeavesTheCardItsOwnCells() {
+        val short = card.copy(metrics = listOf(Metric(MetricLabel.DISTANCE, "30.12 км")))
+        val page = card.copy(metrics = short.metrics + Metric("Max Power", "1,035 W") + Metric(MetricLabel.CALORIES, "971"),
+            numbers = ActivityStats(calories = 971))
+        val stored = short.withPage(short, page)
+        assertEquals(short.metrics, stored.metrics)
+        assertEquals(short.metrics, short.withShared(stored).metrics)
+        assertEquals(971, stored.stats.calories)
+        // The page itself still shows everything.
+        assertEquals(page.metrics, page.withShared(stored).metrics)
+    }
+
     @Test fun pageBringsTheDarkMap() {
         assertEquals("dark", card.withPage(card, card.copy(darkMapUrl = "dark")).darkMapUrl)
         assertEquals("dark", card.copy(darkMapUrl = "dark").withPage(card, card).darkMapUrl)

@@ -18,13 +18,16 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
 import dev.stride.reader.CompactTextField
+import dev.stride.reader.R
 import dev.stride.reader.TopBar
+import dev.stride.reader.localized
 
 @Composable
 internal fun SensorsScreen(close: () -> Unit) {
@@ -64,7 +67,7 @@ internal fun SensorsScreen(close: () -> Unit) {
             if (idx >= 0) scanned[idx] = dev else scanned.add(dev)
             scanned.sortWith(compareByDescending<ScannedBleDevice> { it.matchesRole }.thenByDescending { it.rssi })
         }
-        if (!ok) scanError = "Включите Bluetooth для поиска датчиков"
+        if (!ok) scanError = localized(R.string.enable_bluetooth)
     }
 
     var pendingRole by remember { mutableStateOf<SensorRole?>(null) }
@@ -75,7 +78,7 @@ internal fun SensorsScreen(close: () -> Unit) {
             scanningRole = role
             beginScan(role)
         } else if (role != null) {
-            scanError = "Нет разрешения на поиск Bluetooth-устройств"
+            scanError = localized(R.string.bluetooth_denied)
         }
     }
 
@@ -98,7 +101,7 @@ internal fun SensorsScreen(close: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Surface(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-            TopBar("Датчики (BLE)", close) {}
+            TopBar(stringResource(R.string.ble_sensors), close) {}
             HorizontalDivider(color = colors.outlineVariant)
             if (scanError.isNotEmpty()) {
                 Text(scanError, Modifier.padding(16.dp), color = colors.error)
@@ -117,19 +120,19 @@ internal fun SensorsScreen(close: () -> Unit) {
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(role.label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                             Text(
-                                bound?.let { "${it.name} (${it.address})" } ?: "Не выбран",
+                                bound?.let { "${it.name} (${it.address})" } ?: stringResource(R.string.not_chosen),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.onSurfaceVariant
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(onClick = { requestScan(role) }) {
-                                    Text(if (bound == null) "Найти" else "Заменить")
+                                    Text(if (bound == null) stringResource(R.string.find) else stringResource(R.string.replace))
                                 }
                                 if (bound != null) {
                                     TextButton(onClick = {
                                         store.remove(role)
                                         refreshSaved()
-                                    }) { Text("Удалить", color = colors.error) }
+                                    }) { Text(stringResource(R.string.delete), color = colors.error) }
                                 }
                             }
                             if (role == SensorRole.BIKE_SPEED) {
@@ -142,7 +145,7 @@ internal fun SensorsScreen(close: () -> Unit) {
                                             store.setWheelCircumferenceMm(it)
                                         }
                                     },
-                                    label = "Окружность колеса (мм)",
+                                    label = stringResource(R.string.wheel_circumference),
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
                                 )
                             }
@@ -162,12 +165,12 @@ internal fun SensorsScreen(close: () -> Unit) {
                 Column(Modifier.padding(16.dp).fillMaxWidth().heightIn(max = 420.dp)) {
                     Text(role.label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(4.dp))
-                    Text("Выберите BLE-устройство", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                    Text(stringResource(R.string.choose_ble_device), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                     Spacer(Modifier.height(8.dp))
                     LinearProgressIndicator(Modifier.fillMaxWidth())
                     Spacer(Modifier.height(8.dp))
                     if (scanned.isEmpty()) {
-                        Text("Поиск устройств…", Modifier.padding(vertical = 24.dp), color = colors.onSurfaceVariant)
+                        Text(stringResource(R.string.searching_devices), Modifier.padding(vertical = 24.dp), color = colors.onSurfaceVariant)
                     } else {
                         LazyColumn(Modifier.weight(1f, fill = false)) {
                             items(scanned, key = { it.address }) { dev ->
@@ -189,7 +192,7 @@ internal fun SensorsScreen(close: () -> Unit) {
                                         val details = buildList {
                                             add(dev.address)
                                             if (dev.servicesLabel.isNotEmpty()) add(dev.servicesLabel)
-                                            else if (dev.matchesRole) add("совместим")
+                                            else if (dev.matchesRole) add(stringResource(R.string.compatible))
                                         }.joinToString(" · ")
                                         Text(
                                             details,
@@ -207,7 +210,7 @@ internal fun SensorsScreen(close: () -> Unit) {
                         TextButton(onClick = {
                             ble.stopScan()
                             scanningRole = null
-                        }) { Text("Закрыть") }
+                        }) { Text(stringResource(R.string.close)) }
                     }
                 }
             }

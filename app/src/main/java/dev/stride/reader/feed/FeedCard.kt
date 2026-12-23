@@ -11,12 +11,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.stride.reader.*
+import dev.stride.reader.R
 import dev.stride.reader.athlete.AuthorAvatar
 import dev.stride.reader.athlete.SocialButtons
 import dev.stride.reader.workout.FeedMedia
@@ -28,7 +30,7 @@ internal fun WorkoutCard(workout: Workout, demo: Boolean, busy: Boolean, like: (
     val colors = MaterialTheme.colorScheme
     val openable = demo || workout.id != null
     val open = if (!openable) Modifier else Modifier.clickable(
-        onClickLabel = "Открыть тренировку", onClick = details
+        onClickLabel = stringResource(R.string.open_workout), onClick = details
     )
     val awarded = workout.awards.isNotEmpty() || workout.highlight?.award?.kind == AwardKind.LEGEND
     val hasSocial = demo || workout.id != null || workout.kudos > 0 || workout.comments > 0

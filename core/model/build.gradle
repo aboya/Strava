@@ -1,6 +1,8 @@
 // Data, parsers and calculations. Plain Kotlin: no Android, no requests.
 plugins {
     id 'org.jetbrains.kotlin.jvm'
+    // TestTexts: the texts of the application for the unit tests of every module.
+    id 'java-test-fixtures'
 }
 
 java {

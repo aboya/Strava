@@ -35,6 +35,8 @@ android {
         compose true
         buildConfig true
     }
+    // The strings of :core:model, a plain Kotlin module that cannot pack resources itself.
+    sourceSets.main.res.srcDirs += rootProject.file('core/model/src/main/res')
     packaging {
         jniLibs {
             useLegacyPackaging true
@@ -69,4 +71,5 @@ dependencies {
     // The record probe reports whether Play services are available.
     debugImplementation 'com.google.android.gms:play-services-location:21.3.0'
     testImplementation 'junit:junit:4.13.2'
+    testImplementation testFixtures(project(':core:model'))
 }

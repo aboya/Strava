@@ -12,6 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
@@ -73,14 +74,14 @@ internal fun VideoPage(photo: Photo, active: Boolean) {
             )
         } else {
             remotePhoto(photo.url, 1024)?.let {
-                Image(it, "Кадр видео", Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                Image(it, stringResource(R.string.video_frame), Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
             }
             if (url == null || failed) {
                 Column(Modifier.background(Color.Black.copy(alpha = .8f)).padding(16.dp),
                     horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(if (url == null) "Видео недоступно" else "Не удалось воспроизвести видео")
+                    Text(if (url == null) stringResource(R.string.video_unavailable) else stringResource(R.string.video_play_failed))
                     if (failed) TextButton(onClick = { playback.play = true; failed = false }) {
-                        Text("Повторить", color = Orange)
+                        Text(stringResource(R.string.retry), color = Orange)
                     }
                 }
             }

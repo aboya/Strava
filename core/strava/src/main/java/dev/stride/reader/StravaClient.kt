@@ -1,5 +1,6 @@
 package dev.stride.reader
 
+import dev.stride.reader.strava.R
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -182,7 +183,7 @@ class StravaClient(
             if (!renewed) throw expired(failure)
             // The page tokens of a write died with the old session. 422 is what a stale token gets,
             // so csrf.withActions repeats the write, and a form asks the user to try again.
-            if (request.method != "GET") throw HttpFailure(422, "Вход обновлён, повторите действие")
+            if (request.method != "GET") throw HttpFailure(422, localized(R.string.site_login_refreshed))
             try {
                 attempt(store, account, request, client, allowRedirect, read)
             } catch (again: LoginRequired) {

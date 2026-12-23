@@ -11,9 +11,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import dev.stride.reader.*
+import dev.stride.reader.R
 import dev.stride.reader.athlete.Avatar
 import dev.stride.reader.map.rememberTileSource
 import kotlinx.coroutines.CancellationException
@@ -29,10 +31,10 @@ private typealias Runner = ReplayTrack<FlybyEntry>
 // Flyby participants on the shared replay map. Stream times are absolute, so one wall clock fits everyone.
 private class FlybySource(private val demo: Boolean, private val flyby: FlybyApi, private val avatars: Avatars) : ReplaySource<FlybyEntry> {
     override val title = "Flyby"
-    override val listTitle = "Участники"
-    override val rowTitle = "Спортсмен"
-    override val mainLabel = "Основной трек"
-    override val footnote = "F — встреча в пределах 50 м\nC — время рядом, %   ·   S — сходство маршрутов, %\nD — дистанция в милях"
+    override val listTitle = localized(R.string.participants)
+    override val rowTitle = localized(R.string.athlete)
+    override val mainLabel = localized(R.string.main_track)
+    override val footnote = localized(R.string.flyby_legend)
     private val format = DateTimeFormatter.ofPattern("HH:mm:ss").withZone(ZoneId.systemDefault())
 
     override fun avatar(track: Runner) = avatars[track.item.athleteId]
@@ -69,7 +71,7 @@ private class FlybySource(private val demo: Boolean, private val flyby: FlybyApi
 
     @Composable override fun Columns(track: Runner) {
         val entry = track.item
-        if (entry.crossing) Icon(Icons.Default.Check, "Встреча", Modifier.width(32.dp).size(18.dp))
+        if (entry.crossing) Icon(Icons.Default.Check, stringResource(R.string.meeting), Modifier.width(32.dp).size(18.dp))
         else ReplayCell("")
         fun percent(value: Double?) = value?.let { (it * 100).toInt().coerceIn(0, 99).toString() } ?: "–"
         ReplayCell(percent(entry.correlation), Color(0xFF3ADD84), entry.correlation)
@@ -111,8 +113,8 @@ internal fun FlybyScreen(item: Workout, timeline: TimelineState, back: () -> Uni
         } catch (e: Exception) {
             error = when {
                 e is HttpFailure && e.status in listOf(401, 403, 404) || e is IllegalArgumentException ->
-                    "Для этой тренировки нет доступного трека Flyby."
-                else -> "Не удалось загрузить Flyby. Проверьте подключение и повторите попытку."
+                    localized(R.string.flyby_no_track)
+                else -> localized(R.string.flyby_failed)
             }
         }
     }
@@ -126,7 +128,7 @@ internal fun FlybyScreen(item: Workout, timeline: TimelineState, back: () -> Uni
                 if (message == null) CircularProgressIndicator(color = Orange)
                 else {
                     Text(message, textAlign = TextAlign.Center)
-                    TextButton(onClick = { attempt++ }) { Text("Повторить") }
+                    TextButton(onClick = { attempt++ }) { Text(stringResource(R.string.retry)) }
                 }
             }
             return@Overlay
@@ -143,7 +145,7 @@ internal fun FlybyScreen(item: Workout, timeline: TimelineState, back: () -> Uni
             }
         }
         ReplayScreen(source, runners, tiles, demo, me = {
-            Avatar("Я", me?.let { account.avatars[it] } ?: item.avatar.takeIf { item.mine },
+            Avatar(stringResource(R.string.tab_mine), me?.let { account.avatars[it] } ?: item.avatar.takeIf { item.mine },
                 Modifier.fillMaxSize().border(2.dp, Color.White, CircleShape))
         }, back = back, preview = { preview = it }, drawer = drawer)
         preview?.let { runner ->
@@ -169,7 +171,7 @@ private fun sampleRunners(): List<Runner> {
         }
         val times = points.indices.map { start + (20.96 + i) * it - i * 120.0 }
         val entry = FlybyEntry("$i", if (i == 0) "3" else "$i", name, 9930.0, if (i == 0) 1.0 else .1, 1.0 - i * .12, i != 0,
-            "Круг по парку", "Бег", elapsed = (times.last() - times.first()).roundToInt())
+            "Круг по парку", localized(R.string.run), elapsed = (times.last() - times.first()).roundToInt())
         Runner(entry, entry.id, name, replayColors[i], FlybyTrack(Route(listOf(points)), times))
     }
 }

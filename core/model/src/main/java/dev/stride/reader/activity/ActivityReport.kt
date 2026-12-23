@@ -3,6 +3,8 @@ package dev.stride.reader.activity
 import dev.stride.reader.array
 import dev.stride.reader.asObj
 import dev.stride.reader.field
+import dev.stride.reader.ModelText
+import dev.stride.reader.localized
 import dev.stride.reader.obj
 import dev.stride.reader.StravaIds
 import com.google.gson.JsonArray
@@ -85,7 +87,7 @@ object ActivityReportParser {
             el.asObj?.let(::parseQuestion)
         }.orEmpty()
         require(questions.isNotEmpty()) { "Empty report questions" }
-        val confirmationTitle = report.field("confirmationTitle") ?: "Жалоба отправлена"
+        val confirmationTitle = report.field("confirmationTitle") ?: localized(ModelText.REPORT_SENT)
         val confirmationSubtitle = textBlock(report.get("confirmationSubtitle"))
         return ReportPrompt(confirmationTitle, confirmationSubtitle, questions)
     }
@@ -117,31 +119,31 @@ object ActivityReportParser {
     }
 
     fun demoPrompt() = ReportPrompt(
-        confirmationTitle = "Спасибо, жалоба отправлена.",
+        confirmationTitle = localized(ModelText.REPORT_THANKS),
         confirmationSubtitle = null,
         questions = listOf(
             ReportQuestion(
                 key = "report_parent_category",
                 questionType = "SingleSelect",
-                title = "Почему вы хотите пожаловаться на эту тренировку?",
+                title = localized(ModelText.REPORT_REASON),
                 subtitle = null,
                 choices = listOf(
                     ReportChoice(
                         key = "Questionable",
-                        text = "Сомнительные данные тренировки",
+                        text = localized(ModelText.REPORT_SUSPICIOUS),
                         nextQuestion = ReportQuestion(
                             key = "report_category",
                             questionType = "SingleSelect",
-                            title = "Уточните тип проблемы",
+                            title = localized(ModelText.REPORT_CLARIFY),
                             choices = listOf(
-                                ReportChoice("ActivityInVehicle", "Тренировка записана в транспорте"),
-                                ReportChoice("WrongActivityType", "Неверный вид спорта"),
-                                ReportChoice("BadGpsData", "Ошибки GPS-трека")
+                                ReportChoice("ActivityInVehicle", localized(ModelText.REPORT_IN_VEHICLE)),
+                                ReportChoice("WrongActivityType", localized(ModelText.REPORT_WRONG_SPORT)),
+                                ReportChoice("BadGpsData", localized(ModelText.REPORT_GPS_ERRORS))
                             )
                         )
                     ),
-                    ReportChoice("HateSpeech", "Оскорбительный контент"),
-                    ReportChoice("FalseInformation", "Ложная информация")
+                    ReportChoice("HateSpeech", localized(ModelText.REPORT_OFFENSIVE)),
+                    ReportChoice("FalseInformation", localized(ModelText.REPORT_FALSE_INFORMATION))
                 )
             )
         )

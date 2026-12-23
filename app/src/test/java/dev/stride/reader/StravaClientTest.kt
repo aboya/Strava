@@ -23,7 +23,8 @@ import org.junit.Test
 
 class StravaClientTest {
     private class MapCookies : SessionCookies {
-        val stored = mutableListOf<String>()
+        // Parallel requests store cookies from several threads.
+        val stored: MutableList<String> = java.util.Collections.synchronizedList(mutableListOf())
         override var epoch = 0
         override var account = 0
         override fun get(url: String) = "_strava4_session=synthetic"
