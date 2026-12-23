@@ -8,10 +8,11 @@ import java.nio.channels.FileChannel
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
-enum class WorkoutSport(@StringRes private val labelText: Int, val fitSport: Int) {
-    BIKE(R.string.recording_sport_bike, 2),
-    RUN(R.string.recording_sport_run, 1),
-    WALK(R.string.recording_sport_walk, 11);
+// The indoor sub-sports are indoor_cycling, treadmill and indoor_walking.
+enum class WorkoutSport(@StringRes private val labelText: Int, val fitSport: Int, val indoorSubSport: Int) {
+    BIKE(R.string.recording_sport_bike, 2, 6),
+    RUN(R.string.recording_sport_run, 1, 1),
+    WALK(R.string.recording_sport_walk, 11, 27);
 
     val label get() = localized(labelText)
 
@@ -24,6 +25,7 @@ enum class WorkoutSport(@StringRes private val labelText: Int, val fitSport: Int
 
 data class FitRecord(
     val timestampMs: Long,
+    // Both NaN in a recording without GPS.
     val lat: Double,
     val lon: Double,
     val altitudeMeters: Double?,
@@ -35,7 +37,9 @@ data class FitRecord(
     val temperatureC: Int? = null,
     val fileOffset: Long = -1L,
     val stryd: StrydMetrics? = null
-)
+) {
+    val hasPosition get() = !lat.isNaN() && !lon.isNaN()
+}
 
 /** What a Stryd pod measures besides speed, cadence and power. */
 data class StrydMetrics(
@@ -91,7 +95,9 @@ data class FitSummary(
     val timerMs: Long,
     val timerEvents: List<TimerEvent>,
     val status: FitReadStatus = FitReadStatus.COMPLETE,
-    val stopOffset: Long? = null
+    val stopOffset: Long? = null,
+    // Recorded without GPS.
+    val indoor: Boolean = false
 ) {
     fun requireReadable() {
         when (status) {
@@ -136,6 +142,7 @@ internal object FitProtocol {
     const val PROFILE_VERSION = 2132
     const val FIT_EPOCH_UNIX_SECONDS = 631065600L
     const val RECORD_DATA_SIZE = 30
+    const val NO_POSITION = 0x7FFFFFFF
     const val STRYD_DATA_SIZE = RECORD_DATA_SIZE + 4 + 12
 
     private val CRC_TABLE = intArrayOf(
@@ -164,7 +171,7 @@ internal object FitProtocol {
         (fitSec + FIT_EPOCH_UNIX_SECONDS) * 1000L
 
     fun toSemicircles(degrees: Double): Int =
-        (degrees * (2147483648.0 / 180.0)).roundToInt()
+        if (degrees.isNaN()) NO_POSITION else (degrees * (2147483648.0 / 180.0)).roundToInt()
 
     fun fromSemicircles(semicircles: Int): Double =
         semicircles * (180.0 / 2147483648.0)
@@ -286,8 +293,13 @@ class FitWriter(
     private var startTimeMs: Long,
     resumeFrom: FitSummary? = null,
     resumedAtMs: Long? = System.currentTimeMillis(),
-    val smoothFrom: Int = if (resumeFrom?.wasFinalized == true) resumeFrom.records.size else 0
+    val smoothFrom: Int = if (resumeFrom?.wasFinalized == true) resumeFrom.records.size else 0,
+    indoor: Boolean = false
 ) {
+    // A file goes on as it was started.
+    val indoor = resumeFrom?.indoor ?: indoor
+    private val subSport get() = if (indoor) sport.indoorSubSport else 0
+
     private var dataEndOffset: Long = FitProtocol.HEADER_SIZE.toLong()
     private val records = mutableListOf<FitRecord>()
     private var climb = ClimbCounter()
@@ -531,9 +543,9 @@ class FitWriter(
 
     // Standard FIT sport message, present even if the session/lap trailer was never written.
     private fun writeSport() {
-        writeDefinition(6, 12, listOf(FitFieldDef(0, 1, 0x00)))
-        writeFully(byteArrayOf(6, sport.fitSport.toByte()))
-        dataEndOffset += 2
+        writeDefinition(6, 12, listOf(FitFieldDef(0, 1, 0x00), FitFieldDef(1, 1, 0x00)))
+        writeFully(byteArrayOf(6, sport.fitSport.toByte(), subSport.toByte()))
+        dataEndOffset += 3
     }
 
     private fun writeEventData(timeMs: Long, eventType: Int) {
@@ -640,7 +652,7 @@ class FitWriter(
         buf.put(9.toByte()) // lap
         buf.put(1.toByte()) // stop
         buf.put(fitSport.toByte())
-        buf.put(0.toByte()) // sub_sport
+        buf.put(subSport.toByte())
         buf.put(avgHr.toByte())
         buf.put(maxHr.toByte())
         buf.put(avgCad.toByte())
@@ -770,6 +782,7 @@ object FitReader {
         val timer = FitTimer()
         val events = mutableListOf<TimerEvent>()
         var hasSportMessage = false
+        var subSport = 0
         var sessionTimer: Long? = null
         var startTimeMs = 0L
         var appendOffset = headerSize.toLong()
@@ -856,6 +869,8 @@ object FitReader {
                         }
                         if (def.globalMesg == 12 && kind != null) {
                             sport = WorkoutSport.fromFitSport(kind)
+                            // Absent in the files of earlier versions.
+                            subSport = eventType ?: 0
                             hasSportMessage = true
                         } else if (def.globalMesg == 21 && kind == 0 && at != null && eventType in listOf(0, 1, 4)) {
                             stopOffset = if (eventType == 4) msgStart.toLong() else null
@@ -882,11 +897,11 @@ object FitReader {
                                 253 -> if (f.size == 4) ts = FitProtocol.fromFitTimestamp(dataBuf.getInt(off).toLong() and 0xFFFFFFFFL)
                                 0 -> if (f.size == 4) {
                                     val raw = dataBuf.getInt(off)
-                                    if (raw != 0x7FFFFFFF) lat = FitProtocol.fromSemicircles(raw)
+                                    if (raw != FitProtocol.NO_POSITION) lat = FitProtocol.fromSemicircles(raw)
                                 }
                                 1 -> if (f.size == 4) {
                                     val raw = dataBuf.getInt(off)
-                                    if (raw != 0x7FFFFFFF) lon = FitProtocol.fromSemicircles(raw)
+                                    if (raw != FitProtocol.NO_POSITION) lon = FitProtocol.fromSemicircles(raw)
                                 }
                                 5 -> if (f.size == 4) {
                                     val raw = dataBuf.getInt(off).toLong() and 0xFFFFFFFFL
@@ -945,7 +960,8 @@ object FitReader {
                             }
                             metrics
                         }
-                        if (!lat.isNaN() && !lon.isNaN()) {
+                        // Without GPS a record has neither, half a position is not ours.
+                        if (lat.isNaN() == lon.isNaN()) {
                             records.add(FitRecord(ts, lat, lon, alt, dist, spd, hr, cad, pwr, temp, msgStart.toLong(), stryd))
                         } else status = FitReadStatus.UNSUPPORTED
                     }
@@ -987,7 +1003,8 @@ object FitReader {
             crcValid = crcValid,
             timerMs = sessionTimer?.takeIf { hasSportMessage } ?: if (events.isEmpty()) recordsTimerMs(records)
                 else timer.value(records.lastOrNull()?.timestampMs ?: startTimeMs),
-            timerEvents = events, status = status, stopOffset = stopOffset
+            timerEvents = events, status = status, stopOffset = stopOffset,
+            indoor = subSport != 0 && subSport == sport.indoorSubSport
         )
     }
 }

@@ -102,11 +102,18 @@ class RecordingNotification(private val service: Service, private val sensorStor
 
     fun startForeground(
         phaseOverride: RecordingPhase? = null,
-        sportOverride: WorkoutSport? = null
+        sportOverride: WorkoutSport? = null,
+        indoor: Boolean = false
     ) {
         val (notif, content) = build(phaseOverride, sportOverride)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+            // Without GPS the location permission may be missing, and since Android 14 the type demands it. So does
+            // the type of the sensors with Bluetooth; a workout needs nothing the user has to grant.
+            var type = when {
+                !indoor -> ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> ServiceInfo.FOREGROUND_SERVICE_TYPE_HEALTH
+                else -> ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 val btGranted = ContextCompat.checkSelfPermission(service, Manifest.permission.BLUETOOTH_CONNECT) ==
                     PackageManager.PERMISSION_GRANTED

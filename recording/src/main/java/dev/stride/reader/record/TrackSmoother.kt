@@ -195,7 +195,8 @@ class TrackSmoother(private val accelSigma: Double = 1.5, private val gateSigmas
  */
 fun smoothRecords(records: List<FitRecord>, sport: WorkoutSport, gps: List<TrackObservation> = emptyList(),
                   turns: TurnTrack? = null): List<FitRecord> {
-    if (records.size < 3) return records
+    // Without GPS there is no path, the distance is that of the sensors.
+    if (records.size < 3 || records.any { !it.hasPosition }) return records
     val stretches = mutableListOf<List<FitRecord>>()
     var from = 0
     for (i in 1..records.size) {

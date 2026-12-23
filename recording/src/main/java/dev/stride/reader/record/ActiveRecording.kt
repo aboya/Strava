@@ -24,7 +24,9 @@ data class ActiveRecording(
     val file: SavedFile, val replaces: List<SavedFile>, val sport: WorkoutSport, val stage: RecordingStage,
     val aliveMs: Long, val attempts: Int = 0,
     // Only while finishing.
-    val endMs: Long = 0L, val activeMs: Long = 0L, val smoothFrom: Int = 0
+    val endMs: Long = 0L, val activeMs: Long = 0L, val smoothFrom: Int = 0,
+    // Without GPS. Absent, that is false, in the marker of an earlier version.
+    val indoor: Boolean = false
 )
 
 class RecordingMarker(private val load: () -> String?, private val save: (String?) -> Unit) {
@@ -62,10 +64,13 @@ enum class Recovery { NONE, RESUME, FINISH, ASK }
 const val RECOVERY_WINDOW_MS = 10 * 60_000L
 private const val RECOVERY_ATTEMPTS = 3
 
-/** What to do with a recording left by a killed process. [location]: may the service use GPS when started now. */
+/**
+ * What to do with a recording left by a killed process. [location]: may the service use GPS when started now.
+ * A recording without GPS does not need it.
+ */
 fun recoveryOf(active: ActiveRecording?, nowMs: Long, location: Boolean): Recovery = when {
     active == null -> Recovery.NONE
     active.stage == RecordingStage.FINISHING -> Recovery.FINISH
-    !location || active.attempts >= RECOVERY_ATTEMPTS || nowMs - active.aliveMs !in 0..RECOVERY_WINDOW_MS -> Recovery.ASK
+    !location && !active.indoor || active.attempts >= RECOVERY_ATTEMPTS || nowMs - active.aliveMs !in 0..RECOVERY_WINDOW_MS -> Recovery.ASK
     else -> Recovery.RESUME
 }

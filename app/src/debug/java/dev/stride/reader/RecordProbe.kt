@@ -79,11 +79,12 @@ internal fun recordProbe(context: Context): Map<String, Any?> {
         "fitSport" to latestSummary?.sport?.name,
         "fitTimerEvents" to latestSummary?.timerEvents?.size,
         "sport" to state.sport.name,
+        "gps" to state.gps,
         "gpsPollSeconds" to sensorStore.gpsPollSeconds(),
         // What another process would continue from, and what it would do if the app were on the screen.
         "active" to RecordingMarker.of(context).read()?.let {
             mapOf("file" to it.file.name, "replaces" to it.replaces.map { file -> file.name }, "sport" to it.sport.name,
-                "stage" to it.stage.name, "aliveAgoMs" to System.currentTimeMillis() - it.aliveMs, "attempts" to it.attempts,
+                "stage" to it.stage.name, "aliveAgoMs" to System.currentTimeMillis() - it.aliveMs, "attempts" to it.attempts, "indoor" to it.indoor,
                 "recovery" to recoveryOf(it, System.currentTimeMillis(), location = true).name)
         },
         "continueNotification" to (context.getSystemService(NotificationManager::class.java)
@@ -140,6 +141,8 @@ internal fun recordProbe(context: Context): Map<String, Any?> {
                 "wasFinalized" to latestSummary?.wasFinalized,
                 "sport" to latestSummary?.sport?.name,
                 "records" to recs.size,
+                "indoor" to latestSummary?.indoor,
+                "positions" to recs.count { it.hasPosition },
                 "totalDistanceMeters" to latestSummary?.totalDistanceMeters,
                 "avgIntervalSec" to if (intervalsSec.isNotEmpty()) (intervalsSec.average() * 100.0).roundToInt() / 100.0 else null,
                 "maxIntervalSec" to intervalsSec.maxOrNull(),
@@ -767,10 +770,10 @@ internal suspend fun recordRunProbe(context: Context, action: String?): Map<Stri
     val ownActive = active != null && isOwn(active.file.name)
     when (action) {
         null -> Unit
-        "start" -> {
+        "start", "indoor" -> {
             if (phase != RecordingPhase.IDLE || active != null) throw BadProbe("recording")
             if (own != null) throw BadProbe("discard_first")
-            withContext(Dispatchers.Main) { TrackRecorder.start(context, WorkoutSport.WALK) }
+            withContext(Dispatchers.Main) { TrackRecorder.start(context, WorkoutSport.WALK, gps = action == "start") }
             awaitPhase(idle = false)
             val name = TrackRecorder.state.value.currentFile?.displayName ?: throw BadProbe("not_started")
             prefs.edit().putString("name", name).commit()
@@ -804,6 +807,6 @@ internal suspend fun recordRunProbe(context: Context, action: String?): Map<Stri
     }
     val left = FitStorage.listFiles(context).filter { isOwn(it.displayName) }.map { it.displayName }
     return mapOf("ownFiles" to if (action == "discard") emptyList() else left, "pid" to android.os.Process.myPid()) +
-        recordProbe(context).filterKeys { it in setOf("phase", "active", "continueNotification", "serviceRunning",
+        recordProbe(context).filterKeys { it in setOf("phase", "gps", "primaryGpsSource", "latestFile", "active", "continueNotification", "serviceRunning",
             "notificationActive", "livePoints", "elapsedMs", "distanceMeters", "hasRecordingError", "fitTimerMs", "fitTimerEvents", "trackSource") }
 }

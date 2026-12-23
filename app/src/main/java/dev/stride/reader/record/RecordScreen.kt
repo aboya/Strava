@@ -25,24 +25,34 @@ internal fun RecordScreen(modifier: Modifier = Modifier, bottomBar: Boolean = tr
     val state by TrackRecorder.state.collectAsState()
     LaunchedEffect(Unit) {
         TrackRecorder.refreshLastFile(context)
-        if (state.currentLocation == null) firstLocation(context)
+        if (state.gps && state.currentLocation == null) firstLocation(context)
     }
 
     // The service brings the fixes and the sensors itself while it records.
     val scope = rememberCoroutineScope()
     val idle = state.phase == RecordingPhase.IDLE
-    DisposableEffect(context, idle) {
-        val preview = if (idle) RecordingPreview(context).also { it.start(scope) } else null
-        onDispose { preview?.stop() }
+    val preview = remember(context) { RecordingPreview(context) }
+    DisposableEffect(preview, idle) {
+        if (idle) preview.start(scope)
+        onDispose { if (idle) preview.stop() }
+    }
+    val locating = idle && state.gps
+    DisposableEffect(preview, locating) {
+        if (locating) preview.startGps()
+        onDispose { if (locating) preview.stopGps() }
     }
 
     val permitted = rememberRecordingPermissions(context)
     val actions = remember(context, permitted) {
         RecordActions(
             sport = { TrackRecorder.setSport(TrackRecorder.state.value.sport.next()) },
-            start = { permitted { TrackRecorder.start(context, TrackRecorder.state.value.sport) } },
-            resumeLast = { permitted { TrackRecorder.resumeLast(context) } },
-            share = { TrackRecorder.state.value.lastFile?.let { FitStorage.share(context, it) } },
+            start = {
+                val gps = TrackRecorder.state.value.gps
+                permitted(gps) { TrackRecorder.start(context, TrackRecorder.state.value.sport, gps) }
+            },
+            // The file decides whether it goes on with GPS.
+            resumeLast = { permitted(true) { TrackRecorder.resumeLast(context) } },
+            gps = TrackRecorder::toggleGps,
             pause = { TrackRecorder.pause(context) },
             resume = { TrackRecorder.resume(context) },
             stop = { TrackRecorder.stop(context) }
@@ -73,20 +83,22 @@ private suspend fun firstLocation(context: Context) {
 
 /** Runs an action once the permissions of a recording are there, asking for the missing ones first. */
 @Composable
-private fun rememberRecordingPermissions(context: Context): (action: () -> Unit) -> Unit {
+private fun rememberRecordingPermissions(context: Context): (gps: Boolean, action: () -> Unit) -> Unit {
     var pending by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var pendingGps by remember { mutableStateOf(true) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         // The others are optional: the recording goes on without them.
-        if (granted(context, Manifest.permission.ACCESS_FINE_LOCATION)) pending?.invoke()
+        if (!pendingGps || granted(context, Manifest.permission.ACCESS_FINE_LOCATION)) pending?.invoke()
         else TrackRecorder.update { it.copy(error = localized(R.string.precise_location_required)) }
         pending = null
     }
     return remember(context, launcher) {
-        { action ->
-            val missing = missingPermissions(Build.VERSION.SDK_INT, SensorStore(context).all().isNotEmpty()) { granted(context, it) }
+        { gps, action ->
+            val missing = missingPermissions(Build.VERSION.SDK_INT, SensorStore(context).all().isNotEmpty(), gps) { granted(context, it) }
             if (missing.isEmpty()) action()
             else {
                 pending = action
+                pendingGps = gps
                 launcher.launch(missing.toTypedArray())
             }
         }

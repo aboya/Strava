@@ -199,6 +199,7 @@ internal fun trackSmoothProbe(context: Context, offset: Int, send: Boolean): Map
     val summary = FitStorage.openForAppend(context, ref).use { FitReader.read(it.channel, ref.displayName) }
     if (!summary.wasFinalized || summary.records.isEmpty()) throw BadProbe("not_finalized")
     summary.requireReadable()
+    if (summary.indoor) throw BadProbe("no_positions")
     val log = FitStorage.findLogForFit(context, ref.displayName)
     val replay = log?.let { FitStorage.useLogLines(context, log) { replayLog(it, "auto") } }
         ?.takeIf { r -> r.records.size == summary.records.size &&

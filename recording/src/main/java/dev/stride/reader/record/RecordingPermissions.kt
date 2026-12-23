@@ -3,9 +3,9 @@ package dev.stride.reader.record
 import android.Manifest
 import android.os.Build
 
-/** What to ask the user for before a recording. Without precise location there is nothing to record. */
-fun missingPermissions(sdk: Int, hasSensors: Boolean, granted: (String) -> Boolean): List<String> = buildList {
-    if (!granted(Manifest.permission.ACCESS_FINE_LOCATION)) {
+/** What to ask the user for before a recording. With [gps] there is nothing to record without precise location. */
+fun missingPermissions(sdk: Int, hasSensors: Boolean, gps: Boolean = true, granted: (String) -> Boolean): List<String> = buildList {
+    if (gps && !granted(Manifest.permission.ACCESS_FINE_LOCATION)) {
         add(Manifest.permission.ACCESS_FINE_LOCATION)
         add(Manifest.permission.ACCESS_COARSE_LOCATION)
     }

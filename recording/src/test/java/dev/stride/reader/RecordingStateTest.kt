@@ -55,6 +55,7 @@ class RecordingStateTest {
         assertEquals(location, missing(30, true))
         assertEquals(listOf(Manifest.permission.BLUETOOTH_CONNECT), missing(31, true, fine))
         assertEquals(emptyList<String>(), missing(31, false, fine))
+        assertEquals(listOf(Manifest.permission.BLUETOOTH_CONNECT), missingPermissions(31, true, gps = false) { false })
         assertEquals(listOf(Manifest.permission.POST_NOTIFICATIONS), missing(36, false, fine))
         assertEquals(emptyList<String>(), missing(36, true, fine, Manifest.permission.POST_NOTIFICATIONS, Manifest.permission.BLUETOOTH_CONNECT))
     }

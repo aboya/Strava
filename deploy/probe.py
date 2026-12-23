@@ -41,8 +41,8 @@ if __name__ == "__main__":
     parser.add_argument("--tab", choices=["starred", "created", "hidden"], help="segments tab")
     parser.add_argument("--tracks", type=int, help="segments to load on the map from offset (0 to 20)")
     parser.add_argument("--query", help="routes: filter by name")
-    parser.add_argument("--source", choices=["storage", "page", "edit", "map", "top10", "send", "auto", "gps", "fused", "mine", "following", "start", "pause", "resume", "last", "stop", "discard"],
-                        help="refactor: storage for a temporary MediaStore FIT. store: page or edit. layout: map for a known route. mapsegment: top10 for personal top 10. uploadtrack/manual: send to submit. star/profilesettings: send a change and undo it. recordreplay: auto, gps or fused. tracksmooth: send to rewrite the file. feed: following or mine. recordrun: start, pause, resume, last, stop or discard its own test recording")
+    parser.add_argument("--source", choices=["storage", "page", "edit", "map", "top10", "send", "auto", "gps", "fused", "mine", "following", "start", "indoor", "pause", "resume", "last", "stop", "discard"],
+                        help="refactor: storage for a temporary MediaStore FIT. store: page or edit. layout: map for a known route. mapsegment: top10 for personal top 10. uploadtrack/manual: send to submit. star/profilesettings: send a change and undo it. recordreplay: auto, gps or fused. tracksmooth: send to rewrite the file. feed: following or mine. recordrun: start, indoor (start without GPS), pause, resume, last, stop or discard its own test recording")
     parser.add_argument("--peer", help="segment ID for effortgpx or attempts, activity ID for star, Flyby or recordreplay (the same run from a watch)")
     parser.add_argument("--time", help="Flyby clock on the phone, or seconds from each start for attempts, HH:MM:SS")
     parser.add_argument("--viewport", help="labels: map width x height in dp (default 400x700)")

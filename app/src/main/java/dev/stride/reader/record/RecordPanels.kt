@@ -3,8 +3,6 @@ package dev.stride.reader.record
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -113,7 +111,7 @@ private fun MetricItem(label: String, value: String) {
 
 /** What the buttons of the record screen do. The screen asks for the permissions first where they are needed. */
 internal class RecordActions(
-    val sport: () -> Unit, val start: () -> Unit, val resumeLast: () -> Unit, val share: () -> Unit,
+    val sport: () -> Unit, val start: () -> Unit, val resumeLast: () -> Unit, val gps: () -> Unit,
     val pause: () -> Unit, val resume: () -> Unit, val stop: () -> Unit
 )
 
@@ -138,8 +136,10 @@ internal fun RecordControls(state: RecordingState, actions: RecordActions, modif
                         enabled = hasLast) {
                         ResumeLastIcon(if (hasLast) Orange else colors.onSurfaceVariant.copy(alpha = 0.38f), Modifier.size(22.dp))
                     }
-                    if (hasLast) RoundButton(actions.share, colors.surfaceVariant) {
-                        Icon(Icons.Default.Share, contentDescription = stringResource(R.string.share_fit), modifier = Modifier.size(19.dp))
+                    RoundButton(actions.gps, if (state.gps) colors.secondaryContainer else colors.surfaceVariant) {
+                        Icon(painterResource(if (state.gps) R.drawable.ic_gps else R.drawable.ic_gps_off),
+                            contentDescription = stringResource(if (state.gps) R.string.record_gps_off else R.string.record_gps_on),
+                            modifier = Modifier.size(22.dp), tint = if (state.gps) Orange else colors.onSurfaceVariant)
                     }
                 }
                 RecordingPhase.RECORDING -> {

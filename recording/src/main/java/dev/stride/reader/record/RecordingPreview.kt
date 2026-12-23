@@ -22,9 +22,15 @@ class RecordingPreview(private val context: Context) {
     }
     private var values: Job? = null
 
-    fun start(scope: CoroutineScope) {
+    // Apart from the rest: the GPS button must not drop the links to the sensors.
+    fun startGps() {
         // The provider may be gone or the permission taken back; the map then works without the cursor.
         runCatching { locations.start() }
+    }
+
+    fun stopGps() = locations.stop()
+
+    fun start(scope: CoroutineScope) {
         TrackRecorder.update { it.copy(hasCompass = compass.hasCompass) }
         compass.startCompass()
         val allowed = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
@@ -39,7 +45,6 @@ class RecordingPreview(private val context: Context) {
 
     fun stop() {
         values?.cancel()
-        locations.stop()
         compass.stop()
         SensorLinks.release(this)
     }

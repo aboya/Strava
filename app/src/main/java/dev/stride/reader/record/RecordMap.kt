@@ -57,7 +57,7 @@ internal val RecordingState.cursorAzimuth: Float
 @Composable
 internal fun RecordMap(state: RecordingState, modifier: Modifier = Modifier) {
     val projection = remember { TrackProjection() }
-    val points = remember(state.points) { projection.of(state.points) }
+    val points = remember(state.points) { projection.of(state.points.filter { it.hasPosition }) }
     val route = remember(points.size, state.currentLocation) { recordRoute(points, state.currentLocation) }
     val cursor = state.currentLocation ?: points.lastOrNull()
     val follow = remember { CursorFollow() }

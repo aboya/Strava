@@ -42,6 +42,7 @@ class TrackRecorderService : Service(), RecordingSession.Host {
         // A recording left by a killed process. The system asks for it with an empty intent.
         const val ACTION_RECOVER = "dev.stride.reader.record.RECOVER"
         const val EXTRA_SPORT = "sport"
+        const val EXTRA_GPS = "gps"
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -113,10 +114,12 @@ class TrackRecorderService : Service(), RecordingSession.Host {
                 val sport = intent.getStringExtra(EXTRA_SPORT)
                     ?.let { runCatching { WorkoutSport.valueOf(it) }.getOrNull() }
                     ?: TrackRecorder.state.value.sport
-                if (enterForeground(sport)) session.start(sport)
+                val indoor = !intent.getBooleanExtra(EXTRA_GPS, true)
+                if (enterForeground(sport, indoor)) session.start(sport, indoor)
             }
             ACTION_RESUME_LAST -> {
-                if (enterForeground(marker.read()?.sport)) session.resumeLast()
+                val active = marker.read()
+                if (enterForeground(active?.sport, active?.indoor == true)) session.resumeLast()
             }
             // Started again by the system after the process was killed. Since Android 14 it says at once whether
             // the location may be used now, see enterForeground. Before that GPS would silently stay empty.
@@ -134,7 +137,7 @@ class TrackRecorderService : Service(), RecordingSession.Host {
                     logEvent("lifecycle") {
                         mapOf("event" to "reload_settings", "gpsPollMs" to gpsPollMs)
                     }
-                    if (sensorsActive) {
+                    if (sensorsActive && TrackRecorder.state.value.gps) {
                         locations.restart()
                     }
                 }
@@ -152,10 +155,10 @@ class TrackRecorderService : Service(), RecordingSession.Host {
         ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
 
     // The system may refuse a start from the background. Then the notification asks the user.
-    private fun enterForeground(sport: WorkoutSport?): Boolean {
+    private fun enterForeground(sport: WorkoutSport?, indoor: Boolean): Boolean {
         gpsPollMs = sensorStore.gpsPollIntervalMs()
         try {
-            notification.startForeground(phaseOverride = RecordingPhase.RECORDING, sportOverride = sport)
+            notification.startForeground(phaseOverride = RecordingPhase.RECORDING, sportOverride = sport, indoor = indoor)
         } catch (e: RuntimeException) {
             Debug.log("Запись: ${Debug.failure(e)}")
             if (session.stage != RecordingStage.IDLE) return true
@@ -175,7 +178,7 @@ class TrackRecorderService : Service(), RecordingSession.Host {
         when (recoveryOf(active, System.currentTimeMillis(), location)) {
             Recovery.NONE -> stopSelf(startId)
             Recovery.FINISH -> session.finishInterrupted(requireNotNull(active))
-            Recovery.RESUME -> if (enterForeground(active?.sport)) session.recover(requireNotNull(active))
+            Recovery.RESUME -> requireNotNull(active).let { if (enterForeground(it.sport, it.indoor)) session.recover(it) }
             Recovery.ASK -> {
                 notification.askToContinue()
                 TrackRecorder.update { it.copy(error = INTERRUPTED) }
@@ -214,8 +217,8 @@ class TrackRecorderService : Service(), RecordingSession.Host {
 
     override fun started(recording: OpenedRecording, elapsedMs: Long) {
         // Before the phase changes: the preview lets the sensors go when it does.
-        ensureSensorsAndPollingActive()
-        TrackRecorder.update { it.begun(recording.handle.ref, recording.sport, recording.resumed, elapsedMs) }
+        ensureSensorsAndPollingActive(gps = !recording.indoor)
+        TrackRecorder.update { it.begun(recording.handle.ref, recording.sport, recording.resumed, elapsedMs, recording.indoor) }
         startTimerLoop()
         notification.update()
     }
@@ -235,7 +238,8 @@ class TrackRecorderService : Service(), RecordingSession.Host {
             sport = opened.sport,
             fitName = name,
             resumedRecords = opened.resumed?.records?.size ?: 0,
-            resumedDistanceM = opened.resumed?.totalDistanceMeters ?: 0.0
+            resumedDistanceM = opened.resumed?.totalDistanceMeters ?: 0.0,
+            gps = !opened.indoor
         )
         if (BuildConfig.DEBUG) ble.openLinks().forEach { log?.logBleEvent(it) }
     }
@@ -332,7 +336,8 @@ class TrackRecorderService : Service(), RecordingSession.Host {
         sport: WorkoutSport,
         fitName: String,
         resumedRecords: Int,
-        resumedDistanceM: Double
+        resumedDistanceM: Double,
+        gps: Boolean
     ) {
         val log = trackLog ?: return
         val gmsCode = runCatching {
@@ -352,6 +357,7 @@ class TrackRecorderService : Service(), RecordingSession.Host {
                 "logFile" to log.snapshotStats().fileName,
                 "resumedRecords" to resumedRecords,
                 "resumedDistanceM" to resumedDistanceM,
+                "gps" to gps,
                 "gpsPollMs" to gpsPollMs,
                 "wheelCircumferenceMm" to sensorStore.wheelCircumferenceMm(),
                 "sdkInt" to Build.VERSION.SDK_INT,
@@ -368,10 +374,10 @@ class TrackRecorderService : Service(), RecordingSession.Host {
     }
 
     @SuppressLint("MissingPermission")
-    private fun ensureSensorsAndPollingActive() {
+    private fun ensureSensorsAndPollingActive(gps: Boolean) {
         if (sensorsActive) return
         sensorsActive = true
-        locations.start()
+        if (gps) locations.start()
         motion.start()
         imuLogger?.start()?.let { started -> logEvent("imu_start") { started } }
 
@@ -411,6 +417,7 @@ class TrackRecorderService : Service(), RecordingSession.Host {
                 val total = session.elapsedMs()
                 session.alive()
                 TrackRecorder.update { it.copy(elapsedMs = total) }
+                intake.tick(System.currentTimeMillis(), SystemClock.elapsedRealtime())
                 notification.update()
                 delay(1_000L)
             }

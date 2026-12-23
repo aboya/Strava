@@ -37,12 +37,12 @@ class RecordingSessionTest {
 
     private inner class Disk(val failFinish: Boolean = false) : RecordingFiles {
         private val copies = FitCopies()
-        override fun create(sport: WorkoutSport, atMs: Long): OpenedRecording {
+        override fun create(sport: WorkoutSport, atMs: Long, indoor: Boolean): OpenedRecording {
             val file = File(dir, "Stride_run_$atMs.fit")
             val raf = RandomAccessFile(file, "rw")
             val ref = FitFileRef(file.name, null, file, 0, atMs)
             val handle = FitFileHandle(ref, raf.channel, raf).also { open += it }
-            return OpenedRecording(handle, FitWriter(raf.channel, sport, atMs), sport)
+            return OpenedRecording(handle, FitWriter(raf.channel, sport, atMs, indoor = indoor), sport)
         }
         override fun resume(source: FitFileRef, replaces: List<FitFileRef>, atMs: Long): OpenedRecording {
             val copy = copies.resume(source, atMs)
@@ -218,6 +218,7 @@ class RecordingSessionTest {
         assertEquals(Recovery.RESUME, recoveryOf(active, 1000 + RECOVERY_WINDOW_MS, true))
         assertEquals(Recovery.ASK, recoveryOf(active, 1001 + RECOVERY_WINDOW_MS, true))
         assertEquals(Recovery.ASK, recoveryOf(active, 2000, false))
+        assertEquals(Recovery.RESUME, recoveryOf(active.copy(indoor = true), 2000, false))
         assertEquals(Recovery.ASK, recoveryOf(active.copy(attempts = 3), 2000, true))
         // The clock was set back.
         assertEquals(Recovery.ASK, recoveryOf(active, 500, true))

@@ -65,11 +65,14 @@ class OpenedRecording(
     val sport: WorkoutSport,
     val resumed: FitSummary? = null,
     val replaces: List<FitFileRef> = emptyList()
-)
+) {
+    val indoor get() = writer.indoor
+}
 
 // Where recordings are kept. Tests use a folder of their own.
 interface RecordingFiles {
-    fun create(sport: WorkoutSport, atMs: Long): OpenedRecording
+    // [indoor] is without GPS.
+    fun create(sport: WorkoutSport, atMs: Long, indoor: Boolean): OpenedRecording
     // Works on a copy of the last of the files, [replaces] stay until it is finished.
     fun resume(source: FitFileRef, replaces: List<FitFileRef>, atMs: Long): OpenedRecording
     fun latest(): FitFileRef?
@@ -82,10 +85,10 @@ interface RecordingFiles {
 internal class StoredRecordings(private val context: Context?) : RecordingFiles {
     private val copies = FitCopies(context)
 
-    override fun create(sport: WorkoutSport, atMs: Long): OpenedRecording {
+    override fun create(sport: WorkoutSport, atMs: Long, indoor: Boolean): OpenedRecording {
         val handle = FitStorage.createNew(requireNotNull(context), sport, atMs)
         return try {
-            OpenedRecording(handle, FitWriter(handle.channel, sport, atMs, resumeFrom = null), sport)
+            OpenedRecording(handle, FitWriter(handle.channel, sport, atMs, resumeFrom = null, indoor = indoor), sport)
         } catch (e: Exception) {
             runCatching { handle.close() }
             throw e
@@ -164,7 +167,8 @@ class RecordingSession(
 
     fun elapsedMs() = clock.elapsedMs()
 
-    fun start(sport: WorkoutSport) = open(localized(R.string.recording_create_failed)) { files.create(sport, now()) }
+    fun start(sport: WorkoutSport, indoor: Boolean = false) =
+        open(localized(R.string.recording_create_failed)) { files.create(sport, now(), indoor) }
 
     // An interrupted recording first, otherwise the latest file.
     fun resumeLast(): Boolean {
@@ -205,7 +209,7 @@ class RecordingSession(
             writes = FitWriteStatus()
             pipeline = pipelineFor(opened.resumed)
             marker.write(ActiveRecording(SavedFile.of(opened.handle.ref), opened.replaces.map(SavedFile::of), opened.sport,
-                RecordingStage.RECORDING, now(), attempts))
+                RecordingStage.RECORDING, now(), attempts, indoor = opened.indoor))
             host.fileOpened(opened)
             val elapsed = opened.resumed?.timerMs ?: 0L
             withContext(main) {

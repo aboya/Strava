@@ -71,6 +71,23 @@ class TrackIntake(
         }
     }
 
+    /** Every second while recording. Without GPS no fix brings the points, so the timer does. */
+    fun tick(wallMs: Long, monoMs: Long) {
+        val before = state()
+        if (before.gps || before.phase != RecordingPhase.RECORDING) return
+        val sensors = inputs.sensors()
+        session.withFile { writer ->
+            val track = session.pipeline.indoor
+            val record = track.add(wallMs, monoMs, before.sport, sensors)
+            session.writing {
+                writer.appendRecord(record)
+                if (writer.recordCount % FLUSH_EVERY == 0) writer.flushHeaderAndCrc()
+            }
+            val points = track.currentPoints()
+            update { it.copy(points = points, distanceMeters = record.distanceMeters, speedMps = record.speedMps) }
+        }
+    }
+
     companion object {
         private const val FLUSH_EVERY = 5
 

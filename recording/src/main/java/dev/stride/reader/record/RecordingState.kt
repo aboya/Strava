@@ -8,6 +8,8 @@ enum class RecordingPhase { IDLE, RECORDING, PAUSED }
 data class RecordingState(
     val phase: RecordingPhase = RecordingPhase.IDLE,
     val sport: WorkoutSport = WorkoutSport.RUN,
+    // Off for a treadmill or a trainer: the distance comes from the sensors only.
+    val gps: Boolean = true,
     val points: List<FitRecord> = emptyList(),
     val currentLocation: MapPoint? = null,
     val compassAzimuthDeg: Float? = null,
@@ -29,15 +31,19 @@ data class RecordingState(
 // How the state changes. The service, the preview and the tests all go through these.
 
 /** The file is open. [resumed] is what it already had when an earlier recording goes on. */
-fun RecordingState.begun(file: FitFileRef, sport: WorkoutSport, resumed: FitSummary?, elapsedMs: Long): RecordingState {
+fun RecordingState.begun(file: FitFileRef, sport: WorkoutSport, resumed: FitSummary?, elapsedMs: Long,
+                         indoor: Boolean = false): RecordingState {
     val records = resumed?.records.orEmpty()
     val last = records.lastOrNull()
+    val place = last?.takeIf { it.hasPosition }
     return copy(
         phase = RecordingPhase.RECORDING,
         sport = sport,
+        gps = !indoor,
         points = records,
-        currentLocation = last?.let { geoPoint(it.lat, it.lon) } ?: currentLocation,
+        currentLocation = place?.let { geoPoint(it.lat, it.lon) } ?: currentLocation,
         trackBearingDeg = when {
+            indoor -> trackBearingDeg
             records.size >= 2 -> records[records.lastIndex - 1].let { GeoMath.bearingDegrees(it.lat, it.lon, last!!.lat, last.lon) }
             resumed != null -> 0f
             else -> trackBearingDeg
@@ -51,9 +57,10 @@ fun RecordingState.begun(file: FitFileRef, sport: WorkoutSport, resumed: FitSumm
     )
 }
 
-/** Nothing is recorded any more. The track and its numbers stay on the screen. */
+/** Nothing is recorded any more. The track and its numbers stay on the screen. GPS is on again for the next one. */
 fun RecordingState.ended(error: String?, latest: FitFileRef?, activeMs: Long?): RecordingState = withSensors(BleConnectionInfo()).copy(
     phase = RecordingPhase.IDLE,
+    gps = true,
     elapsedMs = activeMs ?: elapsedMs,
     currentFile = null,
     lastFile = latest ?: lastFile,

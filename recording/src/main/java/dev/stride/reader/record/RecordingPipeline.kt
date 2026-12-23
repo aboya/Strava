@@ -52,6 +52,9 @@ class RecordingPipeline(
     val seaLevel: MslAltitude = MslAltitude(),
     val filter: TrackFilter = TrackFilter()
 ) {
+    /** Takes the place of all the rest in a recording without GPS. */
+    val indoor = IndoorTrack(filter.currentPoints(), filter.totalDistanceMeters())
+
     // Every fix updates the geoid offset, then the selector decides whether it builds the track.
     // force replaces the selector, as the replay does to compare one source alone.
     fun select(fix: LocationFix, force: ((String) -> Boolean)? = null): SourceDecision {

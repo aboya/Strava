@@ -270,12 +270,13 @@ private fun TrackDetailContent(
                     Text(stringResource(R.string.track_too_short), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 else -> {
-                    val mapPoints = remember(summary) { summary.records.map { geoPoint(it.lat, it.lon) } }
+                    val mapPoints = remember(summary) { summary.records.filter { it.hasPosition }.map { geoPoint(it.lat, it.lon) } }
                     val route = remember(mapPoints) { Route(listOf(mapPoints)) }
                     val splits = remember(summary) {
-                        if (summary.sport == WorkoutSport.RUN) computeRunSplits(summary.activeRecords()) else emptyList()
+                        if (summary.sport == WorkoutSport.RUN && summary.totalDistanceMeters > 0) computeRunSplits(summary.activeRecords()) else emptyList()
                     }
-                    RouteMap(
+                    // A recording without GPS has only its numbers.
+                    if (mapPoints.size >= 2) RouteMap(
                         route = route,
                         source = tileSource,
                         expand = null,

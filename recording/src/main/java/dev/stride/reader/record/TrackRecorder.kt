@@ -26,15 +26,20 @@ object TrackRecorder {
         update { if (it.phase == RecordingPhase.IDLE) it.copy(sport = sport) else it }
     }
 
+    fun toggleGps() {
+        update { if (it.phase == RecordingPhase.IDLE) it.copy(gps = !it.gps) else it }
+    }
+
     suspend fun refreshLastFile(context: Context) {
         val latest = withContext(Dispatchers.IO) { optional("Последний файл") { FitStorage.findLatest(context) } }
         update { it.copy(lastFile = latest) }
     }
 
-    fun start(context: Context, sport: WorkoutSport) {
+    fun start(context: Context, sport: WorkoutSport, gps: Boolean = true) {
         val intent = Intent(context, TrackRecorderService::class.java).apply {
             action = TrackRecorderService.ACTION_START
             putExtra(TrackRecorderService.EXTRA_SPORT, sport.name)
+            putExtra(TrackRecorderService.EXTRA_GPS, gps)
         }
         ContextCompat.startForegroundService(context, intent)
     }

@@ -317,6 +317,8 @@
     <string name="time">Время</string>
     <string name="speed">Скорость</string>
     <string name="record_power">⚡ %1$s Вт</string>
+    <string name="record_gps_on">Включить GPS</string>
+    <string name="record_gps_off">Выключить GPS</string>
     <string name="record_temperature">Темп.: %1$s°C</string>
     <string name="share_fit">Поделиться .fit</string>
     <!-- RecordScreen -->
