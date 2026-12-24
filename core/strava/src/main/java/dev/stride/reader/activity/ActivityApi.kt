@@ -290,7 +290,7 @@ class ActivityApi(
     override suspend fun createManualWorkout(form: ManualWorkoutForm, draft: ManualWorkoutDraft): String {
         val body = form.buildBody(draft)
         val url = ORIGIN + form.actionPath
-        runCatching {
+        if (dev.stride.reader.strava.BuildConfig.DEBUG) runCatching {
             val fields = (0 until body.size).joinToString { i -> "${body.name(i)}(len=${body.value(i).length})" }
             dev.stride.reader.Debug.log("manual POST ${form.actionPath}: $fields")
         }

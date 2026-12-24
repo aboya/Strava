@@ -90,7 +90,7 @@ internal suspend fun probe(arg: (String) -> String?): Map<String, Any?> {
     if (arg("cmd") == "refactor") {
         val app = requireNotNull(probeAppContext)
         return when (arg("source")) {
-            null -> refactorProbe(app.cacheDir)
+            null -> refactorProbe(app.cacheDir) + ("launchBackground" to launchBackground(app))
             "storage" -> fitStorageProbe(app)
             else -> throw BadProbe("source")
         }
@@ -187,6 +187,7 @@ internal suspend fun probe(arg: (String) -> String?): Map<String, Any?> {
             "shoeDefaultSports" to data.shoeDefaultSports
         )
     }
+    if (arg("cmd") == "mapykey") return mapyKeyProbe(requireNotNull(probeAppContext), arg("source") == "send")
     if (arg("cmd") == "network") {
         val cfg = HttpTransport.config
         val vpn = VpnTransport.status

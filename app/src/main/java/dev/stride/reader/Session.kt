@@ -228,10 +228,13 @@ class Session(private val app: Context) {
         if (deleted) {
             hasPassword = false
             logout()
-        } else if (screen == Screen.LOGIN) {
-            login()
-        } else if (screen != Screen.FEED) {
-            home(localized(R.string.settings_saved_sign_in))
+            return
+        }
+        if (screen == Screen.FEED) return
+        // Только что сохранили логин и пароль — пробуем войти сразу, не дожидаясь перезапуска.
+        autoAttempted = false
+        if (!autoSignIn()) {
+            if (screen == Screen.LOGIN) login() else home(localized(R.string.settings_saved_sign_in))
         }
     }
 

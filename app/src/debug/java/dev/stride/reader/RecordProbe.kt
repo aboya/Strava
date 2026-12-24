@@ -62,9 +62,10 @@ internal fun recordProbe(context: Context): Map<String, Any?> {
         }.getOrNull()
     }
     val configuredSensors = sensorStore.all().map { it.role.name }
-    val notificationActive = context.getSystemService(NotificationManager::class.java)
+    val notification = context.getSystemService(NotificationManager::class.java)
         ?.activeNotifications
-        ?.any { it.id == RecordingNotification.NOTIF_ID } == true
+        ?.firstOrNull { it.id == RecordingNotification.NOTIF_ID }?.notification
+    val notificationActive = notification != null
     val recs = latestSummary?.records.orEmpty()
     val hrs = recs.mapNotNull { it.heartRate }
     val intervalsSec = recs.zipWithNext { a, b -> (b.timestampMs - a.timestampMs).coerceAtLeast(0L) / 1000.0 }
@@ -91,6 +92,7 @@ internal fun recordProbe(context: Context): Map<String, Any?> {
             ?.activeNotifications?.any { it.id == RecordingNotification.ASK_ID } == true),
         "serviceRunning" to RecorderDiagnostics.serviceRunning,
         "notificationActive" to notificationActive,
+        "notificationIcon" to notification?.smallIcon?.let { context.resources.getResourceEntryName(it.resId) },
         "notificationText" to RecorderDiagnostics.notificationSummary,
         "primaryGpsSource" to RecorderDiagnostics.primaryGpsSource,
         "secondaryGpsSource" to RecorderDiagnostics.secondaryGpsSource,
@@ -808,5 +810,5 @@ internal suspend fun recordRunProbe(context: Context, action: String?): Map<Stri
     val left = FitStorage.listFiles(context).filter { isOwn(it.displayName) }.map { it.displayName }
     return mapOf("ownFiles" to if (action == "discard") emptyList() else left, "pid" to android.os.Process.myPid()) +
         recordProbe(context).filterKeys { it in setOf("phase", "gps", "primaryGpsSource", "latestFile", "active", "continueNotification", "serviceRunning",
-            "notificationActive", "livePoints", "elapsedMs", "distanceMeters", "hasRecordingError", "fitTimerMs", "fitTimerEvents", "trackSource") }
+            "notificationActive", "notificationIcon", "livePoints", "elapsedMs", "distanceMeters", "hasRecordingError", "fitTimerMs", "fitTimerEvents", "trackSource") }
 }

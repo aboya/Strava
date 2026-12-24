@@ -1,0 +1,9 @@
+<resources>
+    <!-- The surface of the dark colors in MainActivity. -->
+    <color name="launch_background">#FF1E1E22</color>
+    <!-- The launch screen takes its background from the window; afterwards the Compose surface covers it. -->
+    <style name="Theme.Stride" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/launch_background</item>
+    </style>
+    <color name="launch_icon_background">#FFFC4C02</color>
+</resources>

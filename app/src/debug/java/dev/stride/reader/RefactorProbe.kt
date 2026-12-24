@@ -169,3 +169,11 @@ internal suspend fun checkUploadRetry(): Map<String, Any> {
     return mapOf("posts" to posts, "polls" to checks, "completed" to (retried?.activityId == "13"),
         "refreshes" to refreshes, "retryAvailable" to failed.canCheckAgain, "staleRetryIgnored" to ignored)
 }
+
+/** The color behind the icon while the app starts. */
+internal fun launchBackground(context: android.content.Context): String {
+    val value = android.util.TypedValue()
+    val attribute = if (android.os.Build.VERSION.SDK_INT >= 31) android.R.attr.windowSplashScreenBackground else android.R.attr.windowBackground
+    android.view.ContextThemeWrapper(context, R.style.Theme_Stride).theme.resolveAttribute(attribute, value, true)
+    return "#%08X".format(value.data)
+}

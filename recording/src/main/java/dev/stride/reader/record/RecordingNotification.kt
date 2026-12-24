@@ -167,7 +167,7 @@ class RecordingNotification(private val service: Service, private val sensorStor
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         manager.notify(ASK_ID,
             NotificationCompat.Builder(service, ASK_CHANNEL_ID)
-                .setSmallIcon(R.drawable.ic_stride)
+                .setSmallIcon(R.drawable.ic_recording)
                 .setContentTitle(localized(R.string.recording_interrupted_title))
                 .setContentText(localized(R.string.recording_interrupted_text))
                 .setCategory(NotificationCompat.CATEGORY_WORKOUT)
@@ -219,7 +219,7 @@ class RecordingNotification(private val service: Service, private val sensorStor
         )
         val refreshPi = serviceActionPendingIntent(TrackRecorderService.ACTION_REFRESH_NOTIF, 104)
         val builder = NotificationCompat.Builder(service, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_stride)
+            .setSmallIcon(R.drawable.ic_recording)
             .setContentTitle(content.title)
             .setContentText(content.summaryText)
             .setStyle(NotificationCompat.BigTextStyle().bigText(content.expandedText))

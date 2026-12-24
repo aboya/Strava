@@ -57,3 +57,19 @@
 -keep class dev.stride.reader.ResultParser$Response { <fields>; <init>(...); }
 -keep class dev.stride.reader.ResultParser$ActivityData { <fields>; <init>(...); }
 -keep class dev.stride.reader.ResultParser$Streams { <fields>; <init>(...); }
+
+# No log in a release: R8 deletes the calls together with the texts built only for them.
+-assumenosideeffects class dev.stride.reader.Debug {
+    public void log(java.lang.String);
+    public java.lang.String failure(java.lang.Throwable);
+}
+# The same for the libraries.
+-assumenosideeffects class android.util.Log {
+    public static int v(...);
+    public static int d(...);
+    public static int i(...);
+    public static int w(...);
+    public static int e(...);
+    public static int wtf(...);
+    public static int println(...);
+}

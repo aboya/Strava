@@ -31,9 +31,15 @@ class StravaLogin(private val minter: RecaptchaMinter, private val store: Cookie
         if (account.email.isBlank() || account.password.isEmpty()) return@withContext Result.NEEDS_MANUAL
 
         val expectedAccount = store.account
-        val csrf = fetchCsrf() ?: return@withContext Result.FAILED
+        val csrf = fetchCsrf() ?: run {
+            Debug.log("Вход: не удалось получить CSRF со страницы /login")
+            return@withContext Result.FAILED
+        }
 
-        val otpToken = minter.mint("login_form_email") ?: return@withContext Result.FAILED
+        val otpToken = minter.mint("login_form_email") ?: run {
+            Debug.log("Вход: reCAPTCHA (login_form_email) не выдала токен")
+            return@withContext Result.FAILED
+        }
         val otp = postForm(
             "$ORIGIN/login/request_otp", csrf, linkedMapOf(
                 "auth_version" to "v4",
@@ -43,11 +49,20 @@ class StravaLogin(private val minter: RecaptchaMinter, private val store: Cookie
                 "logging_in" to "true",
                 "country" to ""
             )
-        ) ?: return@withContext Result.FAILED
+        ) ?: run {
+            Debug.log("Вход: /login/request_otp не ответил (сеть/разметка)")
+            return@withContext Result.FAILED
+        }
         // Без доступа к почте поддержан только вход по паролю.
-        if (!otp.optBoolean("use_password", false)) return@withContext Result.NEEDS_MANUAL
+        if (!otp.optBoolean("use_password", false)) {
+            Debug.log("Вход: request_otp use_password=false, ключи=${otp.keys().asSequence().toList().sorted()}")
+            return@withContext Result.NEEDS_MANUAL
+        }
 
-        val sessionToken = minter.mint("otp_input") ?: return@withContext Result.FAILED
+        val sessionToken = minter.mint("otp_input") ?: run {
+            Debug.log("Вход: reCAPTCHA (otp_input) не выдала токен")
+            return@withContext Result.FAILED
+        }
         val session = postForm(
             "$ORIGIN/session", csrf, linkedMapOf(
                 "auth_version" to "v4",
@@ -58,11 +73,20 @@ class StravaLogin(private val minter: RecaptchaMinter, private val store: Cookie
                 "remember_me" to "on",
                 "password" to account.password
             )
-        ) ?: return@withContext Result.FAILED
+        ) ?: run {
+            Debug.log("Вход: /session не ответил (сеть/разметка)")
+            return@withContext Result.FAILED
+        }
 
-        if (!session.optBoolean("success", false)) return@withContext Result.NEEDS_MANUAL
+        if (!session.optBoolean("success", false)) {
+            Debug.log("Вход: session success=false, ключи=${session.keys().asSequence().toList().sorted()}")
+            return@withContext Result.NEEDS_MANUAL
+        }
         val cookies = jar.all()
-        if (cookies.none { it.name == SESSION_COOKIE }) return@withContext Result.FAILED
+        if (cookies.none { it.name == SESSION_COOKIE }) {
+            Debug.log("Вход: session success, но нет cookie $SESSION_COOKIE")
+            return@withContext Result.FAILED
+        }
         store.replace(cookies, sameAccount, expectedAccount)
         Result.SUCCESS
     }
