@@ -48,7 +48,7 @@ internal fun Split.barValue(channel: Channel): Double? = when (channel) {
 
 private val Channel.barColor get() = if (this == Channel.PACE) splitBlue else color
 
-// Each column of the splits table keeps its own value. The first one shows distance or the split number.
+// Each column of the splits table keeps its own value. The first one shows the length of the split or its number.
 internal class SplitColumnChoice {
     val values = mutableStateMapOf<SplitValue, SplitValue>()
     var numbered by mutableStateOf(false)
@@ -145,17 +145,14 @@ internal fun Splits(rows: List<Split>, byLap: Boolean, canSwitch: Boolean, selec
     val rightValues = right.map { choice.value(it, rows) }
     Column(Modifier.fillMaxWidth().splitGestures(selection, rows.size)) {
         rows.forEachIndexed { i, split ->
-            val km = when {
+            val first = when {
                 choice.numbered -> (i + 1).toString()
-                byLap && split.meters < 999.5 -> stringResource(R.string.meters_value, split.meters.roundToInt())
-                byLap -> String.format(Locale.ROOT, "%.3f", split.meters / 1000).trimEnd('0').trimEnd('.')
-                split.meters >= 999.99 -> ((split.start / 1000).toInt() + 1).toString()
-                split.meters < 100 -> stringResource(R.string.meters_value, split.meters.roundToInt())
-                else -> String.format(Locale.ROOT, "%.1f", floor(split.meters / 100) / 10)
+                split.meters < 999.5 -> stringResource(R.string.meters_value, split.meters.roundToInt())
+                else -> String.format(Locale.ROOT, "%.3f", split.meters / 1000).trimEnd('0').trimEnd('.')
             }
             Row(Modifier.splitHighlight(selection, i, color).fillMaxWidth().heightIn(min = 20.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                cell(km, 40, start = true)
+                cell(first, 40, start = true)
                 for (value in leftValues) cell(value.text(split), width(value), start = true)
                 Box(Modifier.weight(1f).padding(end = 4.dp)) {
                     val value = values[i] ?: return@Box
