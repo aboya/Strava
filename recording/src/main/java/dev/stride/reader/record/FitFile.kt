@@ -180,12 +180,25 @@ internal object FitProtocol {
 
 private data class FitFieldDef(val num: Int, val size: Int, val baseType: Int)
 
+// The name shown as the recording device, e.g. "Stride Pixel 10 Pro". Fixed, null-padded, in file_id and device_info.
+internal const val DEVICE_NAME_SIZE = 24
+internal const val DEFAULT_PRODUCT_NAME = "Stride"
+
 private val FILE_ID_FIELDS = listOf(
     FitFieldDef(0, 1, 0x00),
     FitFieldDef(1, 2, 0x84),
     FitFieldDef(2, 2, 0x84),
     FitFieldDef(3, 4, 0x8C),
-    FitFieldDef(4, 4, 0x86)
+    FitFieldDef(4, 4, 0x86),
+    FitFieldDef(8, DEVICE_NAME_SIZE, 0x07)
+)
+
+// Creator device: manufacturer "development" (255) and a product name of our own.
+private val DEVICE_INFO_FIELDS = listOf(
+    FitFieldDef(0, 1, 0x02),
+    FitFieldDef(2, 2, 0x84),
+    FitFieldDef(25, 1, 0x00),
+    FitFieldDef(27, DEVICE_NAME_SIZE, 0x07)
 )
 
 private val EVENT_FIELDS = listOf(
@@ -297,7 +310,9 @@ class FitWriter(
     resumeFrom: FitSummary? = null,
     resumedAtMs: Long? = System.currentTimeMillis(),
     val smoothFrom: Int = if (resumeFrom?.wasFinalized == true) resumeFrom.records.size else 0,
-    indoor: Boolean = false
+    indoor: Boolean = false,
+    // Shown as the recording device in Strava; a resumed file keeps the name it was created with.
+    private val productName: String = DEFAULT_PRODUCT_NAME
 ) {
     // A file goes on as it was started.
     val indoor = resumeFrom?.indoor ?: indoor
@@ -345,6 +360,7 @@ class FitWriter(
             writeDefinition(0, 0, FILE_ID_FIELDS)
             writeFileIdData(startTimeMs)
             writeSport()
+            writeDeviceInfo()
             writeDefinition(1, 21, EVENT_FIELDS)
             writeEventData(startTimeMs, eventType = 0)
             writeDefinition(2, 20, RECORD_FIELDS)
@@ -533,17 +549,36 @@ class FitWriter(
     private fun java.io.ByteArrayOutputStream.write(bytes: ByteArray) = write(bytes, 0, bytes.size)
 
     private fun writeFileIdData(timeMs: Long) {
-        val buf = ByteBuffer.allocate(14).order(ByteOrder.LITTLE_ENDIAN)
+        val buf = ByteBuffer.allocate(14 + DEVICE_NAME_SIZE).order(ByteOrder.LITTLE_ENDIAN)
         buf.put(0x00.toByte()) // local 0
         buf.put(4.toByte())    // activity
         buf.putShort(255.toShort()) // development manufacturer
         buf.putShort(1.toShort())   // product
         buf.putInt(1)               // serial
         buf.putInt(FitProtocol.toFitTimestamp(timeMs).toInt())
+        buf.put(deviceNameBytes())  // product_name
         val arr = buf.array()
         writeFully(arr)
         dataEndOffset += arr.size
     }
+
+    // The creator device message that most readers, Strava included, take the device name from.
+    private fun writeDeviceInfo() {
+        writeDefinition(10, 23, DEVICE_INFO_FIELDS)
+        val buf = ByteBuffer.allocate(1 + 1 + 2 + 1 + DEVICE_NAME_SIZE).order(ByteOrder.LITTLE_ENDIAN)
+        buf.put(0x0A.toByte()) // local 10
+        buf.put(0.toByte())    // device_index: creator
+        buf.putShort(255.toShort()) // development manufacturer
+        buf.put(5.toByte())    // source_type: local
+        buf.put(deviceNameBytes()) // product_name
+        val arr = buf.array()
+        writeFully(arr)
+        dataEndOffset += arr.size
+    }
+
+    // Null-terminated, truncated to the fixed field size.
+    private fun deviceNameBytes(): ByteArray =
+        productName.toByteArray().copyOf(DEVICE_NAME_SIZE).also { it[DEVICE_NAME_SIZE - 1] = 0 }
 
     // Standard FIT sport message, present even if the session/lap trailer was never written.
     private fun writeSport() {
@@ -844,7 +879,7 @@ object FitReader {
                         pos += 3
                     }
                 }
-                if (hasDev && global != 20 || arch != 0 || global !in setOf(0, 12, 18, 19, 20, 21, 34, 206, 207)) {
+                if (hasDev && global != 20 || arch != 0 || global !in setOf(0, 12, 18, 19, 20, 21, 23, 34, 206, 207)) {
                     status = FitReadStatus.UNSUPPORTED
                     break
                 }

@@ -25,6 +25,7 @@ class TrackIntakeTest : RecordingSession.Host, TrackIntake.Inputs {
     private var sensorReads = 0
     private var error: String? = null
     private var rawTrack: RawTrack? = null
+    private val smoothInputs = mutableListOf<Map<String, Any?>>()
 
     // The file queue runs only when told to, as a busy disk would.
     private val tasks = ArrayDeque<Runnable>()
@@ -46,8 +47,8 @@ class TrackIntakeTest : RecordingSession.Host, TrackIntake.Inputs {
         }
         override fun latest() = dir.listFiles()?.singleOrNull()?.let { FitFileRef(it.name, null, it, it.length(), 0) }
         override fun finish(raw: FitFileRef, endMs: Long, activeMs: Long, smoothFrom: Int, count: Int, replaces: List<FitFileRef>,
-                            track: RawTrack?) =
-            copies.finish(raw, endMs, activeMs, smoothFrom, count, replaces.lastOrNull()) { rawTrack = track; it.smoothTrack(track) }
+                            track: RawTrack?, smooth: Boolean) =
+            copies.finish(raw, endMs, activeMs, smoothFrom, count, replaces.lastOrNull()) { if (smooth) { rawTrack = track; it.smoothTrack(track) } }
         override fun count(raw: FitFileRef) = copies.count(raw)
     }
 
@@ -70,6 +71,7 @@ class TrackIntakeTest : RecordingSession.Host, TrackIntake.Inputs {
     override fun sensors() = sensors.also { sensorReads++ }
     override fun moving(nowMs: Long): Boolean? = true
     override fun sourceChanged(from: String?, to: String, nowMs: Long) { events += "$from>$to" }
+    override fun event(type: String, payload: Map<String, Any?>) { if (type == "smooth_input") smoothInputs += payload }
     override fun filterLog(nowMs: Long): (GpsSample, FilterInput, FilterTrace) -> Unit = { _, _, trace -> decisions += trace.reason }
 
     @After fun clean() {
@@ -98,7 +100,8 @@ class TrackIntakeTest : RecordingSession.Host, TrackIntake.Inputs {
         drain()
         assertEquals(12, state.points.size)
         assertEquals(state.points.last().distanceMeters, state.distanceMeters, 0.0)
-        assertEquals(36.7, state.distanceMeters, 0.2)
+        // The shown distance is the live-smoothed one, slightly under the raw 36.7 m of the straight fixes.
+        assertEquals(36.4, state.distanceMeters, 0.2)
         session.stop()
         drain()
         val file = read()
@@ -129,8 +132,9 @@ class TrackIntakeTest : RecordingSession.Host, TrackIntake.Inputs {
         intake.offer(fix())
         drain()
         assertEquals(4, state.points.size)
-        // 6 steps of 3.3 m from the last point before the pause.
-        assertEquals(6 * 3.34, state.distanceMeters - paused, 0.2)
+        // 6 steps of 3.3 m from the last point before the pause; live smoothing of the single wide gap lengthens
+        // the shown jump a little past the raw 20.04 m.
+        assertEquals(21.2, state.distanceMeters - paused, 0.3)
         assertEquals(1, read().timerEvents.count { !it.start })
     }
 
@@ -161,10 +165,10 @@ class TrackIntakeTest : RecordingSession.Host, TrackIntake.Inputs {
         drain()
         session.stop()
         drain()
-        val track = requireNotNull(rawTrack)
-        // Neither before the start nor in the pause, and also when fused builds the track.
-        assertEquals(6, track.gps.size)
-        assertEquals(state.points.map { it.timestampMs }, track.times)
+        // Raw fixes reach the live smoother, not a separate finish pass: neither before the start nor in the
+        // pause, and also when fused builds the track.
+        assertEquals(6, smoothInputs.last()["rawFixes"])
+        assertNull(rawTrack)
     }
 
     @Test fun geoidModelIsAskedOnlyWhenNothingElseKnowsTheSeaLevel() {

@@ -22,6 +22,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -48,14 +50,18 @@ import androidx.compose.ui.unit.sp
 import dev.stride.reader.Orange
 import dev.stride.reader.R
 import dev.stride.reader.Route
+import dev.stride.reader.Tab
 import dev.stride.reader.TimelineState
 import dev.stride.reader.TopBar
+import dev.stride.reader.activity.ActivityEditorStreams
 import dev.stride.reader.geoPoint
 import dev.stride.reader.localized
 import dev.stride.reader.map.HighlightBlue
 import dev.stride.reader.map.RouteMap
 import dev.stride.reader.map.rememberTileSource
+import dev.stride.reader.screenScope
 import dev.stride.reader.upload.UploadUiState
+import dev.stride.reader.workout.CropContent
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -68,12 +74,20 @@ import kotlin.math.roundToInt
 @Composable
 internal fun TracksScreen(timeline: TimelineState) {
     val context = LocalContext.current
+    val scope = screenScope()
     val onBack = timeline.nav::pop
     var files by remember { mutableStateOf<List<FitFileRef>>(emptyList()) }
     var loadingList by remember { mutableStateOf(true) }
     var selectedRef by remember { mutableStateOf<FitFileRef?>(null) }
     var selectedSummary by remember { mutableStateOf<FitSummary?>(null) }
     var loadError by remember { mutableStateOf<String?>(null) }
+    var resumeTarget by remember { mutableStateOf<FitFileRef?>(null) }
+    // The crop form over a finished track; its summary is frozen while the form is open.
+    var cropRef by remember { mutableStateOf<FitFileRef?>(null) }
+    var cropSummary by remember { mutableStateOf<FitSummary?>(null) }
+    var cropSaving by remember { mutableStateOf(false) }
+    var cropError by remember { mutableStateOf<String?>(null) }
+    val recordingState by TrackRecorder.state.collectAsState()
     val shown = files.filter { it.uploadKey !in timeline.trackDeletion.hidden }
     val deletion = remember(context) {
         val app = context.applicationContext
@@ -113,13 +127,68 @@ internal fun TracksScreen(timeline: TimelineState) {
     }
 
     BackHandler {
-        if (selectedRef != null) selectedRef = null else onBack()
+        when {
+            cropRef != null -> { if (!cropSaving) cropRef = null }
+            selectedRef != null -> selectedRef = null
+            else -> onBack()
+        }
+    }
+
+    resumeTarget?.let { ref ->
+        AlertDialog(
+            onDismissRequest = { resumeTarget = null },
+            title = { Text(stringResource(R.string.resume_recording)) },
+            text = { Text(stringResource(R.string.resume_recording_confirm)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    resumeTarget = null
+                    TrackRecorder.resumeFile(context, ref)
+                    // Show the live recorder.
+                    timeline.nav.pop()
+                    timeline.nav.tab = Tab.RECORD
+                }) { Text(stringResource(R.string.resume_recording)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { resumeTarget = null }) { Text(stringResource(R.string.cancel)) }
+            }
+        )
     }
 
     Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
         Surface(Modifier.fillMaxSize().padding(innerPadding)) {
             val activeRef = selectedRef
-            if (activeRef != null) {
+            val croppingRef = cropRef
+            val croppingSummary = cropSummary
+            if (croppingRef != null && croppingSummary != null) {
+                CropContent(
+                    streams = remember(croppingSummary) { fitEditorStreams(croppingSummary) },
+                    error = cropError,
+                    loading = false,
+                    saving = cropSaving,
+                    isRunPace = croppingSummary.sport != WorkoutSport.BIKE,
+                    onRetry = {},
+                    onBack = { if (!cropSaving) cropRef = null },
+                    onCrop = { start, end ->
+                        scope.launch {
+                            cropSaving = true
+                            cropError = null
+                            try {
+                                TrackRecorder.crop(context, croppingRef, start, end)
+                                files = withContext(Dispatchers.IO) { FitStorage.listFiles(context, limit = 100) }
+                                // MediaStore gives the replaced file a new URI, the name stays.
+                                selectedRef = files.find { it.displayName == croppingRef.displayName }
+                                cropRef = null
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                cropError = e.message ?: localized(R.string.crop_failed)
+                            } finally {
+                                cropSaving = false
+                            }
+                        }
+                    }
+                )
+            } else if (activeRef != null) {
                 TrackDetailContent(
                     ref = activeRef,
                     summary = selectedSummary,
@@ -127,7 +196,10 @@ internal fun TracksScreen(timeline: TimelineState) {
                     uploadState = timeline.uploads[activeRef.uploadKey],
                     onBack = { selectedRef = null },
                     onUpload = { startUpload(activeRef) },
-                    onShare = { FitStorage.share(context, activeRef) }
+                    onShare = { FitStorage.share(context, activeRef) },
+                    onCrop = selectedSummary?.takeIf { it.records.size >= 2 }?.let { summary ->
+                        { cropError = null; cropSummary = summary; cropRef = activeRef }
+                    }
                 )
             } else {
                 Column(Modifier.fillMaxSize()) {
@@ -195,6 +267,16 @@ internal fun TracksScreen(timeline: TimelineState) {
                                                     else -> Unit
                                                 }
                                             }
+                                            IconButton(
+                                                onClick = { resumeTarget = ref },
+                                                enabled = recordingState.phase == RecordingPhase.IDLE && upState !is UploadUiState.Uploading
+                                            ) {
+                                                Icon(
+                                                    Icons.Default.PlayArrow,
+                                                    contentDescription = stringResource(R.string.resume_recording),
+                                                    tint = Orange
+                                                )
+                                            }
                                             UploadIconButton(upState, onClick = { startUpload(ref) })
                                             IconButton(onClick = { FitStorage.share(context, ref) }) {
                                                 Icon(Icons.Default.Share, contentDescription = stringResource(R.string.share_fit))
@@ -242,11 +324,17 @@ private fun TrackDetailContent(
     uploadState: UploadUiState,
     onBack: () -> Unit,
     onUpload: () -> Unit,
-    onShare: () -> Unit
+    onShare: () -> Unit,
+    onCrop: (() -> Unit)?
 ) {
     val tileSource = rememberTileSource()
     Column(Modifier.fillMaxSize()) {
         TopBar(summary?.sport?.label ?: ref.displayName, onBack) {
+            if (onCrop != null) {
+                IconButton(onClick = onCrop, enabled = uploadState !is UploadUiState.Uploading) {
+                    Icon(Icons.Default.Edit, contentDescription = stringResource(R.string.crop_workout))
+                }
+            }
             UploadIconButton(uploadState, onClick = onUpload)
             IconButton(onClick = onShare) {
                 Icon(Icons.Default.Share, contentDescription = stringResource(R.string.share_fit))
@@ -321,6 +409,9 @@ private fun TrackStatsCard(summary: FitSummary, modifier: Modifier = Modifier) {
     val pwrs = recs.mapNotNull { it.power }
     val cads = recs.mapNotNull { it.cadence }
     val temps = recs.mapNotNull { it.temperatureC }
+    val hums = recs.mapNotNull { it.stryd?.humidity }
+    // Running and walking record one foot's cadence; show steps per minute. Cycling keeps crank rpm as is.
+    val cadenceFactor = if (summary.sport == WorkoutSport.BIKE) 1 else 2
 
     Surface(
         modifier,
@@ -343,8 +434,9 @@ private fun TrackStatsCard(summary: FitSummary, modifier: Modifier = Modifier) {
             val extras = buildList {
                 if (hrs.isNotEmpty()) add("♥ ${hrs.average().roundToInt()} / ${hrs.max()}")
                 if (pwrs.isNotEmpty()) add(stringResource(R.string.power_average_max, pwrs.average().roundToInt(), pwrs.max()))
-                if (cads.isNotEmpty()) add("↻ ${cads.average().roundToInt()}")
+                if (cads.isNotEmpty()) add("↻ ${(cads.average() * cadenceFactor).roundToInt()}")
                 if (temps.isNotEmpty()) add("🌡 ${temps.average().roundToInt()}°C")
+                if (hums.isNotEmpty()) add("💧 ${hums.average().roundToInt()}%")
             }
             if (extras.isNotEmpty()) {
                 Text(
@@ -490,6 +582,23 @@ private fun SwipeToDelete(enabled: Boolean, onDelete: () -> Unit, content: @Comp
         }
         Box(Modifier.offset { IntOffset(shift.value.roundToInt(), 0) }.background(MaterialTheme.colorScheme.surface)) { content() }
     }
+}
+
+/** The streams the crop form reads, built from a finished FIT file, index-aligned with its records. */
+private fun fitEditorStreams(summary: FitSummary): ActivityEditorStreams {
+    val recs = summary.records
+    val startMs = recs.firstOrNull()?.timestampMs ?: 0L
+    val points = recs.mapIndexed { i, r -> if (r.hasPosition) geoPoint(r.lat, r.lon).copy(index = i) else null }
+    val route = points.filterNotNull().takeIf { it.size >= 2 }?.let { Route(listOf(it)) }
+    return ActivityEditorStreams(
+        route = route,
+        points = points,
+        time = recs.map { ((it.timestampMs - startMs) / 1000L).toInt() },
+        distance = recs.map { it.distanceMeters },
+        speedKmh = recs.map { it.speedMps * 3.6 },
+        altitude = recs.map { it.altitudeMeters },
+        heartrate = recs.map { it.heartRate }
+    )
 }
 
 private fun formatTrackClock(ms: Long): String {

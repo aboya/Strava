@@ -14,6 +14,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import dev.stride.reader.localized
 import java.util.Locale
+import kotlin.math.roundToInt
 
 data class RecordingNotificationContent(
     val title: String,
@@ -41,25 +42,32 @@ fun buildRecordingNotificationContent(
     connectedSensors: Set<SensorRole>,
     configuredSensors: Set<SensorRole>
 ): RecordingNotificationContent {
-    val title = when (phase) {
-        RecordingPhase.RECORDING -> localized(R.string.recording_title_recording, sport.label)
-        RecordingPhase.PAUSED -> localized(R.string.recording_title_paused, sport.label)
-        RecordingPhase.IDLE -> "Stride"
-    }
     val clock = formatRecordingClock(elapsedMs)
     val dist = localized(R.string.recording_km_value, String.format(Locale.US, "%.2f", distanceMeters / 1000.0))
+    // First line: sport · time · pace-or-speed · distance. Running and walking show pace, cycling shows speed.
+    val avgSpeedMps = if (elapsedMs > 0L) distanceMeters / (elapsedMs / 1000.0) else 0.0
+    val metric = when (sport) {
+        WorkoutSport.BIKE -> localized(R.string.recording_speed, String.format(Locale.US, "%.1f", avgSpeedMps * 3.6))
+        else -> if (avgSpeedMps > 0.1) {
+            val sec = (1000.0 / avgSpeedMps).roundToInt()
+            localized(R.string.recording_pace, String.format(Locale.US, "%d:%02d", sec / 60, sec % 60))
+        } else "—"
+    }
+    val head = when (phase) {
+        RecordingPhase.RECORDING -> sport.label
+        RecordingPhase.PAUSED -> "${sport.label} ⏸"
+        RecordingPhase.IDLE -> "Stride"
+    }
+    val title = listOf(head, clock, metric, dist).joinToString(" · ")
+    // Second line: heart rate and the sensor count.
     val hrChip = when {
         heartRate != null -> "♥ $heartRate"
         SensorRole.HEART_RATE in connectedSensors || SensorRole.HEART_RATE in configuredSensors -> "♥ —"
         else -> null
     }
     val roles = (configuredSensors + connectedSensors).toList()
-    val summaryParts = buildList {
-        add(clock)
-        add(dist)
-        if (hrChip != null) add(hrChip)
-        if (roles.isNotEmpty()) add(localized(R.string.recording_sensors_short, connectedSensors.size, roles.size))
-    }
+    val sensorsShort = if (roles.isNotEmpty()) localized(R.string.recording_sensors_short, connectedSensors.size, roles.size) else null
+    val line2 = listOfNotNull(hrChip, sensorsShort).joinToString(" · ").ifEmpty { localized(R.string.recording_sensors_none) }
     val sensorDetails = if (roles.isEmpty()) {
         localized(R.string.recording_sensors_none)
     } else {
@@ -82,11 +90,10 @@ fun buildRecordingNotificationContent(
         }
         localized(R.string.recording_sensors_list, items.joinToString(", "))
     }
-    val expandedLine1 = listOfNotNull(clock, dist, hrChip?.let { localized(R.string.recording_heart_line, heartRate?.toString() ?: "—") }).joinToString(" · ")
     return RecordingNotificationContent(
         title = title,
-        summaryText = summaryParts.joinToString(" · "),
-        expandedText = "$expandedLine1\n$sensorDetails"
+        summaryText = line2,
+        expandedText = "$line2\n$sensorDetails"
     )
 }
 

@@ -132,6 +132,8 @@ internal fun SensorsScreen(close: () -> Unit) {
                                     TextButton(onClick = {
                                         store.remove(role)
                                         refreshSaved()
+                                        // Pick up the change in an ongoing recording without a stop.
+                                        TrackRecorder.reloadSettings(context)
                                     }) { Text(stringResource(R.string.delete), color = colors.error) }
                                 }
                             }
@@ -178,6 +180,8 @@ internal fun SensorsScreen(close: () -> Unit) {
                                     Modifier.fillMaxWidth().clickable {
                                         store.save(role, dev.address, dev.name)
                                         refreshSaved()
+                                        // Pick up the new sensor in an ongoing recording without a stop.
+                                        TrackRecorder.reloadSettings(context)
                                         ble.stopScan()
                                         scanningRole = null
                                     }.padding(vertical = 10.dp),

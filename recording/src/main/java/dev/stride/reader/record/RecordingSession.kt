@@ -1,6 +1,7 @@
 package dev.stride.reader.record
 
 import android.content.Context
+import android.os.Build
 import android.os.SystemClock
 import dev.stride.reader.localized
 import dev.stride.reader.optional
@@ -76,9 +77,10 @@ interface RecordingFiles {
     // Works on a copy of the last of the files, [replaces] stay until it is finished.
     fun resume(source: FitFileRef, replaces: List<FitFileRef>, atMs: Long): OpenedRecording
     fun latest(): FitFileRef?
-    // [track] is null when the process that recorded it is gone.
+    // [smooth] runs the one-pass finish smoothing; the live smoother leaves it off, a recovery turns it on.
+    // [track] carries the raw fixes and turns for that pass, null when the process that recorded it is gone.
     fun finish(raw: FitFileRef, endMs: Long, activeMs: Long, smoothFrom: Int, count: Int, replaces: List<FitFileRef>,
-               track: RawTrack?): FitSummary
+               track: RawTrack?, smooth: Boolean): FitSummary
     fun count(raw: FitFileRef): Int
 }
 
@@ -87,8 +89,11 @@ internal class StoredRecordings(private val context: Context?) : RecordingFiles 
 
     override fun create(sport: WorkoutSport, atMs: Long, indoor: Boolean): OpenedRecording {
         val handle = FitStorage.createNew(requireNotNull(context), sport, atMs)
+        // Shown as the recording device in Strava, e.g. "Stride Pixel 10 Pro".
+        val productName = "$DEFAULT_PRODUCT_NAME ${Build.MODEL.orEmpty()}".trim()
         return try {
-            OpenedRecording(handle, FitWriter(handle.channel, sport, atMs, resumeFrom = null, indoor = indoor), sport)
+            OpenedRecording(handle, FitWriter(handle.channel, sport, atMs, resumeFrom = null, indoor = indoor,
+                productName = productName), sport)
         } catch (e: Exception) {
             runCatching { handle.close() }
             throw e
@@ -103,8 +108,8 @@ internal class StoredRecordings(private val context: Context?) : RecordingFiles 
     override fun latest() = context?.let(FitStorage::findLatest)
 
     override fun finish(raw: FitFileRef, endMs: Long, activeMs: Long, smoothFrom: Int, count: Int,
-                        replaces: List<FitFileRef>, track: RawTrack?): FitSummary {
-        val result = copies.finish(raw, endMs, activeMs, smoothFrom, count, replaces.lastOrNull()) { it.smoothTrack(track) }
+                        replaces: List<FitFileRef>, track: RawTrack?, smooth: Boolean): FitSummary {
+        val result = copies.finish(raw, endMs, activeMs, smoothFrom, count, replaces.lastOrNull()) { if (smooth) it.smoothTrack(track) }
         // Copies of an interrupted continuation. Everything in them is in the finished file.
         replaces.dropLast(1).forEach(copies::retire)
         return result
@@ -136,6 +141,8 @@ class RecordingSession(
         fun fileClosed() = Unit
         // The turns of the phone since the start, for the smoothing.
         fun turns(): TurnTrack? = null
+        // Only the turns from [fromMs], for a live window. Defaults to the whole track.
+        fun turns(fromMs: Long): TurnTrack? = turns()
         fun event(type: String, payload: Map<String, Any?>) = Unit
         fun writeFailed(message: String?) = Unit
         // On the main thread.
@@ -159,6 +166,9 @@ class RecordingSession(
     private var writes = FitWriteStatus()
     // Only in memory: after the process was killed the part before it is smoothed without them.
     private val rawPositions = mutableListOf<TrackObservation>()
+    // Smooths the track as it is recorded, so the file and the shown distance are already right at Stop. Lost with
+    // the process; a recovered recording is smoothed in one pass instead (see [finishInterrupted]).
+    private var live: LiveSmoother? = null
 
     // Replaced in the queue. The same pipeline replays raw logs in the recordreplay probe.
     @Volatile
@@ -178,6 +188,10 @@ class RecordingSession(
             files.resume(files.latest() ?: error(localized(R.string.recording_no_saved_file)), emptyList(), now())
         }
     }
+
+    /** Continues a chosen finished file: new points are appended and replace it on stop. */
+    fun resumeFile(source: FitFileRef): Boolean =
+        open(localized(R.string.recording_continue_failed)) { files.resume(source, emptyList(), now()) }
 
     fun recover(active: ActiveRecording) =
         resume(active, paused = active.stage == RecordingStage.PAUSED, attempts = active.attempts + 1)
@@ -208,6 +222,8 @@ class RecordingSession(
             rawPositions.clear()
             writes = FitWriteStatus()
             pipeline = pipelineFor(opened.resumed)
+            // A resumed file's own points are kept as already finalized, so new indices line up with the file.
+            live = LiveSmoother(opened.sport).also { opened.resumed?.records?.let(it::seed) }
             marker.write(ActiveRecording(SavedFile.of(opened.handle.ref), opened.replaces.map(SavedFile::of), opened.sport,
                 RecordingStage.RECORDING, now(), attempts, indoor = opened.indoor))
             host.fileOpened(opened)
@@ -266,6 +282,17 @@ class RecordingSession(
         queue.launch { if (current != null) rawPositions.add(position) }
     }
 
+    /**
+     * In the queue, right after the accepted record and the filter's tail rewrites reached the file. Smooths the
+     * live window and returns the points to persist in place, plus the whole track and distance for the screen.
+     */
+    fun smoothLive(accepted: FitRecord, tailUpdates: List<Pair<Int, FitRecord>>): LiveSmoother.Result {
+        val ls = live ?: return LiveSmoother.Result(emptyList(), listOf(accepted), accepted.distanceMeters)
+        ls.append(accepted)
+        for ((index, record) in tailUpdates) ls.update(index, record)
+        return ls.advance(accepted.timestampMs, rawPositions, host.turns(accepted.timestampMs - LiveSmoother.DEFAULT_WINDOW_MS))
+    }
+
     // A full disk must not take the recording down: the track goes on in memory and the screen says why
     // the file does not grow.
     fun writing(block: () -> Unit) {
@@ -295,13 +322,21 @@ class RecordingSession(
     private suspend fun finish(endMs: Long, activeMs: Long) {
         val recording = requireNotNull(current)
         host.fileClosing(activeMs, endMs)
+        // The live smoother has already finalized all but the last window; finalize that tail into the open file so
+        // the finished file is complete and needs no separate smoothing pass.
+        writing {
+            live?.let { ls ->
+                val result = ls.finish(rawPositions, host.turns(0))
+                for ((index, record) in result.finalized) recording.writer.updateRecordInPlace(index, record)
+                host.event("smooth_input", mapOf("finalizedTail" to result.finalized.size, "rawFixes" to rawPositions.size,
+                    "turnSamples" to host.turns()?.size))
+            }
+        }
         val flushError = close()
         val failure = writes.result(flushError) ?: complete {
             marker.update { it.copy(stage = RecordingStage.FINISHING, endMs = endMs, activeMs = activeMs, smoothFrom = recording.writer.smoothFrom) }
-            val track = RawTrack(recording.writer.recordTimes, rawPositions.toList(), host.turns())
-            host.event("smooth_input", mapOf("rawFixes" to track.gps.size, "turnSamples" to track.turns?.size))
             files.finish(recording.handle.ref, endMs, activeMs, recording.writer.smoothFrom, recording.writer.recordCount,
-                recording.replaces, track)
+                recording.replaces, track = null, smooth = false)
         }
         done(failure, activeMs)
     }
@@ -314,8 +349,9 @@ class RecordingSession(
             writes = FitWriteStatus()
             val raw = active.file.ref()
             done(complete {
+                // The live smoother's state went with the process, so smooth the whole file in one pass.
                 files.finish(raw, active.endMs, active.activeMs, active.smoothFrom, files.count(raw), active.replaces.map { it.ref() },
-                    track = null)
+                    track = null, smooth = true)
             }, null)
         }
         return true

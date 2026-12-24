@@ -169,6 +169,8 @@ internal suspend fun trackCompareProbe(context: Context, offset: Int, peer: Stri
     variants["applied"] = smoothRecords(records, replay.sport, raw, turns).map { SmoothedPoint(it.timestampMs, it.lat, it.lon) }
     variants["applied_noTurns"] = smoothRecords(records, replay.sport, raw).map { SmoothedPoint(it.timestampMs, it.lat, it.lon) }
     variants["applied_noGps"] = smoothRecords(records, replay.sport).map { SmoothedPoint(it.timestampMs, it.lat, it.lon) }
+    // Fed point by point as a recording does; finalized live, no stop pass. Should match "applied".
+    variants["live"] = liveSmoothed(replay.sport, records, raw, turns)
     val peerInside = other.filter { it.timeMs in startMs..times.last() }
     val peerLength = peerInside.zipWithNext { a, b -> GeoMath.distanceMeters(a.lat, a.lon, b.lat, b.lon) }.sum()
     return mapOf(
@@ -183,8 +185,35 @@ internal suspend fun trackCompareProbe(context: Context, offset: Int, peer: Stri
         "peerOverlapDistanceM" to peerLength.roundToInt(),
         "peerTurnDegPerKm" to turning(peerInside.map { p ->
             ((p.lon - peerInside.first().lon) * 111_195.0 * cos(p.lat * PI / 180)) to ((p.lat - peerInside.first().lat) * 111_195.0) }),
-        "variants" to variants.mapValues { (_, points) -> compareTracks(points, other, startMs) }
+        "variants" to variants.mapValues { (_, points) -> compareTracks(points, other, startMs) },
+        // Direct proof that the live smoother reproduces the stop pass: distance between the two tracks per point.
+        "liveVsApplied" to deviation(variants["live"]!!, variants["applied"]!!),
+        "liveDistanceM" to pathLength(variants["live"]!!).roundToInt(),
+        "appliedDistanceM" to pathLength(variants["applied"]!!).roundToInt()
     )
+}
+
+/** Feeds [records] through [LiveSmoother] one at a time, as the recorder does, and returns the finalized track. */
+internal fun liveSmoothed(sport: dev.stride.reader.record.WorkoutSport, records: List<dev.stride.reader.record.FitRecord>,
+                          raw: List<TrackObservation>, turns: dev.stride.reader.record.TurnTrack?): List<SmoothedPoint> {
+    val live = dev.stride.reader.record.LiveSmoother(sport)
+    val out = arrayOfNulls<SmoothedPoint>(records.size)
+    fun take(result: dev.stride.reader.record.LiveSmoother.Result) =
+        result.finalized.forEach { (i, r) -> out[i] = SmoothedPoint(r.timestampMs, r.lat, r.lon) }
+    for (r in records) {
+        live.append(r)
+        take(live.advance(r.timestampMs, raw, turns))
+    }
+    take(live.finish(raw, turns))
+    return out.mapIndexed { i, p -> p ?: SmoothedPoint(records[i].timestampMs, records[i].lat, records[i].lon) }
+}
+
+private fun pathLength(points: List<SmoothedPoint>) =
+    points.zipWithNext { a, b -> GeoMath.distanceMeters(a.lat, a.lon, b.lat, b.lon) }.sum()
+
+private fun deviation(a: List<SmoothedPoint>, b: List<SmoothedPoint>): Map<String, Any?> {
+    val d = a.indices.map { GeoMath.distanceMeters(a[it].lat, a[it].lon, b[it].lat, b[it].lon) }.sorted()
+    return mapOf("p50" to pick(d, 0.5), "p90" to pick(d, 0.9), "max" to pick(d, 1.0))
 }
 
 /**

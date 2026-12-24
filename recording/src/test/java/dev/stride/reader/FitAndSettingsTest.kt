@@ -16,6 +16,7 @@ import dev.stride.reader.record.buildRecordingNotificationContent
 import dev.stride.reader.record.parseGpsPollSeconds
 import dev.stride.reader.record.recordsTimerMs
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -196,11 +197,12 @@ class FitAndSettingsTest {
             connectedSensors = setOf(SensorRole.HEART_RATE, SensorRole.BIKE_POWER_CADENCE),
             configuredSensors = setOf(SensorRole.HEART_RATE, SensorRole.BIKE_POWER_CADENCE, SensorRole.BIKE_SPEED)
         )
-        assertEquals("Запись · Велосипед", notif.title)
-        assertTrue(notif.summaryText.contains("01:01:05"))
-        assertTrue(notif.summaryText.contains("12.34 км"))
+        // First line: sport · time · speed (cycling) · distance.
+        assertEquals("Велосипед · 01:01:05 · 12.1 км/ч · 12.34 км", notif.title)
+        // Second line: heart rate and sensor count.
         assertTrue(notif.summaryText.contains("♥ 148"))
         assertTrue(notif.summaryText.contains("2/3"))
+        assertFalse(notif.summaryText.contains("01:01:05"))
         assertTrue(notif.expandedText.contains("Пульс 148"))
         assertTrue(notif.expandedText.contains("Мощность 235 Вт / 88 об"))
         assertTrue(notif.expandedText.contains("Велоскорость (поиск)"))

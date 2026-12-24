@@ -65,11 +65,17 @@ internal fun fitStorageProbe(context: Context): Map<String, Any> {
         val remaining = files()
         val published = remaining.single()
         val verified = FitStorage.openForAppend(context, published).use { FitReader.read(it.channel) }
+        // The same replacement as the crop on the screen of a track.
+        copies.cropFinish(published, 1, 4)
+        val cropped = files()
+        val croppedFile = FitStorage.openForAppend(context, cropped.single()).use { FitReader.read(it.channel) }
         // The same deletion as the swipe on the screen of tracks.
-        FitStorage.delete(context, published)
+        FitStorage.delete(context, cropped.single())
         return mapOf("trackDeleted" to files().isEmpty(), "failedFitPreserved" to failedSafely, "remaining" to remaining.size,
             "originalDeleted" to (published.uri != uri), "nameKept" to (published.displayName == name),
-            "records" to verified.records.size, "timerMs" to verified.timerMs, "crcValid" to verified.crcValid)
+            "records" to verified.records.size, "timerMs" to verified.timerMs, "crcValid" to verified.crcValid,
+            "cropNameKept" to (cropped.single().displayName == name), "cropRecords" to croppedFile.records.size,
+            "cropTimerMs" to croppedFile.timerMs, "cropCrcValid" to croppedFile.crcValid)
     } finally {
         files().forEach { resolver.delete(requireNotNull(it.uri), null, null) }
     }

@@ -339,6 +339,8 @@
     <string name="track_date_size">%1$s · %2$s КБ</string>
     <string name="track_uploaded">Загружено · #%1$s</string>
     <string name="upload_to_strava">Загрузить в Strava</string>
+    <string name="resume_recording">Продолжить запись</string>
+    <string name="resume_recording_confirm">Продолжить запись этого трека? Новые точки добавятся в этот файл.</string>
     <string name="track_too_short">Недостаточно точек для отображения трека</string>
     <string name="average_speed_short">Ср. ск.</string>
     <string name="ascent">Набор</string>

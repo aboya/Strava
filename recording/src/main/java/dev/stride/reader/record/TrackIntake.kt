@@ -61,13 +61,22 @@ class TrackIntake(
                 update { it.copy(speedMps = active.filter.smoothedSpeedMps()) }
                 return@withFile
             }
+            var live: LiveSmoother.Result? = null
             session.writing {
                 writer.appendRecord(accepted)
                 for ((index, fixed) in trace.splineUpdates) writer.updateRecordInPlace(index, fixed)
-                if (writer.recordCount % FLUSH_EVERY == 0 || trace.splineUpdates.isNotEmpty()) writer.flushHeaderAndCrc()
+                // The live smoother finalizes points past the lag; they replace the raw ones in the file.
+                val result = session.smoothLive(accepted, trace.splineUpdates)
+                for ((index, fixed) in result.finalized) writer.updateRecordInPlace(index, fixed)
+                live = result
+                if (writer.recordCount % FLUSH_EVERY == 0 || result.finalized.isNotEmpty() || trace.splineUpdates.isNotEmpty()) {
+                    writer.flushHeaderAndCrc()
+                }
             }
-            val points = active.filter.currentPoints()
-            update { it.copy(points = points, distanceMeters = active.filter.totalDistanceMeters(), speedMps = accepted.speedMps) }
+            val result = live
+            if (result != null) {
+                update { it.copy(points = result.points, distanceMeters = result.distanceMeters, speedMps = accepted.speedMps) }
+            }
         }
     }
 

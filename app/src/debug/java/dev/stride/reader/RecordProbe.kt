@@ -792,6 +792,13 @@ internal suspend fun recordRunProbe(context: Context, action: String?): Map<Stri
             }
             if (action == "stop") awaitPhase(idle = true) else delay(1500)
         }
+        "resumefile" -> {
+            if (own == null) throw BadProbe("start_first")
+            if (phase != RecordingPhase.IDLE || active != null) throw BadProbe("recording")
+            val ref = FitStorage.listFiles(context).firstOrNull { isOwn(it.displayName) } ?: throw BadProbe("no_own_file")
+            withContext(Dispatchers.Main) { TrackRecorder.resumeFile(context, ref) }
+            awaitPhase(idle = false)
+        }
         "discard" -> {
             if (own == null) throw BadProbe("nothing_to_discard")
             if (phase != RecordingPhase.IDLE) throw BadProbe("stop_first")

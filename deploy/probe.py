@@ -9,13 +9,13 @@ import sys
 
 
 def probe(cmd, entity=None, *, peer=None, time=None, offset=None, sports=None, source=None, viewport=None,
-          tab=None, tracks=None, query=None):
+          tab=None, tracks=None, query=None, start=None, end=None):
     sdk = Path(os.environ.get("ANDROID_HOME", r"D:\ProgramData\AndroidStudioSDK"))
     adb = sdk / "platform-tools" / ("adb.exe" if os.name == "nt" else "adb")
     args = [str(adb) if adb.is_file() else "adb", "shell", "am", "broadcast", "--user", "0",
             "-n", "dev.stride.reader/.ProbeReceiver"]
     for key, value in dict(cmd=cmd, id=entity, peer=peer, time=time, offset=offset, sports=sports,
-                           source=source, viewport=viewport, tab=tab, tracks=tracks,
+                           source=source, viewport=viewport, tab=tab, tracks=tracks, start=start, end=end,
                            query=query.encode("utf-8").hex() if query else None).items():
         if value is not None:
             if not re.fullmatch(r"[a-z0-9_:,]+", str(value)):
@@ -35,7 +35,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cmd", choices=["refactor", "activity", "streams", "athlete", "flyby", "labels", "week", "calendar",
                                         "layout", "charts", "store", "segments", "mapsegment", "routes", "star", "mappopup", "media", "routegpx", "effortgpx",
-                                        "activitygpx", "originalfile", "splits", "attempts", "matched", "network", "mapykey", "record", "recordrun", "recordlog", "imucheck", "recordreplay", "tracksmooth", "tracklaps", "uploadtrack", "manual", "editactions", "challenge", "clubs", "club", "mentions", "report", "companions", "profilesettings", "gear", "notifications", "comments", "feed", "training", "page", "sports"])
+                                        "activitygpx", "originalfile", "splits", "attempts", "matched", "network", "mapykey", "record", "recordrun", "recordlog", "imucheck", "recordreplay", "tracksmooth", "tracklaps", "croptrack", "uploadtrack", "manual", "editactions", "challenge", "clubs", "club", "mentions", "report", "companions", "profilesettings", "gear", "notifications", "comments", "feed", "training", "page", "sports"])
     parser.add_argument("entity", nargs="?", help="activity, athlete, segment or route ID, year for calendar")
     parser.add_argument("--sports", help="week filter (run,ride,walk) or one sport for layout, charts, routes, mapsegment or manual")
     parser.add_argument("--tab", choices=["starred", "created", "hidden"], help="segments tab")
@@ -47,9 +47,11 @@ if __name__ == "__main__":
     parser.add_argument("--time", help="Flyby clock on the phone, or seconds from each start for attempts, HH:MM:SS")
     parser.add_argument("--viewport", help="labels: map width x height in dp (default 400x700)")
     parser.add_argument("--offset", type=int, help="first sample, participant or effort index (zero-based)")
+    parser.add_argument("--start", type=int, help="croptrack: first kept point index (default drops a tenth)")
+    parser.add_argument("--end", type=int, help="croptrack: last kept point index (default drops a tenth)")
     options = vars(parser.parse_args())
-    if options["cmd"] not in ("mentions", "comments", "sports") and (options["entity"] is None) != (options["cmd"] in ("refactor", "week", "segments", "routes", "network", "mapykey", "record", "recordrun", "recordlog", "imucheck", "recordreplay", "tracksmooth", "tracklaps", "uploadtrack", "manual", "clubs", "profilesettings", "gear", "notifications", "feed", "training")):
-        parser.error("Provide an ID or year for every command except refactor, week, segments, routes, network, mapykey, record, recordlog, imucheck, recordreplay, tracksmooth, tracklaps, uploadtrack, manual, clubs, mentions, comments, profilesettings, gear, notifications, feed and training")
+    if options["cmd"] not in ("mentions", "comments", "sports") and (options["entity"] is None) != (options["cmd"] in ("refactor", "week", "segments", "routes", "network", "mapykey", "record", "recordrun", "recordlog", "imucheck", "recordreplay", "tracksmooth", "tracklaps", "croptrack", "uploadtrack", "manual", "clubs", "profilesettings", "gear", "notifications", "feed", "training")):
+        parser.error("Provide an ID or year for every command except refactor, week, segments, routes, network, mapykey, record, recordlog, imucheck, recordreplay, tracksmooth, tracklaps, croptrack, uploadtrack, manual, clubs, mentions, comments, profilesettings, gear, notifications, feed and training")
     try:
         result = probe(**options)
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:

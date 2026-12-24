@@ -37,6 +37,7 @@ class TrackRecorderService : Service(), RecordingSession.Host {
         const val ACTION_RESUME = "dev.stride.reader.record.RESUME"
         const val ACTION_STOP = "dev.stride.reader.record.STOP"
         const val ACTION_RESUME_LAST = "dev.stride.reader.record.RESUME_LAST"
+        const val ACTION_RESUME_FILE = "dev.stride.reader.record.RESUME_FILE"
         const val ACTION_RELOAD_SETTINGS = "dev.stride.reader.record.RELOAD_SETTINGS"
         const val ACTION_REFRESH_NOTIF = "dev.stride.reader.record.REFRESH_NOTIF"
         // A recording left by a killed process. The system asks for it with an empty intent.
@@ -121,6 +122,11 @@ class TrackRecorderService : Service(), RecordingSession.Host {
                 val active = marker.read()
                 if (enterForeground(active?.sport, active?.indoor == true)) session.resumeLast()
             }
+            ACTION_RESUME_FILE -> {
+                val target = TrackRecorder.takeResumeTarget()
+                if (target == null) stopSelf()
+                else if (enterForeground(null, indoor = false)) session.resumeFile(target)
+            }
             // Started again by the system after the process was killed. Since Android 14 it says at once whether
             // the location may be used now, see enterForeground. Before that GPS would silently stay empty.
             null -> recover(startId, location = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
@@ -139,6 +145,15 @@ class TrackRecorderService : Service(), RecordingSession.Host {
                     }
                     if (sensorsActive && TrackRecorder.state.value.gps) {
                         locations.restart()
+                    }
+                }
+                // Sensors paired (or removed) in settings while recording: connect them now, without a stop.
+                if (sensorsActive) {
+                    val btGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+                        granted(Manifest.permission.BLUETOOTH_CONNECT)
+                    if (btGranted) {
+                        logEvent("lifecycle") { mapOf("event" to "reload_sensors") }
+                        ble.connectConfigured()
                     }
                 }
             }
@@ -214,6 +229,8 @@ class TrackRecorderService : Service(), RecordingSession.Host {
     }
 
     override fun turns() = motion.turns.track()
+
+    override fun turns(fromMs: Long) = motion.turns.track(fromMs)
 
     override fun started(recording: OpenedRecording, elapsedMs: Long) {
         // Before the phase changes: the preview lets the sensors go when it does.

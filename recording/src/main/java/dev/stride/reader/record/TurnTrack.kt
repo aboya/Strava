@@ -73,6 +73,14 @@ class TurnTracker {
 
     @Synchronized fun track() = TurnTrack(times.copyOf(size), angles.copyOf(size))
 
+    /** Only the tail from [fromMs] (with one sample before it for interpolation), so a live window stays cheap. */
+    @Synchronized fun track(fromMs: Long): TurnTrack {
+        var start = 0
+        while (start < size && times[start] < fromMs) start++
+        start = (start - 1).coerceAtLeast(0)
+        return TurnTrack(times.copyOfRange(start, size), angles.copyOfRange(start, size))
+    }
+
     companion object {
         private const val PERIOD_MS = 100L
 

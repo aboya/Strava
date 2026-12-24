@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
 import dev.stride.reader.Debug
+import dev.stride.reader.localized
 import dev.stride.reader.optional
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -17,6 +18,12 @@ import kotlinx.coroutines.withContext
 object TrackRecorder {
     private val _state = MutableStateFlow(RecordingState())
     val state: StateFlow<RecordingState> = _state.asStateFlow()
+
+    // The file a resume-file request targets, read once by the service (same process).
+    @Volatile
+    private var resumeTarget: FitFileRef? = null
+
+    internal fun takeResumeTarget(): FitFileRef? = resumeTarget.also { resumeTarget = null }
 
     fun update(transform: (RecordingState) -> RecordingState) {
         _state.update(transform)
@@ -42,6 +49,13 @@ object TrackRecorder {
     suspend fun delete(context: Context, ref: FitFileRef) {
         withContext(Dispatchers.IO) { FitStorage.delete(context, ref) }
         refreshLastFile(context)
+    }
+
+    /** Replaces a finished track with its points [start]..[end], the way Strava's crop keeps a middle stretch. */
+    suspend fun crop(context: Context, ref: FitFileRef, start: Int, end: Int): FitSummary = withContext(Dispatchers.IO) {
+        check(!uses(context, ref)) { localized(R.string.recording_fit_check_failed) }
+        val productName = "$DEFAULT_PRODUCT_NAME ${android.os.Build.MODEL.orEmpty()}".trim()
+        FitCopies(context).cropFinish(ref, start, end, productName).also { refreshLastFile(context) }
     }
 
     fun start(context: Context, sport: WorkoutSport, gps: Boolean = true) {
@@ -74,6 +88,16 @@ object TrackRecorder {
     fun resumeLast(context: Context) {
         val intent = Intent(context, TrackRecorderService::class.java).apply {
             action = TrackRecorderService.ACTION_RESUME_LAST
+        }
+        ContextCompat.startForegroundService(context, intent)
+    }
+
+    /** Continues recording into a chosen, already finished track. */
+    fun resumeFile(context: Context, ref: FitFileRef) {
+        if (_state.value.phase != RecordingPhase.IDLE) return
+        resumeTarget = ref
+        val intent = Intent(context, TrackRecorderService::class.java).apply {
+            action = TrackRecorderService.ACTION_RESUME_FILE
         }
         ContextCompat.startForegroundService(context, intent)
     }

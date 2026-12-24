@@ -108,6 +108,35 @@ class FitCopies(private val context: Context? = null,
         }
     }
 
+    /** Replaces [source] with its points [start]..[end], finalized again. The working copy is discarded unless the
+     * verified result takes the source's place. */
+    fun cropFinish(source: FitFileRef, start: Int, end: Int, productName: String = DEFAULT_PRODUCT_NAME): FitSummary {
+        val temp = create(source, live = false)
+        var published = false
+        try {
+            val src = open(source).use { FitReader.read(it.channel, source.displayName) }
+            src.requireReadable()
+            val expectedCount = end - start + 1
+            open(temp).use { handle -> FitCrop.write(handle.channel, src, start, end, productName) }
+            val result = open(temp).use { FitReader.read(it.channel) }
+            result.verify(expectedCount, src.sport)
+            if (temp.file != null) {
+                Files.move(temp.file.toPath(), requireNotNull(source.file).toPath(),
+                    StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+                published = true
+            } else {
+                // MediaStore cannot atomically replace a row: make the good copy visible, then drop the source.
+                expose(temp, temp.displayName.removeSuffix(".part") + ".fit")
+                published = true
+                remove(source)
+                expose(temp, source.displayName)
+            }
+            return result
+        } finally {
+            if (!published) remove(temp)
+        }
+    }
+
     fun finish(source: FitFileRef, endMs: Long, activeMs: Long, smoothFrom: Int, expectedCount: Int,
                previous: FitFileRef? = null, smooth: (FitWriter) -> Unit = { it.smoothTrack() }): FitSummary {
         val temp = create(source, live = false)

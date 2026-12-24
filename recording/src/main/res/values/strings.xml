@@ -33,9 +33,9 @@
     <string name="recording_log_unavailable">Лог недоступен</string>
     <string name="recording_log_read_failed">Не удалось прочитать лог</string>
     <!-- RecordingNotification -->
-    <string name="recording_title_recording">Запись · %1$s</string>
-    <string name="recording_title_paused">Пауза · %1$s</string>
     <string name="recording_km_value">%1$s км</string>
+    <string name="recording_pace">%1$s/км</string>
+    <string name="recording_speed">%1$s км/ч</string>
     <string name="recording_sensors_short">датч. %1$s/%2$s</string>
     <string name="recording_sensors_none">Датчики: нет</string>
     <string name="recording_heart">Пульс %1$s</string>
@@ -51,7 +51,6 @@
     <string name="recording_temperature">Темп. %1$s</string>
     <string name="recording_temperature_searching">Темп. (поиск)</string>
     <string name="recording_sensors_list">Датчики: %1$s</string>
-    <string name="recording_heart_line">Пульс: %1$s</string>
     <string name="recording_channel_name">Запись тренировки</string>
     <string name="recording_channel_description">Постоянное уведомление с метриками и управлением во время записи трека</string>
     <string name="recording_ask_channel_name">Прерванная запись</string>

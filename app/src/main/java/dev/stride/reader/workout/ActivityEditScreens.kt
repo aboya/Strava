@@ -53,22 +53,47 @@ internal fun CropActivityScreen(
     onBack: () -> Unit
 ) {
     val account = LocalAccount.current
-    BackHandler(onBack = onBack)
     val scope = screenScope()
     val edits = retain("edits", item.id) { TrackEdits(item, demo, account.activities) }
     val edit = retain("edit", item.id) { edits.crop() }
     LoadOnce("load", item.id, edit.form.version) { edit.load() }
+    val data = edit.data
+    CropContent(
+        streams = data?.streams,
+        error = edit.error,
+        loading = data == null && edit.error == null,
+        saving = edit.saving,
+        isRunPace = item.usesShoes,
+        onRetry = { edit.form.reload() },
+        onBack = onBack,
+        onCrop = { start, end -> scope.launch { if (edits.crop(edit, start, end)) onDone() } }
+    )
+}
 
+/**
+ * The crop form over a track: the same map, sliders and charts whether the track comes from Strava
+ * ([CropActivityScreen]) or from a FIT file on the phone. [onCrop] gets the kept range to apply.
+ */
+@Composable
+internal fun CropContent(
+    streams: ActivityEditorStreams?,
+    error: String?,
+    loading: Boolean,
+    saving: Boolean,
+    isRunPace: Boolean,
+    onRetry: () -> Unit,
+    onBack: () -> Unit,
+    onCrop: (startIndex: Int, endIndex: Int) -> Unit
+) {
+    BackHandler(onBack = onBack)
     MaterialTheme(colorScheme = WorkoutColors) {
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize()) {
-                val data = edit.data
-                val streams = data?.streams
                 val lastIndex = ((streams?.points?.size ?: 0) - 1).coerceAtLeast(1)
-                var startIndex by retain("startIndex", data) { mutableIntStateOf(0) }
-                var endIndex by retain("endIndex", data) { mutableIntStateOf(lastIndex) }
-                var activeHandle by remember(data) { mutableStateOf<TrimHandle?>(null) }
-                var frozenWindow by remember(data) { mutableStateOf<IntRange?>(null) }
+                var startIndex by retain("startIndex", streams) { mutableIntStateOf(0) }
+                var endIndex by retain("endIndex", streams) { mutableIntStateOf(lastIndex) }
+                var activeHandle by remember(streams) { mutableStateOf<TrimHandle?>(null) }
+                var frozenWindow by remember(streams) { mutableStateOf<IntRange?>(null) }
 
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = 56.dp),
@@ -77,22 +102,18 @@ internal fun CropActivityScreen(
                     BackButton(onBack)
                     Text(stringResource(R.string.crop_workout), fontSize = 19.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                     TextButton(
-                        enabled = data != null && !edit.saving && (startIndex > 0 || endIndex < lastIndex) && startIndex < endIndex,
-                        onClick = {
-                            scope.launch {
-                                if (edits.crop(edit, startIndex, endIndex)) onDone()
-                            }
-                        }
+                        enabled = streams != null && !saving && (startIndex > 0 || endIndex < lastIndex) && startIndex < endIndex,
+                        onClick = { onCrop(startIndex, endIndex) }
                     ) { Text(stringResource(R.string.crop), fontWeight = FontWeight.Bold) }
                 }
                 HorizontalDivider()
-                if ((data == null && edit.error == null) || edit.saving) {
+                if (loading || saving) {
                     LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
                 }
-                edit.error?.let { msg ->
+                error?.let { msg ->
                     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(msg, color = MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f))
-                        if (data == null) TextButton(onClick = { edit.form.reload() }) { Text(stringResource(R.string.retry)) }
+                        if (streams == null) TextButton(onClick = onRetry) { Text(stringResource(R.string.retry)) }
                     }
                 }
                 if (streams == null || streams.points.size < 2) return@Column
@@ -128,7 +149,6 @@ internal fun CropActivityScreen(
                     )
                 }
 
-                val isRunPace = item.usesShoes
                 val activeIndex = if (activeHandle == TrimHandle.END) endIndex else startIndex
 
                 Column(
@@ -157,7 +177,7 @@ internal fun CropActivityScreen(
                             endIndex = nextEnd
                         },
                         valueRange = 0f..lastIndex.toFloat(),
-                        enabled = !edit.saving,
+                        enabled = !saving,
                         colors = SliderDefaults.colors(
                             thumbColor = Orange,
                             activeTrackColor = Orange,
@@ -168,8 +188,8 @@ internal fun CropActivityScreen(
                     TrimControlRow(
                         label = stringResource(R.string.start),
                         valueText = stringResource(R.string.cut_seconds, startCutSec),
-                        canMinus = !edit.saving && startIndex > 0,
-                        canPlus = !edit.saving && startIndex + 1 < endIndex,
+                        canMinus = !saving && startIndex > 0,
+                        canPlus = !saving && startIndex + 1 < endIndex,
                         onMinus = {
                             frozenWindow = null
                             startIndex = (startIndex - 1).coerceAtLeast(0)
@@ -185,8 +205,8 @@ internal fun CropActivityScreen(
                     TrimControlRow(
                         label = stringResource(R.string.end),
                         valueText = stringResource(R.string.cut_seconds, endCutSec),
-                        canMinus = !edit.saving && endIndex - 1 > startIndex,
-                        canPlus = !edit.saving && endIndex < lastIndex,
+                        canMinus = !saving && endIndex - 1 > startIndex,
+                        canPlus = !saving && endIndex < lastIndex,
                         onMinus = {
                             frozenWindow = null
                             endIndex = (endIndex - 1).coerceAtLeast(startIndex + 1)
@@ -638,46 +658,12 @@ private fun BoxScope.DrawSplitRoute(
     project: (MapPoint) -> Offset
 ) {
     Canvas(Modifier.matchParentSize()) {
-        val keepPath = Path()
-        val otherPath = Path()
-        var lastKeep: Offset? = null
-        var lastOther: Offset? = null
-        var prevInKeep: Boolean? = null
-
-        points.forEachIndexed { index, pt ->
-            if (pt == null) {
-                lastKeep = null
-                lastOther = null
-                prevInKeep = null
-                return@forEachIndexed
-            }
-            val pos = project(pt)
-            val inKeep = index in keepStart..keepEnd
-            val target = if (inKeep) keepPath else otherPath
-            val prevPos = if (inKeep) lastKeep else lastOther
-            if (prevPos == null || prevInKeep != inKeep) {
-                if (prevInKeep != null && prevInKeep != inKeep) {
-                    val prevPt = points.getOrNull(index - 1)
-                    if (prevPt != null) {
-                        val bridge = project(prevPt)
-                        target.moveTo(bridge.x, bridge.y)
-                        target.lineTo(pos.x, pos.y)
-                    } else {
-                        target.moveTo(pos.x, pos.y)
-                    }
-                } else {
-                    target.moveTo(pos.x, pos.y)
-                }
-            } else if (abs(pos.x - prevPos.x) + abs(pos.y - prevPos.y) >= 1f) {
-                target.lineTo(pos.x, pos.y)
-            }
-            if (inKeep) {
-                lastKeep = pos
-            } else {
-                lastOther = pos
-            }
-            prevInKeep = inKeep
+        fun pathOf(lines: List<List<Offset>>) = Path().apply {
+            for (line in lines) line.forEachIndexed { i, at -> if (i == 0) moveTo(at.x, at.y) else lineTo(at.x, at.y) }
         }
+        val split = splitRoute(points.map { it?.let(project) }, keepStart..keepEnd)
+        val keepPath = pathOf(split.kept)
+        val otherPath = pathOf(split.other)
 
         val outline = Stroke(6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
         val stroke = Stroke(3.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
