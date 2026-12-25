@@ -65,7 +65,6 @@ internal fun AccountSettings(session: Session, window: Window, close: () -> Unit
     var timeoutText by remember { mutableStateOf(DEFAULT_TIMEOUT_SECONDS.toString()) }
     var savedGpsPollSeconds by remember { mutableIntStateOf(DEFAULT_GPS_POLL_SECONDS) }
     var gpsPollText by remember { mutableStateOf(DEFAULT_GPS_POLL_SECONDS.toString()) }
-    var vpnEnabled by remember { mutableStateOf(false) }
     val favoriteSports = AppGraph.of(context).sports
     var sports by remember { mutableStateOf(favoriteSports.codes) }
     val training = session.timeline.training
@@ -81,10 +80,7 @@ internal fun AccountSettings(session: Session, window: Window, close: () -> Unit
     var busy by remember { mutableStateOf(true) }
     var reset by remember { mutableStateOf(false) }
     var openSensors by remember { mutableStateOf(false) }
-    if (openSensors) {
-        dev.stride.reader.record.SensorsScreen { openSensors = false }
-        return
-    }
+    var openVpn by remember { mutableStateOf(false) }
     val keepPassword = savedPassword && email.trim().equals(savedEmail, ignoreCase = true)
 
     LaunchedEffect(Unit) {
@@ -105,7 +101,6 @@ internal fun AccountSettings(session: Session, window: Window, close: () -> Unit
             .onSuccess {
                 savedConfig = it
                 timeoutText = it.timeoutSeconds.toString()
-                vpnEnabled = it.vpnEnabled
             }
         runCatching { withContext(Dispatchers.IO) { sensorStore.gpsPollSeconds() } }
             .onSuccess {
@@ -115,14 +110,24 @@ internal fun AccountSettings(session: Session, window: Window, close: () -> Unit
         busy = false
     }
 
+    // After the loading above: coming back must not read the form again over what is typed.
+    if (openSensors) {
+        dev.stride.reader.record.SensorsScreen { openSensors = false }
+        return
+    }
+    if (openVpn) {
+        VpnSettingsScreen(AppGraph.of(context).vpn) { enabled ->
+            enabled?.let { savedConfig = savedConfig.copy(vpnEnabled = it) }
+            openVpn = false
+        }
+        return
+    }
+
     fun applyChanges() {
         val changeAccount = !reset && (email.trim() != savedEmail || password.isNotEmpty())
         val changeMap = !reset && (removeKey || mapKey.isNotEmpty() || useMapy != maps.enabled)
         val parsedTimeout = parseTimeoutSeconds(timeoutText)
-        val changeNetwork = !reset && (
-            timeoutText.trim() != savedConfig.timeoutSeconds.toString() ||
-            vpnEnabled != savedConfig.vpnEnabled
-        )
+        val changeNetwork = !reset && timeoutText.trim() != savedConfig.timeoutSeconds.toString()
         val parsedGpsPoll = parseGpsPollSeconds(gpsPollText)
         val changeGpsPoll = !reset && gpsPollText.trim() != savedGpsPollSeconds.toString()
         if (changeAccount && !Patterns.EMAIL_ADDRESS.matcher(email.trim()).matches()) {
@@ -163,7 +168,7 @@ internal fun AccountSettings(session: Session, window: Window, close: () -> Unit
                         if (record == null) mapStore.delete() else mapStore.save(record)
                     }
                     if (changeNetwork && parsedTimeout != null) {
-                        val next = NetworkConfig(parsedTimeout, vpnEnabled)
+                        val next = networkStore.readConfig().copy(timeoutSeconds = parsedTimeout)
                         networkStore.saveConfig(next)
                         HttpTransport.configure(next)
                     }
@@ -277,21 +282,12 @@ internal fun AccountSettings(session: Session, window: Window, close: () -> Unit
                     stringResource(R.string.timeout_advice),
                     style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                 HorizontalDivider(Modifier.padding(top = 12.dp), color = colors.outlineVariant)
-                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                    .toggleable(vpnEnabled, enabled = !busy, role = Role.Checkbox) {
-                        vpnEnabled = it
-                        error = ""
-                    }, verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(vpnEnabled, onCheckedChange = null, enabled = !busy)
-                    Spacer(Modifier.width(12.dp))
-                    Text(stringResource(R.string.use_vpn), style = MaterialTheme.typography.titleMedium)
-                }
-                if (vpnEnabled && VpnTransport.status.message.isNotEmpty()) {
-                    Text(
-                        VpnTransport.status.message,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant
-                    )
+                Text(stringResource(R.string.vpn), Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleMedium)
+                Text(if (!savedConfig.vpnEnabled) stringResource(R.string.vpn_off)
+                    else VpnTransport.status.message.ifEmpty { stringResource(R.string.vpn_on) },
+                    style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                OutlinedButton(onClick = { openVpn = true }, enabled = !busy, modifier = Modifier.padding(top = 8.dp)) {
+                    Text(stringResource(R.string.vpn_set_up))
                 }
                 HorizontalDivider(Modifier.padding(top = 12.dp), color = colors.outlineVariant)
                 Text(stringResource(R.string.track_recording), Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleMedium)

@@ -35,7 +35,6 @@ class FailureHygieneTest {
         "core/strava/StravaClient.kt" to 1,
         "core/strava/StravaLogin.kt" to 2,
         "core/strava/StravaSettingsApi.kt" to 3,
-        "core/strava/VpnTransport.kt" to 3,
         "recording/record/BleSensors.kt" to 3,
         "recording/record/LocationSources.kt" to 5,
         "recording/record/TrackRecorderService.kt" to 2

@@ -80,8 +80,10 @@ internal class AppGraph private constructor(private val app: Context) {
     private val table: ActivityTable
     // A choice for this phone, the same for every account.
     val sports = FavoriteSports.read(app)
+    val vpn = VpnSettingsApi(app)
 
     init {
+        vpn.attach()
         HttpTransport.configure(NetworkSettings(app).readConfig())
         HttpTransport.attachCache(app.cacheDir)
         cookies = StravaCookies(app)

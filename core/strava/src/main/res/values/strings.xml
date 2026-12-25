@@ -3,19 +3,12 @@
     <!-- StravaClient -->
     <string name="site_login_refreshed">Вход обновлён, повторите действие</string>
     <!-- VpnTransport -->
-    <string name="site_vpn_no_lists">списки подписок не настроены</string>
-    <string name="site_vpn_lists_unavailable">подписки недоступны — %1$s</string>
-    <string name="site_vpn_no_nodes">в подписках не найдено узлов VLESS или Hysteria 2</string>
-    <string name="site_vpn_list_igareck_black_mobile">igareck · чёрные списки (mobile)</string>
-    <string name="site_vpn_list_igareck_white_mobile">igareck · белые списки (mobile)</string>
-    <string name="site_vpn_list_zieng2">zieng2 · белые списки VLESS</string>
-    <string name="site_vpn_list_aviamasters">aviamasters · проверенные РФ</string>
-    <string name="site_vpn_list_igareck_black_all">igareck · чёрные списки (все)</string>
-    <string name="site_vpn_list_au1rxx">Au1rxx · проверенные VLESS</string>
-    <string name="site_vpn_response_too_large">слишком большой ответ (&gt; %1$s МБ) — %2$s</string>
-    <string name="site_vpn_host_unreachable">нет доступа к %1$s — нет сети или DNS</string>
     <string name="site_vpn_connecting">Подключение…</string>
     <string name="site_vpn_connected">Подключено (%1$s)</string>
+    <string name="site_vpn_route_country">Strava не пускает из страны, где выходит этот VPN</string>
+    <string name="site_vpn_route_status">Strava ответила %1$s</string>
+    <string name="site_vpn_route_lost">Strava перестала отвечать через VPN (%1$s), следующий запрос подключит его заново</string>
+    <string name="site_vpn_not_set_up">выберите тип и заполните данные в настройках VPN</string>
     <string name="site_vpn_idle_off">Отключён по простою</string>
     <!-- ActivityApi -->
     <string name="site_workout">Тренировка</string>

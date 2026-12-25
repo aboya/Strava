@@ -13,6 +13,10 @@ android {
     buildFeatures {
         buildConfig true
     }
+    testOptions {
+        // NativeVpn writes to android.util.Log.
+        unitTests.returnDefaultValues = true
+    }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
@@ -36,11 +40,8 @@ dependencies {
     implementation platform('androidx.compose:compose-bom:2024.02.00')
     implementation 'androidx.compose.runtime:runtime'
     implementation 'androidx.compose.ui:ui-graphics'
-    implementation 'com.vpncore:vpncore'
-    implementation 'com.vpncore:vpn-hysteria2'
-    implementation 'com.vpncore:vpn-fastnode'
-    implementation 'com.vpncore:vpn-vless'
-    implementation 'com.vpncore:vpn-vless-sub'
+    // Every kind of VPN with its settings form. The settings screen of :app draws the forms.
+    api 'com.vpncore:vpn-catalog'
     testImplementation 'junit:junit:4.13.2'
     testImplementation testFixtures(project(':core:model'))
 }

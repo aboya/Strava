@@ -75,11 +75,21 @@ object HttpTransport {
                 .proxy(Proxy.NO_PROXY)
                 .socketFactory(VpnCore.socketFactory { VpnTransport.currentCore() })
                 .dns(TunnelDns)
+                .addInterceptor { chain ->
+                    try {
+                        chain.proceed(chain.request())
+                    } catch (e: IOException) {
+                        if (isStravaHost(chain.request().url.host)) VpnTransport.onStravaRequestFailed()
+                        throw e
+                    }
+                }
                 .addNetworkInterceptor { chain ->
                     val request = chain.request()
                     val response = chain.proceed(request)
-                    if (request.isHttps && isStravaHost(request.url.host) && response.code < 500) {
-                        VpnTransport.onStravaRequestSucceeded()
+                    if (request.isHttps && isStravaHost(request.url.host)) {
+                        if (StravaRoute.blocked(response.code, response.header("X-Cache"))) {
+                            VpnTransport.onStravaRequestFailed()
+                        }
                     }
                     response
                 }
@@ -155,7 +165,6 @@ object HttpTransport {
 
     @Synchronized
     fun attachCache(cacheDir: File) {
-        VpnTransport.attachCache(cacheDir)
         if (mediaCache != null) return
         val tiles = Cache(File(cacheDir, "tiles"), 48L * 1024 * 1024)
         val images = Cache(File(cacheDir, "images"), 64L * 1024 * 1024)
@@ -176,7 +185,15 @@ object HttpTransport {
         request: Request,
         client: OkHttpClient = http,
         block: (Response) -> T
-    ): T = client.newCall(request).execute().use(block)
+    ): T {
+        awaitRoute(request)
+        return client.newCall(request).execute().use(block)
+    }
+
+    /** Поднимает туннель до запроса: подключение бывает дольше таймаута вызова, который идёт с execute(). */
+    fun awaitRoute(request: Request) {
+        if (vpnEnabled && isStravaHost(request.url.host)) VpnTransport.currentCore()
+    }
 
     fun isStravaHost(host: String): Boolean {
         val normalized = host.lowercase()

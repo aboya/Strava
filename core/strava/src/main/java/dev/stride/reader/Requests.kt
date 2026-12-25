@@ -1,5 +1,7 @@
 package dev.stride.reader
 
+import com.vpncore.catalog.VpnKind
+import com.vpncore.catalog.VpnSettings
 import dev.stride.reader.activity.ActivityApi
 import dev.stride.reader.activity.ActivityReportParser
 import dev.stride.reader.activity.CreateSegmentData
@@ -128,4 +130,11 @@ interface ChallengeRequests {
 interface ChallengeGalleryRequests {
     suspend fun challenges(sport: ChallengeSport): List<GalleryChallenge>
     suspend fun toggle(card: GalleryChallenge)
+}
+
+/** The VPN screen. [check] connects with settings that are not saved yet and throws when Strava does not answer. */
+interface VpnRequests {
+    suspend fun form(): VpnForm
+    suspend fun save(enabled: Boolean, kind: VpnKind, settings: VpnSettings)
+    suspend fun check(kind: VpnKind, settings: VpnSettings)
 }

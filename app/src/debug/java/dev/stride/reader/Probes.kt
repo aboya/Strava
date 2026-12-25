@@ -213,10 +213,10 @@ internal suspend fun probe(arg: (String) -> String?): Map<String, Any?> {
             "vpnEnabled" to cfg.vpnEnabled,
             "vpnStage" to vpn.stage.name.lowercase(),
             "vpnMessage" to vpn.message,
-            "vpnEndpoint" to vpn.endpoint,
-            "vpnCachedNodes" to VpnTransport.cachedCount()
+            "vpnKind" to vpnForm().kind?.id
         )
     }
+    if (arg("cmd") == "vpnroute") return vpnRouteProbe(arg("sports"))
     val id = id("id")
     return when (arg("cmd")) {
         "mapsegment" -> mapSegmentProbe(id, arg("sports"), arg("source"))
@@ -1121,5 +1121,59 @@ internal fun profileSettingsReport(snap: StravaSettingsSnapshot, hideAddress: Hi
         "emailCheckboxes" to checkboxes.size,
         "emailChecked" to checkboxes.count { it.checked },
         "newsletter" to newsletter
+    )
+}
+
+// Raises the tunnel if needed and asks Strava through it. Picking a node can outlast the broadcast:
+// it then goes on in the background, and the next call shows where it got to.
+private suspend fun vpnForm() = AppGraph.of(checkNotNull(probeAppContext)).vpn.form()
+
+// The values themselves are passwords and keys: only whether each kind has what it needs.
+private suspend fun vpnRouteProbe(tried: String?): Map<String, Any?> {
+    val form = vpnForm()
+    val kinds = mapOf(
+        "enabled" to form.enabled, "kind" to form.kind?.id,
+        "kinds" to VpnKinds.all.map { kind ->
+            mapOf("id" to kind.id, "fields" to kind.fields.map { it.key }, "ready" to (kind.missing(form.settings.getValue(kind.id)) == null))
+        }
+    )
+    if (tried != null) {
+        val kind = VpnKinds.find(tried) ?: throw BadProbe("kind")
+        val started = System.currentTimeMillis()
+        // The receiver gives up after 40 seconds.
+        val outcome = guarded {
+            kotlinx.coroutines.withTimeoutOrNull(35_000) {
+                AppGraph.of(checkNotNull(probeAppContext)).vpn.check(kind, form.settings.getValue(kind.id))
+                true
+            }
+        }
+        return mapOf("kind" to kind.id, "ok" to (outcome.getOrNull() == true), "ms" to System.currentTimeMillis() - started,
+            "error" to if (outcome.isSuccess && outcome.getOrNull() == null) "timeout" else outcome.exceptionOrNull()?.message)
+    }
+    if (!HttpTransport.vpnEnabled) return kinds
+    var ok = false
+    var answer: String? = null
+    var error: String? = null
+    var connectMs: Long? = null
+    var routeMs: Long? = null
+    val worker = kotlin.concurrent.thread(name = "stride-vpn-probe", isDaemon = true) {
+        try {
+            val started = System.currentTimeMillis()
+            VpnTransport.connect()
+            val up = System.currentTimeMillis()
+            connectMs = up - started
+            answer = VpnTransport.checkRoute()
+            routeMs = System.currentTimeMillis() - up
+            ok = true
+        } catch (e: java.io.IOException) {
+            error = e.message
+        }
+    }
+    worker.join(35_000)
+    val vpn = VpnTransport.status
+    return kinds + mapOf(
+        "ok" to ok, "answer" to answer, "error" to error, "waiting" to worker.isAlive,
+        "connectMs" to connectMs, "routeMs" to routeMs, "vpnStage" to vpn.stage.name.lowercase(),
+        "vpnMessage" to vpn.message
     )
 }
