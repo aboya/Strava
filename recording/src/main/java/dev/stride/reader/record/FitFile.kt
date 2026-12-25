@@ -416,6 +416,12 @@ class FitWriter(
         return before to records.last().distanceMeters
     }
 
+    /** Before [finalizeFile]: moves the records since [smoothFrom] onto the paths of the [corrections]. */
+    fun correctPath(corrections: List<CompassCorrection>) {
+        val saved = records.subList(smoothFrom, records.size).toList()
+        applyCorrections(saved, corrections).forEachIndexed { i, r -> if (r != saved[i]) updateRecordInPlace(smoothFrom + i, r) }
+    }
+
     fun flushHeaderAndCrc() {
         syncHeaderAndTrailerCrc(flush = true)
     }

@@ -47,7 +47,11 @@ object TrackRecorder {
     }
 
     suspend fun delete(context: Context, ref: FitFileRef) {
-        withContext(Dispatchers.IO) { FitStorage.delete(context, ref) }
+        withContext(Dispatchers.IO) {
+            FitStorage.delete(context, ref)
+            // Left when the walk could not be finished.
+            optional("walk trace") { FitStorage.findWalkTrace(context, ref.displayName)?.let { FitStorage.delete(context, it) } }
+        }
         refreshLastFile(context)
     }
 

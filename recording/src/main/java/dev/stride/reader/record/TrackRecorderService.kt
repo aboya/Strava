@@ -68,6 +68,8 @@ class TrackRecorderService : Service(), RecordingSession.Host {
     @Volatile
     private var imuLog: ImuLog? = null
     private var imuLogger: ImuLogger? = null
+    @Volatile
+    private var walkTrace: WalkTrace? = null
     // The geoid offset outlives a recording; the selector and the filter start with each one.
     private val seaLevel = MslAltitude()
     private val mslSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
@@ -89,7 +91,7 @@ class TrackRecorderService : Service(), RecordingSession.Host {
         super.onCreate()
         sensorStore = SensorStore(this)
         marker = RecordingMarker.of(this)
-        session = RecordingSession(this, StoredRecordings(this), marker, files) { resumed ->
+        session = RecordingSession(this, StoredRecordings(this, ::event), marker, files) { resumed ->
             RecordingPipeline(mslSupported, seaLevel = seaLevel,
                 filter = if (resumed != null) TrackFilter(resumed.records, resumed.totalDistanceMeters) else TrackFilter())
         }
@@ -100,6 +102,7 @@ class TrackRecorderService : Service(), RecordingSession.Host {
         }
         locations = LocationSources(this, { gpsPollMs }, { trackLog }, onFix = ::handleLocation)
         motion = MotionSensors(this)
+        motion.onAttitude = { atMs, matrix -> walkTrace?.attitude(atMs, matrix) }
         if (BuildConfig.DEBUG) imuLogger = ImuLogger(this) { imuLog }
         intake = TrackIntake(session, { TrackRecorder.state.value }, TrackRecorder::update, inputs)
         notification = RecordingNotification(this, sensorStore)
@@ -226,6 +229,25 @@ class TrackRecorderService : Service(), RecordingSession.Host {
 
     override fun fileOpened(recording: OpenedRecording) {
         if (BuildConfig.DEBUG) openLogs(recording)
+        if (recording.sport == WorkoutSport.WALK && !recording.indoor) openWalkTrace(recording)
+    }
+
+    // A walk without it is saved uncorrected.
+    private fun openWalkTrace(opened: OpenedRecording) {
+        val name = (opened.replaces.lastOrNull() ?: opened.handle.ref).displayName
+        walkTrace = try {
+            WalkTrace(FitStorage.createOrOpenLog(this, name, System.currentTimeMillis(), FitStorage.WALK_EXT)) { write ->
+                files.launch { write() }
+            }
+        } catch (e: Exception) {
+            Debug.log("walk trace: ${Debug.failure(e)}")
+            null
+        }
+    }
+
+    private fun closeWalkTrace() {
+        walkTrace?.close()
+        walkTrace = null
     }
 
     override fun turns() = motion.turns.track()
@@ -295,13 +317,17 @@ class TrackRecorderService : Service(), RecordingSession.Host {
     override fun writeFailed(message: String?) = TrackRecorder.update { it.copy(error = message) }
 
     override fun fileClosing(activeMs: Long, endMs: Long) {
+        closeWalkTrace()
         val state = TrackRecorder.state.value
         logEvent("lifecycle", endMs) {
             mapOf("event" to "stop", "elapsedMs" to activeMs, "distanceM" to state.distanceMeters, "pointsCount" to state.points.size)
         }
     }
 
-    override fun fileClosed() = closeLogQuietly()
+    override fun fileClosed() {
+        closeWalkTrace()
+        closeLogQuietly()
+    }
 
     override fun stopping() {
         timerJob?.cancel()
@@ -482,6 +508,7 @@ class TrackRecorderService : Service(), RecordingSession.Host {
             speedMps = if (location.hasSpeed()) location.speed.toDouble() else null,
             bearingDeg = if (location.hasBearing()) location.bearing else null
         )
+        if (TrackRecorder.state.value.phase == RecordingPhase.RECORDING) walkTrace?.fix(fix)
         intake.offer(fix) { seaLevelOf(Location(location)) }
     }
 

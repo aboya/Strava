@@ -3,6 +3,7 @@ package dev.stride.reader.record
 import android.content.Context
 import android.os.Build
 import android.os.SystemClock
+import dev.stride.reader.Debug
 import dev.stride.reader.localized
 import dev.stride.reader.optional
 import kotlinx.coroutines.CoroutineScope
@@ -84,7 +85,10 @@ interface RecordingFiles {
     fun count(raw: FitFileRef): Int
 }
 
-internal class StoredRecordings(private val context: Context?) : RecordingFiles {
+internal class StoredRecordings(
+    private val context: Context?,
+    private val event: (String, Map<String, Any?>) -> Unit = { _, _ -> }
+) : RecordingFiles {
     private val copies = FitCopies(context)
 
     override fun create(sport: WorkoutSport, atMs: Long, indoor: Boolean): OpenedRecording {
@@ -109,10 +113,39 @@ internal class StoredRecordings(private val context: Context?) : RecordingFiles 
 
     override fun finish(raw: FitFileRef, endMs: Long, activeMs: Long, smoothFrom: Int, count: Int,
                         replaces: List<FitFileRef>, track: RawTrack?, smooth: Boolean): FitSummary {
-        val result = copies.finish(raw, endMs, activeMs, smoothFrom, count, replaces.lastOrNull()) { if (smooth) it.smoothTrack(track) }
+        val trace = walkTrace((replaces.lastOrNull() ?: raw).displayName)
+        val corrections = if (trace == null) emptyList() else readCorrections(trace)
+        val result = copies.finish(raw, endMs, activeMs, smoothFrom, count, replaces.lastOrNull()) {
+            if (smooth) it.smoothTrack(track)
+            if (corrections.isNotEmpty()) it.correctPath(corrections)
+        }
+        // Only now: until the finished file is in place the recording may still be continued.
+        if (trace != null) try {
+            FitStorage.delete(requireNotNull(context), trace)
+        } catch (e: Exception) {
+            Debug.log("walk trace: ${Debug.failure(e)}")
+        }
         // Copies of an interrupted continuation. Everything in them is in the finished file.
         replaces.dropLast(1).forEach(copies::retire)
         return result
+    }
+
+    private fun walkTrace(fitName: String): FitFileRef? = try {
+        context?.let { FitStorage.findWalkTrace(it, fitName) }
+    } catch (e: Exception) {
+        Debug.log("walk trace: ${Debug.failure(e)}")
+        null
+    }
+
+    // Without them the walk is saved as it was recorded.
+    private fun readCorrections(trace: FitFileRef): List<CompassCorrection> = try {
+        val found = FitStorage.openStream(requireNotNull(context), trace).use { WalkTrace.corrections(it) }
+        event("track_compass", mapOf("stretches" to found.stretches, "refusals" to found.refusals,
+            "corrections" to found.corrections.map { mapOf("fromMs" to it.fromMs, "toMs" to it.toMs) }))
+        found.corrections
+    } catch (e: Exception) {
+        event("track_compass", mapOf("error" to e.javaClass.simpleName))
+        emptyList()
     }
 
     override fun count(raw: FitFileRef) = copies.count(raw)

@@ -22,6 +22,8 @@ class MotionSensors(context: Context) : SensorEventListener {
     private val pressureSensor: Sensor? = if (BuildConfig.DEBUG) sensorManager.getDefaultSensor(Sensor.TYPE_PRESSURE) else null
     private val turnSensor: Sensor? = sensorManager.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
     val turns = TurnTracker()
+    // Time in ms and the matrix from the phone's axes to east, north and up.
+    var onAttitude: ((Long, FloatArray) -> Unit)? = null
     val hasCompass = rotationSensor != null || (accelSensor != null && magSensor != null)
     private val motion = MotionDetector(linear = linearAccelSensor != null, available = linearAccelSensor != null || accelSensor != null)
     val imuTracker = ImuIntervalTracker()
@@ -96,6 +98,7 @@ class MotionSensors(context: Context) : SensorEventListener {
                 val ori = FloatArray(3)
                 SensorManager.getRotationMatrixFromVector(rot, event.values)
                 SensorManager.getOrientation(rot, ori)
+                onAttitude?.invoke(now - (SystemClock.elapsedRealtimeNanos() - event.timestamp) / 1_000_000L, rot)
                 val deg = ((Math.toDegrees(ori[0].toDouble()) + 360.0) % 360.0).toFloat()
                 TrackRecorder.update { it.copy(compassAzimuthDeg = deg, hasCompass = true) }
             }

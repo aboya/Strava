@@ -162,6 +162,10 @@ internal suspend fun probe(arg: (String) -> String?): Map<String, Any?> {
         if (!flybyId.matches(peer)) throw BadProbe("peer")
         return trackCompareProbe(requireNotNull(probeAppContext), offset(), peer)
     }
+    if (arg("cmd") == "trackcompass") {
+        val peer = arg("peer")?.also { if (!flybyId.matches(it)) throw BadProbe("peer") }
+        return trackCompassProbe(requireNotNull(probeAppContext), offset(), peer)
+    }
     if (arg("cmd") == "tracksmooth") return trackSmoothProbe(requireNotNull(probeAppContext), offset(), arg("source") == "send")
     if (arg("cmd") == "tracklaps") return trackLapsProbe(requireNotNull(probeAppContext), offset(), arg("source") == "send")
     if (arg("cmd") == "croptrack") {

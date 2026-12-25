@@ -89,6 +89,7 @@ object FitStorage {
     private const val FIT_MIME = "application/octet-stream"
     private const val LOG_EXT = ".jsonl"
     const val IMU_EXT = ".imu"
+    const val WALK_EXT = ".walk"
 
     fun logFileNameFor(fitDisplayName: String, ext: String = LOG_EXT): String {
         val base = if (fitDisplayName.endsWith(".fit", ignoreCase = true)) {
@@ -278,6 +279,10 @@ object FitStorage {
     /** The sensor file of a .jsonl log; runs recorded before it existed have none. */
     fun findImuForLog(context: Context, logDisplayName: String): FitFileRef? =
         findLogByName(context, logDisplayName.removeSuffix(LOG_EXT) + IMU_EXT)
+
+    /** The [WalkTrace] of an unfinished walk, by the name its FIT file started with. */
+    fun findWalkTrace(context: Context, fitDisplayName: String): FitFileRef? =
+        findLogByName(context, logFileNameFor(fitDisplayName, WALK_EXT))
 
     private fun findLogByName(context: Context, logName: String): FitFileRef? {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
