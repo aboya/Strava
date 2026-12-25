@@ -1,18 +1,33 @@
 package dev.stride.reader.record
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import dev.stride.reader.Orange
 import dev.stride.reader.R
 import java.util.Locale
@@ -111,7 +126,7 @@ private fun MetricItem(label: String, value: String) {
 
 /** What the buttons of the record screen do. The screen asks for the permissions first where they are needed. */
 internal class RecordActions(
-    val sport: () -> Unit, val start: () -> Unit, val resumeLast: () -> Unit, val gps: () -> Unit,
+    val mode: (RecordMode) -> Unit, val stadium: (StadiumLane) -> Unit, val autoLap: (AutoLap) -> Unit, val start: () -> Unit, val resumeLast: () -> Unit, val gps: () -> Unit,
     val pause: () -> Unit, val resume: () -> Unit, val stop: () -> Unit
 )
 
@@ -125,9 +140,7 @@ internal fun RecordControls(state: RecordingState, actions: RecordActions, modif
             verticalAlignment = Alignment.CenterVertically
         ) {
             val idle = state.phase == RecordingPhase.IDLE
-            RoundButton({ if (idle) actions.sport() }, if (idle) colors.secondaryContainer else colors.surfaceVariant) {
-                Icon(painterResource(state.sport.icon), contentDescription = state.sport.label, modifier = Modifier.size(22.dp), tint = Orange)
-            }
+            ModeButton(state.mode, idle, actions.mode)
             when (state.phase) {
                 RecordingPhase.IDLE -> {
                     val hasLast = state.lastFile != null
@@ -155,10 +168,130 @@ internal fun RecordControls(state: RecordingState, actions: RecordActions, modif
     }
 }
 
-private val WorkoutSport.icon get() = when (this) {
-    WorkoutSport.BIKE -> R.drawable.ic_ride
-    WorkoutSport.RUN -> R.drawable.ic_run
-    WorkoutSport.WALK -> R.drawable.ic_walk
+private val RecordMode.icon get() = when (this) {
+    RecordMode.BIKE -> R.drawable.ic_ride
+    RecordMode.RUN -> R.drawable.ic_run
+    RecordMode.WALK -> R.drawable.ic_walk
+    RecordMode.STADIUM -> R.drawable.ic_run_stadium
+}
+
+@Composable
+private fun ModeButton(mode: RecordMode, enabled: Boolean, onSelect: (RecordMode) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        RoundButton({ expanded = enabled }, if (enabled) colors.secondaryContainer else colors.surfaceVariant) {
+            Icon(painterResource(mode.icon), contentDescription = mode.label, modifier = Modifier.size(22.dp), tint = Orange)
+        }
+        DropdownMenu(expanded && enabled, { expanded = false }) {
+            for (option in RecordMode.entries) DropdownMenuItem(
+                text = { Text(option.label, fontWeight = if (option == mode) FontWeight.Bold else null) },
+                leadingIcon = { Icon(painterResource(option.icon), contentDescription = null, modifier = Modifier.size(22.dp), tint = Orange) },
+                onClick = {
+                    expanded = false
+                    onSelect(option)
+                }
+            )
+        }
+    }
+}
+
+/**
+ * The stadium and the lane of a run on a stadium. Opens the laps, the stadiums and the lanes of the one pressed beside
+ * them. While recording ([idle] is false) the stadium stays, the lane and the laps may be changed.
+ */
+@Composable
+internal fun StadiumPicker(selected: StadiumLane, autoLap: AutoLap, idle: Boolean, actions: RecordActions, modifier: Modifier = Modifier) {
+    val colors = MaterialTheme.colorScheme
+    var expanded by remember { mutableStateOf(false) }
+    Box(modifier) {
+        Surface(onClick = { expanded = true }, shape = RoundedCornerShape(30.dp), color = colors.surface.copy(alpha = 0.95f), shadowElevation = 4.dp) {
+            Column(Modifier.padding(horizontal = 14.dp, vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(selected.type.label, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                LaneIcon(selected.lane, Orange)
+            }
+        }
+        DropdownMenu(expanded, { expanded = false }) {
+            var type by remember { mutableStateOf(selected.type) }
+            Text(stringResource(R.string.record_autolap), Modifier.padding(horizontal = 12.dp), style = MaterialTheme.typography.labelMedium,
+                color = colors.onSurfaceVariant)
+            Row(Modifier.width(STADIUMS_WIDTH + LANES_WIDTH).padding(horizontal = 8.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (option in AutoLap.entries) Surface(onClick = { actions.autoLap(option) }, Modifier.weight(1f), shape = RoundedCornerShape(16.dp),
+                    color = if (option == autoLap) colors.secondaryContainer else colors.surfaceVariant.copy(alpha = 0.5f)) {
+                    Text(autoLapLabel(option), Modifier.padding(vertical = 7.dp), style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = if (option == autoLap) FontWeight.Bold else null, textAlign = TextAlign.Center, maxLines = 1)
+                }
+            }
+            HorizontalDivider()
+            // Both lists scroll on their own, so the lanes stay beside the stadium pressed.
+            val scroll = rememberScrollState(with(LocalDensity.current) { (PICKER_ROW * (selected.type.ordinal - 2).coerceAtLeast(0)).roundToPx() })
+            Row(Modifier.height(PICKER_ROW * 8)) {
+                Column(Modifier.width(STADIUMS_WIDTH).fillMaxHeight().verticalScroll(scroll)) {
+                    for (option in StadiumType.entries) PickerRow(option == type, idle || option == selected.type, { type = option }) {
+                        Column {
+                            Text(option.label, style = MaterialTheme.typography.bodyMedium, fontWeight = if (option == type) FontWeight.Bold else null, maxLines = 1)
+                            Text(stringResource(R.string.record_stadium_shape, short(option.straight),
+                                if (option.doubleBend) short(option.innerRadius) + "/" + short(option.bigRadius) else short(option.innerRadius)),
+                                style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant, maxLines = 1)
+                        }
+                    }
+                }
+                VerticalDivider(Modifier.fillMaxHeight())
+                Column(Modifier.width(LANES_WIDTH).fillMaxHeight().verticalScroll(rememberScrollState())) {
+                    for (number in 1..type.lanes) {
+                        val lane = StadiumLane(type, number)
+                        PickerRow(lane == selected, true, {
+                            expanded = false
+                            actions.stadium(lane)
+                        }) {
+                            LaneIcon(number, if (lane == selected) Orange else colors.onSurface)
+                            Text(stringResource(R.string.meters_value, short(lane.lapMeters)), style = MaterialTheme.typography.bodyMedium,
+                                color = colors.onSurfaceVariant, maxLines = 1)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private val PICKER_ROW = 44.dp
+private val STADIUMS_WIDTH = 168.dp
+private val LANES_WIDTH = 132.dp
+
+private fun short(meters: Double) = String.format(Locale.US, "%.1f", meters).removeSuffix(".0")
+
+@Composable
+private fun autoLapLabel(option: AutoLap) = when (option) {
+    AutoLap.LAP -> stringResource(R.string.record_autolap_lap)
+    AutoLap.KM -> stringResource(R.string.km_value, "1")
+    AutoLap.M1600 -> stringResource(R.string.meters_value, "1600")
+}
+
+/** The oval of a stadium with the number of the lane in its field. */
+@Composable
+private fun LaneIcon(number: Int, color: Color) {
+    val label = stringResource(R.string.record_lane, number.toString())
+    val oval = RoundedCornerShape(50)
+    Box(
+        Modifier.size(40.dp, 24.dp).border(1.5.dp, color, oval).padding(3.5.dp).border(1.dp, color.copy(alpha = 0.6f), oval)
+            .clearAndSetSemantics { contentDescription = label },
+        contentAlignment = Alignment.Center
+    ) {
+        Text(number.toString(), color = color, fontSize = 11.sp, lineHeight = 11.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+private fun PickerRow(selected: Boolean, enabled: Boolean, onClick: () -> Unit, content: @Composable RowScope.() -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().height(PICKER_ROW).background(if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
+            .clickable(enabled = enabled, onClick = onClick).alpha(if (enabled) 1f else 0.4f).padding(horizontal = 12.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+        content = content
+    )
 }
 
 @Composable

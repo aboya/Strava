@@ -1,5 +1,6 @@
 package dev.stride.reader
 
+import android.app.Notification
 import android.app.NotificationManager
 import android.content.Context
 import com.google.android.gms.common.ConnectionResult
@@ -21,12 +22,14 @@ import dev.stride.reader.record.LocationFix
 import dev.stride.reader.record.RecorderDiagnostics
 import dev.stride.reader.record.RecordingMarker
 import dev.stride.reader.record.RecordingNotification
+import dev.stride.reader.record.searchedReadings
 import dev.stride.reader.record.RecordingPhase
 import dev.stride.reader.record.RecordingPipeline
 import dev.stride.reader.record.SensorRole
 import dev.stride.reader.record.SensorSnapshot
 import dev.stride.reader.record.StrydMetrics
 import dev.stride.reader.record.SensorStore
+import dev.stride.reader.record.StadiumLane
 import dev.stride.reader.record.TrackLogWriter
 import dev.stride.reader.record.TrackRecorder
 import dev.stride.reader.record.TrackRecorderService
@@ -81,11 +84,17 @@ internal fun recordProbe(context: Context): Map<String, Any?> {
         "fitTimerEvents" to latestSummary?.timerEvents?.size,
         "sport" to state.sport.name,
         "gps" to state.gps,
+        "mode" to state.mode.name,
+        "autoLap" to state.autoLap.name,
+        "stadium" to mapOf("type" to state.stadium.type.name, "lane" to state.stadium.lane, "lapM" to state.stadium.lapMeters) +
+            RecorderDiagnostics.stadium()?.let { mapOf("stage" to it.stage.name, "laps" to it.laps, "speedScale" to it.speedScale, "outsideM" to it.outsideM, "mapped" to it.mapped,
+                "onLane" to it.onLane.size) }.orEmpty(),
         "gpsPollSeconds" to sensorStore.gpsPollSeconds(),
         // What another process would continue from, and what it would do if the app were on the screen.
         "active" to RecordingMarker.of(context).read()?.let {
             mapOf("file" to it.file.name, "replaces" to it.replaces.map { file -> file.name }, "sport" to it.sport.name,
                 "stage" to it.stage.name, "aliveAgoMs" to System.currentTimeMillis() - it.aliveMs, "attempts" to it.attempts, "indoor" to it.indoor,
+                "stadium" to it.stadium?.let { lane -> "${lane.type.name}_${lane.lane}" },
                 "recovery" to recoveryOf(it, System.currentTimeMillis(), location = true).name)
         },
         "continueNotification" to (context.getSystemService(NotificationManager::class.java)
@@ -94,6 +103,10 @@ internal fun recordProbe(context: Context): Map<String, Any?> {
         "notificationActive" to notificationActive,
         "notificationIcon" to notification?.smallIcon?.let { context.resources.getResourceEntryName(it.resId) },
         "notificationText" to RecorderDiagnostics.notificationSummary,
+        // Their icons blink: they come and go in notificationHidden.
+        "notificationSearching" to searchedReadings(state.connectedSensors, sensorStore.all().map { it.role }.toSet()).map { it.name },
+        "notificationHidden" to RecorderDiagnostics.notificationHidden,
+        "notificationExpanded" to notification?.extras?.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString(),
         "primaryGpsSource" to RecorderDiagnostics.primaryGpsSource,
         "secondaryGpsSource" to RecorderDiagnostics.secondaryGpsSource,
         "trackSource" to RecorderDiagnostics.trackSource,
@@ -759,7 +772,7 @@ private const val PROBE_RUN = "probe_recording"
  * A real recording from the shell, to check what happens when its process is killed. Only a recording started here
  * can be stopped or discarded here, and discard deletes only its own files.
  */
-internal suspend fun recordRunProbe(context: Context, action: String?): Map<String, Any?> {
+internal suspend fun recordRunProbe(context: Context, action: String?, lane: StadiumLane? = null): Map<String, Any?> {
     val prefs = context.getSharedPreferences(PROBE_RUN, Context.MODE_PRIVATE)
     val phase = TrackRecorder.state.value.phase
     val own = prefs.getString("name", null)
@@ -775,18 +788,20 @@ internal suspend fun recordRunProbe(context: Context, action: String?): Map<Stri
         "start", "indoor" -> {
             if (phase != RecordingPhase.IDLE || active != null) throw BadProbe("recording")
             if (own != null) throw BadProbe("discard_first")
-            withContext(Dispatchers.Main) { TrackRecorder.start(context, WorkoutSport.WALK, gps = action == "start") }
+            withContext(Dispatchers.Main) { TrackRecorder.start(context,
+                if (lane != null) WorkoutSport.RUN else WorkoutSport.WALK, gps = action == "start", lane = lane) }
             awaitPhase(idle = false)
             val name = TrackRecorder.state.value.currentFile?.displayName ?: throw BadProbe("not_started")
             prefs.edit().putString("name", name).commit()
         }
-        "pause", "resume", "stop", "last" -> {
+        "pause", "resume", "stop", "last", "lane" -> {
             if (!ownActive) throw BadProbe("not_own_recording")
             withContext(Dispatchers.Main) {
                 when (action) {
                     "pause" -> TrackRecorder.pause(context)
                     "resume" -> TrackRecorder.resume(context)
                     "last" -> TrackRecorder.resumeLast(context)
+                    "lane" -> TrackRecorder.setStadium(context, lane ?: throw BadProbe("lane"))
                     else -> TrackRecorder.stop(context)
                 }
             }
@@ -816,6 +831,6 @@ internal suspend fun recordRunProbe(context: Context, action: String?): Map<Stri
     }
     val left = FitStorage.listFiles(context).filter { isOwn(it.displayName) }.map { it.displayName }
     return mapOf("ownFiles" to if (action == "discard") emptyList() else left, "pid" to android.os.Process.myPid()) +
-        recordProbe(context).filterKeys { it in setOf("phase", "gps", "primaryGpsSource", "latestFile", "active", "continueNotification", "serviceRunning",
+        recordProbe(context).filterKeys { it in setOf("phase", "gps", "mode", "autoLap", "stadium", "primaryGpsSource", "latestFile", "active", "continueNotification", "serviceRunning",
             "notificationActive", "notificationIcon", "livePoints", "elapsedMs", "distanceMeters", "hasRecordingError", "fitTimerMs", "fitTimerEvents", "trackSource") }
 }

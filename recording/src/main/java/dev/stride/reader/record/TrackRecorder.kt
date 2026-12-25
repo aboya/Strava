@@ -19,6 +19,10 @@ object TrackRecorder {
     private val _state = MutableStateFlow(RecordingState())
     val state: StateFlow<RecordingState> = _state.asStateFlow()
 
+    /** Set by the app: this module makes no requests. */
+    @Volatile
+    var map: MapPictures? = null
+
     // The file a resume-file request targets, read once by the service (same process).
     @Volatile
     private var resumeTarget: FitFileRef? = null
@@ -29,9 +33,45 @@ object TrackRecorder {
         _state.update(transform)
     }
 
-    fun setSport(sport: WorkoutSport) {
-        update { if (it.phase == RecordingPhase.IDLE) it.copy(sport = sport) else it }
+    fun setMode(mode: RecordMode) {
+        update {
+            if (it.phase != RecordingPhase.IDLE) it
+            else if (mode == RecordMode.STADIUM) it.copy(sport = mode.sport, onStadium = true, gps = true)
+            else it.copy(sport = mode.sport, onStadium = false)
+        }
     }
+
+    /** While recording only another lane of the same stadium can be chosen, the track goes on in it at once. */
+    fun setStadium(context: Context, lane: StadiumLane) {
+        val now = _state.value
+        if (now.phase != RecordingPhase.IDLE) {
+            if (now.lane == null || lane == now.lane || lane.type != now.stadium.type) return
+            context.startService(Intent(context, TrackRecorderService::class.java).apply {
+                action = TrackRecorderService.ACTION_LANE
+                putExtra(TrackRecorderService.EXTRA_STADIUM, lane.type.name)
+                putExtra(TrackRecorderService.EXTRA_LANE, lane.lane)
+            })
+        }
+        update { it.copy(stadium = lane) }
+        stadiumPrefs(context).edit().putString("type", lane.type.name).putInt("lane", lane.lane).apply()
+    }
+
+    /** Counts for the running recording too: its laps are cut at the end. */
+    fun setAutoLap(context: Context, autoLap: AutoLap) {
+        update { it.copy(autoLap = autoLap) }
+        stadiumPrefs(context).edit().putString("autolap", autoLap.name).apply()
+    }
+
+    /** The lane and the laps chosen last time, also before the app has shown its screen. */
+    fun loadStadium(context: Context) {
+        val prefs = stadiumPrefs(context)
+        AutoLap.entries.find { it.name == prefs.getString("autolap", null) }?.let { saved -> update { it.copy(autoLap = saved) } }
+        val saved = StadiumLane.of(prefs.getString("type", null), prefs.getInt("lane", 1)) ?: return
+        update { if (it.phase == RecordingPhase.IDLE) it.copy(stadium = saved) else it }
+    }
+
+    private fun stadiumPrefs(context: Context) =
+        context.applicationContext.getSharedPreferences("stadium", Context.MODE_PRIVATE)
 
     fun toggleGps() {
         update { if (it.phase == RecordingPhase.IDLE) it.copy(gps = !it.gps) else it }
@@ -62,11 +102,16 @@ object TrackRecorder {
         FitCopies(context).cropFinish(ref, start, end, productName).also { refreshLastFile(context) }
     }
 
-    fun start(context: Context, sport: WorkoutSport, gps: Boolean = true) {
+    /** [lane] lays the run on a stadium. */
+    fun start(context: Context, sport: WorkoutSport, gps: Boolean = true, lane: StadiumLane? = null) {
         val intent = Intent(context, TrackRecorderService::class.java).apply {
             action = TrackRecorderService.ACTION_START
             putExtra(TrackRecorderService.EXTRA_SPORT, sport.name)
             putExtra(TrackRecorderService.EXTRA_GPS, gps)
+            if (lane != null) {
+                putExtra(TrackRecorderService.EXTRA_STADIUM, lane.type.name)
+                putExtra(TrackRecorderService.EXTRA_LANE, lane.lane)
+            }
         }
         ContextCompat.startForegroundService(context, intent)
     }

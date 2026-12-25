@@ -6,10 +6,13 @@ import android.os.SystemClock
 import dev.stride.reader.Debug
 import dev.stride.reader.localized
 import dev.stride.reader.optional
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 import kotlin.coroutines.CoroutineContext
 
@@ -69,19 +72,23 @@ class OpenedRecording(
     val replaces: List<FitFileRef> = emptyList()
 ) {
     val indoor get() = writer.indoor
+    // Set by the session.
+    var stadium: StadiumLane? = null
+        internal set
 }
 
 // Where recordings are kept. Tests use a folder of their own.
 interface RecordingFiles {
-    // [indoor] is without GPS.
-    fun create(sport: WorkoutSport, atMs: Long, indoor: Boolean): OpenedRecording
+    // [indoor] is without GPS, [track] on a stadium.
+    fun create(sport: WorkoutSport, atMs: Long, indoor: Boolean, track: Boolean): OpenedRecording
     // Works on a copy of the last of the files, [replaces] stay until it is finished.
     fun resume(source: FitFileRef, replaces: List<FitFileRef>, atMs: Long): OpenedRecording
     fun latest(): FitFileRef?
     // [smooth] runs the one-pass finish smoothing; the live smoother leaves it off, a recovery turns it on.
     // [track] carries the raw fixes and turns for that pass, null when the process that recorded it is gone.
+    // [laps] null: as the file has them.
     fun finish(raw: FitFileRef, endMs: Long, activeMs: Long, smoothFrom: Int, count: Int, replaces: List<FitFileRef>,
-               track: RawTrack?, smooth: Boolean): FitSummary
+               track: RawTrack?, smooth: Boolean, laps: LapRule?): FitSummary
     fun count(raw: FitFileRef): Int
 }
 
@@ -91,12 +98,12 @@ internal class StoredRecordings(
 ) : RecordingFiles {
     private val copies = FitCopies(context)
 
-    override fun create(sport: WorkoutSport, atMs: Long, indoor: Boolean): OpenedRecording {
+    override fun create(sport: WorkoutSport, atMs: Long, indoor: Boolean, track: Boolean): OpenedRecording {
         val handle = FitStorage.createNew(requireNotNull(context), sport, atMs)
         // Shown as the recording device in Strava, e.g. "Stride Pixel 10 Pro".
         val productName = "$DEFAULT_PRODUCT_NAME ${Build.MODEL.orEmpty()}".trim()
         return try {
-            OpenedRecording(handle, FitWriter(handle.channel, sport, atMs, resumeFrom = null, indoor = indoor,
+            OpenedRecording(handle, FitWriter(handle.channel, sport, atMs, resumeFrom = null, indoor = indoor, track = track,
                 productName = productName), sport)
         } catch (e: Exception) {
             runCatching { handle.close() }
@@ -112,10 +119,10 @@ internal class StoredRecordings(
     override fun latest() = context?.let(FitStorage::findLatest)
 
     override fun finish(raw: FitFileRef, endMs: Long, activeMs: Long, smoothFrom: Int, count: Int,
-                        replaces: List<FitFileRef>, track: RawTrack?, smooth: Boolean): FitSummary {
+                        replaces: List<FitFileRef>, track: RawTrack?, smooth: Boolean, laps: LapRule?): FitSummary {
         val trace = walkTrace((replaces.lastOrNull() ?: raw).displayName)
         val corrections = if (trace == null) emptyList() else readCorrections(trace)
-        val result = copies.finish(raw, endMs, activeMs, smoothFrom, count, replaces.lastOrNull()) {
+        val result = copies.finish(raw, endMs, activeMs, smoothFrom, count, replaces.lastOrNull(), laps) {
             if (smooth) it.smoothTrack(track)
             if (corrections.isNotEmpty()) it.correctPath(corrections)
         }
@@ -176,6 +183,10 @@ class RecordingSession(
         fun turns(): TurnTrack? = null
         // Only the turns from [fromMs], for a live window. Defaults to the whole track.
         fun turns(fromMs: Long): TurnTrack? = turns()
+        // Where a run on a stadium is cut into laps, asked at its end.
+        fun autoLap(): AutoLap = AutoLap.LAP
+        // The pictures of the map, to see where the stadium is. Null: there is no map.
+        fun map(): MapPictures? = null
         fun event(type: String, payload: Map<String, Any?>) = Unit
         fun writeFailed(message: String?) = Unit
         // On the main thread.
@@ -202,6 +213,13 @@ class RecordingSession(
     // Smooths the track as it is recorded, so the file and the shown distance are already right at Stop. Lost with
     // the process; a recovered recording is smoothed in one pass instead (see [finishInterrupted]).
     private var live: LiveSmoother? = null
+    // Lays the smoothed track on the lane of a stadium.
+    private var onTrack: StadiumTrack? = null
+    val stadiumStatus get() = onTrack?.status
+    private var mapSearch: Job? = null
+    private var mapTriedAt = 0L
+    // The map has answered, whatever it shows.
+    private var mapSeen = false
 
     // Replaced in the queue. The same pipeline replays raw logs in the recordreplay probe.
     @Volatile
@@ -210,31 +228,35 @@ class RecordingSession(
 
     fun elapsedMs() = clock.elapsedMs()
 
-    fun start(sport: WorkoutSport, indoor: Boolean = false) =
-        open(localized(R.string.recording_create_failed)) { files.create(sport, now(), indoor) }
+    fun start(sport: WorkoutSport, indoor: Boolean = false, stadium: StadiumLane? = null) =
+        open(localized(R.string.recording_create_failed), stadium = stadium) { files.create(sport, now(), indoor, track = stadium != null && !indoor) }
 
-    // An interrupted recording first, otherwise the latest file.
-    fun resumeLast(): Boolean {
+    /**
+     * An interrupted recording first, otherwise the latest file. The file tells only that it is a run on a stadium,
+     * [stadium] is the lane the user has chosen for it.
+     */
+    fun resumeLast(stadium: StadiumLane? = null): Boolean {
         val active = marker.read()
         return if (active != null) resume(active, paused = false, attempts = 0)
-        else open(localized(R.string.recording_latest_file_failed)) {
+        else open(localized(R.string.recording_latest_file_failed), stadium = stadium) {
             files.resume(files.latest() ?: error(localized(R.string.recording_no_saved_file)), emptyList(), now())
         }
     }
 
     /** Continues a chosen finished file: new points are appended and replace it on stop. */
-    fun resumeFile(source: FitFileRef): Boolean =
-        open(localized(R.string.recording_continue_failed)) { files.resume(source, emptyList(), now()) }
+    fun resumeFile(source: FitFileRef, stadium: StadiumLane? = null): Boolean =
+        open(localized(R.string.recording_continue_failed), stadium = stadium) { files.resume(source, emptyList(), now()) }
 
     fun recover(active: ActiveRecording) =
         resume(active, paused = active.stage == RecordingStage.PAUSED, attempts = active.attempts + 1)
 
     private fun resume(active: ActiveRecording, paused: Boolean, attempts: Int) =
-        open(localized(R.string.recording_continue_failed), paused, attempts) {
+        open(localized(R.string.recording_continue_failed), paused, attempts, active.stadium) {
             files.resume(active.file.ref(), active.replaces.map { it.ref() }, now())
         }
 
-    private fun open(failed: String, paused: Boolean = false, attempts: Int = 0, block: () -> OpenedRecording): Boolean {
+    private fun open(failed: String, paused: Boolean = false, attempts: Int = 0, stadium: StadiumLane? = null,
+                     block: () -> OpenedRecording): Boolean {
         // Start was pressed twice.
         if (stage != RecordingStage.IDLE) return false
         stage = RecordingStage.OPENING
@@ -257,8 +279,13 @@ class RecordingSession(
             pipeline = pipelineFor(opened.resumed)
             // A resumed file's own points are kept as already finalized, so new indices line up with the file.
             live = LiveSmoother(opened.sport).also { opened.resumed?.records?.let(it::seed) }
+            opened.stadium = stadium.takeIf { opened.writer.track }
+            onTrack = opened.stadium?.let(::StadiumTrack)?.also { opened.resumed?.records?.let(it::seed) }
+            mapSearch = null
+            mapTriedAt = 0L
+            mapSeen = false
             marker.write(ActiveRecording(SavedFile.of(opened.handle.ref), opened.replaces.map(SavedFile::of), opened.sport,
-                RecordingStage.RECORDING, now(), attempts, indoor = opened.indoor))
+                RecordingStage.RECORDING, now(), attempts, indoor = opened.indoor, stadium = opened.stadium))
             host.fileOpened(opened)
             val elapsed = opened.resumed?.timerMs ?: 0L
             withContext(main) {
@@ -296,6 +323,18 @@ class RecordingSession(
         }
     }
 
+    /** Another lane of the stadium of the running recording: the points from now on are laid on it. */
+    fun changeLane(lane: StadiumLane) {
+        queue.launch {
+            val recording = current ?: return@launch
+            if (recording.stadium?.type != lane.type) return@launch
+            onTrack?.change(lane.lane)
+            recording.stadium = lane
+            marker.update { it.copy(stadium = lane) }
+            host.event("stadium_lane", mapOf("lane" to lane.lane))
+        }
+    }
+
     // Every second while recording. The marker tells how long ago the process was still there.
     fun alive() {
         val at = now()
@@ -323,7 +362,40 @@ class RecordingSession(
         val ls = live ?: return LiveSmoother.Result(emptyList(), listOf(accepted), accepted.distanceMeters)
         ls.append(accepted)
         for ((index, record) in tailUpdates) ls.update(index, record)
-        return ls.advance(accepted.timestampMs, rawPositions, host.turns(accepted.timestampMs - LiveSmoother.DEFAULT_WINDOW_MS))
+        val smoothed = ls.advance(accepted.timestampMs, rawPositions, host.turns(accepted.timestampMs - LiveSmoother.DEFAULT_WINDOW_MS))
+        return onLane(smoothed, last = false)
+    }
+
+    private fun onLane(smoothed: LiveSmoother.Result, last: Boolean): LiveSmoother.Result {
+        val track = onTrack ?: return smoothed
+        val before = track.status.stage
+        val result = track.update(smoothed, last)
+        val after = track.status
+        if (after.stage != before) host.event("stadium", mapOf("stage" to after.stage.name, "laps" to after.laps,
+            "points" to smoothed.points.size, "onLane" to after.onLane.sumOf { it.last - it.first + 1 }))
+        if (!last && now() - mapTriedAt >= MAP_RETRY_MS) lookAtMap(track)
+        return result
+    }
+
+    // The recording does not wait for the network: the track is moved when the map is there.
+    private fun lookAtMap(track: StadiumTrack) {
+        val place = track.place ?: return
+        if (mapSeen || mapSearch?.isActive == true) return
+        val map = host.map() ?: return
+        mapTriedAt = now()
+        mapSearch = queue.launch {
+            try {
+                val found = withContext(Dispatchers.Default) { stadiumOnMap(place, map) }
+                if (track !== onTrack) return@launch
+                mapSeen = true
+                found?.let(track::putOn)
+                host.event("stadium_map", mapOf("found" to (found != null)))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                host.event("stadium_map", mapOf("error" to e.javaClass.simpleName))
+            }
+        }
     }
 
     // A full disk must not take the recording down: the track goes on in memory and the screen says why
@@ -354,22 +426,27 @@ class RecordingSession(
     // In the queue, after the points that were still on their way to the file.
     private suspend fun finish(endMs: Long, activeMs: Long) {
         val recording = requireNotNull(current)
+        // The last chance for a map that could not be reached before.
+        onTrack?.let(::lookAtMap)
+        mapSearch?.takeIf { it.isActive }?.let { search -> withTimeoutOrNull(MAP_WAIT_MS) { search.join() } ?: search.cancel() }
         host.fileClosing(activeMs, endMs)
         // The live smoother has already finalized all but the last window; finalize that tail into the open file so
         // the finished file is complete and needs no separate smoothing pass.
         writing {
             live?.let { ls ->
-                val result = ls.finish(rawPositions, host.turns(0))
+                val result = onLane(ls.finish(rawPositions, host.turns(0)), last = true)
                 for ((index, record) in result.finalized) recording.writer.updateRecordInPlace(index, record)
                 host.event("smooth_input", mapOf("finalizedTail" to result.finalized.size, "rawFixes" to rawPositions.size,
                     "turnSamples" to host.turns()?.size))
             }
         }
+        val laps = onTrack?.let { LapRule(ends = it.lapEnds(host.autoLap().meters)) }
         val flushError = close()
         val failure = writes.result(flushError) ?: complete {
-            marker.update { it.copy(stage = RecordingStage.FINISHING, endMs = endMs, activeMs = activeMs, smoothFrom = recording.writer.smoothFrom) }
+            marker.update { it.copy(stage = RecordingStage.FINISHING, endMs = endMs, activeMs = activeMs, smoothFrom = recording.writer.smoothFrom,
+                laps = laps) }
             files.finish(recording.handle.ref, endMs, activeMs, recording.writer.smoothFrom, recording.writer.recordCount,
-                recording.replaces, track = null, smooth = false)
+                recording.replaces, track = null, smooth = false, laps = laps)
         }
         done(failure, activeMs)
     }
@@ -382,9 +459,10 @@ class RecordingSession(
             writes = FitWriteStatus()
             val raw = active.file.ref()
             done(complete {
-                // The live smoother's state went with the process, so smooth the whole file in one pass.
+                // The live smoother's state went with the process, so smooth the whole file in one pass. That would
+                // cut the bends of a stadium, whose points are already on the lane.
                 files.finish(raw, active.endMs, active.activeMs, active.smoothFrom, files.count(raw), active.replaces.map { it.ref() },
-                    track = null, smooth = true)
+                    track = null, smooth = active.stadium == null, laps = active.laps)
             }, null)
         }
         return true
@@ -435,5 +513,7 @@ class RecordingSession(
 
     private companion object {
         const val ALIVE_MS = 30_000L
+        const val MAP_RETRY_MS = 60_000L
+        const val MAP_WAIT_MS = 8_000L
     }
 }

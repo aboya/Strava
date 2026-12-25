@@ -10,6 +10,10 @@ data class RecordingState(
     val sport: WorkoutSport = WorkoutSport.RUN,
     // Off for a treadmill or a trainer: the distance comes from the sensors only.
     val gps: Boolean = true,
+    // A run on a stadium, on the lane of [stadium]. The lane is remembered for the next one.
+    val onStadium: Boolean = false,
+    val stadium: StadiumLane = StadiumLane(),
+    val autoLap: AutoLap = AutoLap.LAP,
     val points: List<FitRecord> = emptyList(),
     val currentLocation: MapPoint? = null,
     val compassAzimuthDeg: Float? = null,
@@ -26,13 +30,17 @@ data class RecordingState(
     val currentFile: FitFileRef? = null,
     val lastFile: FitFileRef? = null,
     val error: String? = null
-)
+) {
+    // Without GPS there is no track to lay on a lane.
+    val mode get() = if (onStadium && gps) RecordMode.STADIUM else RecordMode.entries.first { it.sport == sport }
+    val lane get() = stadium.takeIf { mode == RecordMode.STADIUM }
+}
 
 // How the state changes. The service, the preview and the tests all go through these.
 
 /** The file is open. [resumed] is what it already had when an earlier recording goes on. */
 fun RecordingState.begun(file: FitFileRef, sport: WorkoutSport, resumed: FitSummary?, elapsedMs: Long,
-                         indoor: Boolean = false): RecordingState {
+                         indoor: Boolean = false, lane: StadiumLane? = null): RecordingState {
     val records = resumed?.records.orEmpty()
     val last = records.lastOrNull()
     val place = last?.takeIf { it.hasPosition }
@@ -40,6 +48,8 @@ fun RecordingState.begun(file: FitFileRef, sport: WorkoutSport, resumed: FitSumm
         phase = RecordingPhase.RECORDING,
         sport = sport,
         gps = !indoor,
+        onStadium = lane != null || indoor && onStadium && sport == WorkoutSport.RUN,
+        stadium = lane ?: stadium,
         points = records,
         currentLocation = place?.let { geoPoint(it.lat, it.lon) } ?: currentLocation,
         trackBearingDeg = when {

@@ -26,7 +26,11 @@ data class ActiveRecording(
     // Only while finishing.
     val endMs: Long = 0L, val activeMs: Long = 0L, val smoothFrom: Int = 0,
     // Without GPS. Absent, that is false, in the marker of an earlier version.
-    val indoor: Boolean = false
+    val indoor: Boolean = false,
+    // The lane the track is laid on. Null for the other recordings.
+    val stadium: StadiumLane? = null,
+    // Only while finishing a run on a stadium.
+    val laps: LapRule? = null
 ) {
     /** Whether the recording still needs this file. */
     fun uses(ref: FitFileRef) = (replaces + file).any {
@@ -40,7 +44,7 @@ class RecordingMarker(private val load: () -> String?, private val save: (String
         load()?.let { gson.fromJson(it, ActiveRecording::class.java) }?.takeIf {
             @Suppress("SENSELESS_COMPARISON")
             it.file != null && it.file.name != null && it.replaces != null && it.sport != null && it.stage != null
-        }
+        }?.let { if (it.stadium?.type == null) it.copy(stadium = null) else it }
     } catch (_: RuntimeException) {
         null
     }

@@ -6,6 +6,9 @@ import java.io.IOException
 import java.io.RandomAccessFile
 import java.nio.file.Files
 import kotlin.coroutines.CoroutineContext
+import kotlin.math.PI
+import kotlin.math.atan
+import kotlin.math.sinh
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -30,19 +33,20 @@ class RecordingSessionTest {
 
     // Runs what was queued only when told to, as a busy disk would.
     private class Queue : CoroutineDispatcher() {
-        val tasks = ArrayDeque<Runnable>()
+        // The map comes from another thread.
+        val tasks = java.util.concurrent.ConcurrentLinkedDeque<Runnable>()
         override fun dispatch(context: CoroutineContext, block: Runnable) { tasks += block }
-        fun run() { while (tasks.isNotEmpty()) tasks.removeFirst().run() }
+        fun run() { while (true) (tasks.pollFirst() ?: return).run() }
     }
 
     private inner class Disk(val failFinish: Boolean = false) : RecordingFiles {
         private val copies = FitCopies()
-        override fun create(sport: WorkoutSport, atMs: Long, indoor: Boolean): OpenedRecording {
+        override fun create(sport: WorkoutSport, atMs: Long, indoor: Boolean, track: Boolean): OpenedRecording {
             val file = File(dir, "Stride_run_$atMs.fit")
             val raf = RandomAccessFile(file, "rw")
             val ref = FitFileRef(file.name, null, file, 0, atMs)
             val handle = FitFileHandle(ref, raf.channel, raf).also { open += it }
-            return OpenedRecording(handle, FitWriter(raf.channel, sport, atMs, indoor = indoor), sport)
+            return OpenedRecording(handle, FitWriter(raf.channel, sport, atMs, indoor = indoor, track = track), sport)
         }
         override fun resume(source: FitFileRef, replaces: List<FitFileRef>, atMs: Long): OpenedRecording {
             val copy = copies.resume(source, atMs)
@@ -51,9 +55,9 @@ class RecordingSessionTest {
         }
         override fun latest() = dir.listFiles().orEmpty().maxByOrNull { it.lastModified() }?.let { FitFileRef(it.name, null, it, it.length(), 0) }
         override fun finish(raw: FitFileRef, endMs: Long, activeMs: Long, smoothFrom: Int, count: Int, replaces: List<FitFileRef>,
-                            track: RawTrack?, smooth: Boolean): FitSummary {
+                            track: RawTrack?, smooth: Boolean, laps: LapRule?): FitSummary {
             if (failFinish) throw IOException("disk")
-            return copies.finish(raw, endMs, activeMs, smoothFrom, count, replaces.lastOrNull()) { if (smooth) it.smoothTrack(track) }
+            return copies.finish(raw, endMs, activeMs, smoothFrom, count, replaces.lastOrNull(), laps) { if (smooth) it.smoothTrack(track) }
                 .also { replaces.dropLast(1).forEach(copies::retire) }
         }
         override fun count(raw: FitFileRef) = copies.count(raw)
@@ -65,6 +69,9 @@ class RecordingSessionTest {
         var error: String? = null
         val session = RecordingSession(this, disk, marker, CoroutineScope(queue), Dispatchers.Unconfined,
             RecordingClock { time }, { time }) { RecordingPipeline(false) }
+        var map: MapPictures? = null
+        override fun map() = map
+        override fun event(type: String, payload: Map<String, Any?>) { if (type == "stadium_map") log += "map $payload" }
         override fun started(recording: OpenedRecording, elapsedMs: Long) { log += "started $elapsedMs" }
         override fun paused(elapsedMs: Long) { log += "paused $elapsedMs" }
         override fun resumed() { log += "resumed" }
@@ -102,6 +109,73 @@ class RecordingSessionTest {
         assertTrue(done.wasFinalized)
         assertEquals(5, done.records.size)
         assertFalse(run.session.stop())
+    }
+
+    // The lane is kept for another process, and the file says that it is a run on a stadium.
+    @Test fun stadiumSurvivesAKilledProcess() {
+        val lane = StadiumLane(StadiumType.M200, 4)
+        val first = Run()
+        first.session.start(WorkoutSport.RUN, stadium = lane)
+        first.queue.run()
+        first.points(5)
+        assertEquals(lane, marker.read()?.stadium)
+        assertEquals(StadiumStage.SEARCHING, first.session.stadiumStatus?.stage)
+        kill()
+        val second = Run()
+        second.session.recover(requireNotNull(marker.read()))
+        second.queue.run()
+        assertEquals(lane, marker.read()?.stadium)
+        assertNotNull(second.session.stadiumStatus)
+        second.points(5).session.stop()
+        second.queue.run()
+        assertNull(second.error)
+        val done = read(files().single())
+        assertTrue(done.track)
+        assertFalse(done.indoor)
+        assertEquals(10, done.records.size)
+
+        // Continued by hand: the lane is the chosen one.
+        val third = Run()
+        third.session.resumeLast(StadiumLane())
+        third.queue.run()
+        assertEquals(StadiumLane(), marker.read()?.stadium)
+    }
+
+    @Test fun theLaneChangesWhileRecordingButNotTheStadium() {
+        val run = Run()
+        run.session.start(WorkoutSport.RUN, stadium = StadiumLane())
+        run.queue.run()
+        run.points(5)
+        run.session.changeLane(StadiumLane(StadiumType.M200, 2))
+        run.queue.run()
+        assertEquals(StadiumLane(), marker.read()?.stadium)
+        run.session.changeLane(StadiumLane(StadiumType.M400, 4))
+        run.queue.run()
+        assertEquals(StadiumLane(StadiumType.M400, 4), marker.read()?.stadium)
+    }
+
+    @Test fun aPlainRunIsNotLaidOnTheChosenLane() {
+        val first = Run()
+        first.session.start(WorkoutSport.RUN)
+        first.queue.run()
+        assertNull(first.session.stadiumStatus)
+        first.points(5).session.stop()
+        first.queue.run()
+        assertFalse(read(files().single()).track)
+        val second = Run()
+        second.session.resumeLast(StadiumLane())
+        second.queue.run()
+        assertNull(second.session.stadiumStatus)
+        assertNull(marker.read()?.stadium)
+    }
+
+    @Test fun aMarkerWithAnUnknownStadiumIsStillRead() {
+        val run = Run()
+        run.session.start(WorkoutSport.RUN, stadium = StadiumLane())
+        run.queue.run()
+        saved = requireNotNull(saved).replace("M400", "M999")
+        assertNotNull(marker.read())
+        assertNull(marker.read()?.stadium)
     }
 
     @Test fun stopPressedWhileTheFileOpensIsNotLost() {
@@ -228,6 +302,62 @@ class RecordingSessionTest {
         for (text in listOf("{}", "x", "{\"file\":{}}", "[]")) {
             saved = text
             assertNull(marker.read())
+        }
+    }
+
+    // Without the network during the run the map is asked once more at the end, and a recording never waits for long.
+    @Test fun theStadiumIsPutOnTheMapDuringTheRunOrAtItsEnd() {
+        val lane = StadiumLane(StadiumType.M200, 1)
+        // The drawn field is 3 m north of where the points are.
+        val north = 3 / 111_195.0
+        val line = lane.type.line(0.0)
+        val field = MapPictures { tile ->
+            val world = 1 shl tile.z
+            MapPicture(256, 256, IntArray(256 * 256) { i ->
+                val lon = (tile.x + (i % 256 + 0.5) / 256) / world * 360 - 180
+                val y = PI * (1 - 2 * (tile.y + (i / 256 + 0.5) / 256) / world)
+                val lat = atan(sinh(y)) * 180 / PI
+                if (line.locate(lon * 111_195, (lat - north) * 111_195).offset < 0) 0xFF80C0A0.toInt() else -1
+            })
+        }
+        for (offline in listOf(false, true)) {
+            var tiles = 0
+            var works = !offline
+            val run = Run()
+            run.map = MapPictures { tile -> tiles++; if (works) field.tile(tile) else throw IOException("offline") }
+            fun settle(done: () -> Boolean) {
+                val until = System.nanoTime() + 20_000_000_000
+                while (!done() && System.nanoTime() < until) { run.queue.run(); Thread.sleep(2) }
+                assertTrue(done())
+            }
+            run.session.start(WorkoutSport.RUN, stadium = lane)
+            run.queue.run()
+            val shape = lane.type.line(lane.outset)
+            for (i in 0 until 160) {
+                time += 1000
+                val (u, v) = shape.place(3.0 * i)
+                val r = FitRecord(time, v / 111_195, u / 111_195, null, 3.0 * i, 3.0)
+                run.session.withFile { w -> run.session.writing {
+                    w.appendRecord(r)
+                    for ((k, p) in run.session.smoothLive(r, emptyList()).finalized) w.updateRecordInPlace(k, p)
+                } }
+                run.queue.run()
+                if (i == 120) settle { run.log.any { it.startsWith("map") } }
+            }
+            assertEquals("${run.log}", !offline, run.session.stadiumStatus?.mapped)
+            // A failure is not asked again with every point.
+            if (offline) assertTrue("$tiles", tiles <= 2)
+            works = true
+            run.session.stop()
+            settle { run.log.last().startsWith("finished") }
+            assertNull(run.error)
+            assertEquals(if (offline) listOf("map {error=IOException}", "map {found=true}") else listOf("map {found=true}"),
+                run.log.filter { it.startsWith("map") }.distinct())
+            val points = read(files().single()).records
+            assertEquals(160, points.size)
+            for (p in points) assertEquals(0.0, shape.locate(p.lon * 111_195, (p.lat - north) * 111_195).offset, 0.7)
+            clean()
+            dir.mkdirs()
         }
     }
 }

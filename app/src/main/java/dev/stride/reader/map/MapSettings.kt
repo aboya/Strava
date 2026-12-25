@@ -3,8 +3,11 @@ package dev.stride.reader.map
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
 import dev.stride.reader.*
+import dev.stride.reader.record.MapPicture
+import dev.stride.reader.record.MapPictures
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.IOException
 
 // Keep the provider and its key together in mapy.enc. Older installations already
 // used the Mapy host as the first field whenever a key was configured.
@@ -31,6 +34,17 @@ private class NetworkTiles(private val source: TileSource) : MapTiles {
     override suspend fun tile(tile: MapTile) = BaseMap.tile(tile, source)
 }
 
+internal fun chosenTiles(store: AccountStore) = runCatching { MapSettings(store.read()).source() }.getOrElse { TileSource() }
+
+/** The same pictures as pixels, for the recording to find the stadium on them. [source] is asked for every tile. */
+internal fun mapPictures(source: () -> TileSource) = MapPictures { tile ->
+    val image = BaseMap.tile(tile, withContext(Dispatchers.IO) { source() }) ?: throw IOException("tile")
+    IntArray(image.width * image.height).let { pixels ->
+        image.readPixels(pixels)
+        MapPicture(image.width, image.height, pixels)
+    }
+}
+
 @Composable
 internal fun rememberMapStore(): AccountStore {
     val context = LocalContext.current
@@ -43,7 +57,7 @@ internal fun rememberTileSource(): MapTiles? {
     var source by remember(store) { mutableStateOf<MapTiles?>(null) }
     LaunchedEffect(store) {
         source = withContext(Dispatchers.IO) {
-            NetworkTiles(runCatching { MapSettings(store.read()).source() }.getOrElse { TileSource() })
+            NetworkTiles(chosenTiles(store))
         }
     }
     return source

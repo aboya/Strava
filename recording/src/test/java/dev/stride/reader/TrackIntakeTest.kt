@@ -36,10 +36,10 @@ class TrackIntakeTest : RecordingSession.Host, TrackIntake.Inputs {
 
     private val files = object : RecordingFiles {
         private val copies = FitCopies()
-        override fun create(sport: WorkoutSport, atMs: Long, indoor: Boolean): OpenedRecording {
+        override fun create(sport: WorkoutSport, atMs: Long, indoor: Boolean, track: Boolean): OpenedRecording {
             val file = File(dir, "Stride_$atMs.fit")
             val raf = RandomAccessFile(file, "rw")
-            return OpenedRecording(FitFileHandle(FitFileRef(file.name, null, file, 0, atMs), raf.channel, raf), FitWriter(raf.channel, sport, atMs, indoor = indoor), sport)
+            return OpenedRecording(FitFileHandle(FitFileRef(file.name, null, file, 0, atMs), raf.channel, raf), FitWriter(raf.channel, sport, atMs, indoor = indoor, track = track), sport)
         }
         override fun resume(source: FitFileRef, replaces: List<FitFileRef>, atMs: Long): OpenedRecording {
             val copy = copies.resume(source, atMs)
@@ -47,8 +47,8 @@ class TrackIntakeTest : RecordingSession.Host, TrackIntake.Inputs {
         }
         override fun latest() = dir.listFiles()?.singleOrNull()?.let { FitFileRef(it.name, null, it, it.length(), 0) }
         override fun finish(raw: FitFileRef, endMs: Long, activeMs: Long, smoothFrom: Int, count: Int, replaces: List<FitFileRef>,
-                            track: RawTrack?, smooth: Boolean) =
-            copies.finish(raw, endMs, activeMs, smoothFrom, count, replaces.lastOrNull()) { if (smooth) { rawTrack = track; it.smoothTrack(track) } }
+                            track: RawTrack?, smooth: Boolean, laps: LapRule?) =
+            copies.finish(raw, endMs, activeMs, smoothFrom, count, replaces.lastOrNull(), laps) { if (smooth) { rawTrack = track; it.smoothTrack(track) } }
         override fun count(raw: FitFileRef) = copies.count(raw)
     }
 

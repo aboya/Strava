@@ -6,16 +6,21 @@ object RecorderDiagnostics {
         private set
     @Volatile var notificationSummary: String? = null
         private set
+    // The icons that the last notification hid while blinking.
+    @Volatile var notificationHidden: List<String> = emptyList()
+        private set
     @Volatile var log: TrackLogWriter? = null
     @Volatile var imuLog: ImuLog? = null
     @Volatile var primaryGpsSource: String? = null
     @Volatile var secondaryGpsSource: String? = null
     @Volatile var trackSource: String? = null
+    @Volatile var stadium: () -> StadiumStatus? = { null }
     @Volatile var gmsAvailable: Boolean? = null
 
-    fun service(running: Boolean, summary: String? = notificationSummary) {
+    fun service(running: Boolean, summary: String? = notificationSummary, hidden: List<String> = emptyList()) {
         serviceRunning = running
         notificationSummary = summary.takeIf { running }
+        notificationHidden = hidden
     }
 
     fun fileClosed() {
@@ -24,5 +29,6 @@ object RecorderDiagnostics {
         primaryGpsSource = null
         secondaryGpsSource = null
         trackSource = null
+        stadium = { null }
     }
 }

@@ -16,12 +16,12 @@ enum class WorkoutSport(@StringRes private val labelText: Int, val fitSport: Int
 
     val label get() = localized(labelText)
 
-    fun next(): WorkoutSport = entries[(ordinal + 1) % entries.size]
-
     companion object {
         fun fromFitSport(sport: Int): WorkoutSport = entries.firstOrNull { it.fitSport == sport } ?: RUN
     }
 }
+
+private const val TRACK_SUB_SPORT = 4
 
 data class FitRecord(
     val timestampMs: Long,
@@ -98,6 +98,8 @@ data class FitSummary(
     val stopOffset: Long? = null,
     // Recorded without GPS.
     val indoor: Boolean = false,
+    // A run on a stadium.
+    val track: Boolean = false,
     val laps: List<FitLap> = emptyList()
 ) {
     fun requireReadable() {
@@ -311,12 +313,14 @@ class FitWriter(
     resumedAtMs: Long? = System.currentTimeMillis(),
     val smoothFrom: Int = if (resumeFrom?.wasFinalized == true) resumeFrom.records.size else 0,
     indoor: Boolean = false,
+    track: Boolean = false,
     // Shown as the recording device in Strava; a resumed file keeps the name it was created with.
     private val productName: String = DEFAULT_PRODUCT_NAME
 ) {
     // A file goes on as it was started.
     val indoor = resumeFrom?.indoor ?: indoor
-    private val subSport get() = if (indoor) sport.indoorSubSport else 0
+    val track = resumeFrom?.track ?: track
+    private val subSport get() = if (indoor) sport.indoorSubSport else if (track) TRACK_SUB_SPORT else 0
 
     private var dataEndOffset: Long = FitProtocol.HEADER_SIZE.toLong()
     private val records = mutableListOf<FitRecord>()
@@ -432,7 +436,8 @@ class FitWriter(
         syncHeaderAndTrailerCrc(flush = true)
     }
 
-    fun finalizeFile(endTimeMs: Long, activeMs: Long? = null) {
+    /** [lapRule] is for a run, the others are one lap. */
+    fun finalizeFile(endTimeMs: Long, activeMs: Long? = null, lapRule: LapRule = LapRule()) {
         channel.position(dataEndOffset)
         writeEventData(endTimeMs, eventType = 4) // stop_all
 
@@ -456,7 +461,7 @@ class FitWriter(
         val avgOscillation = averageOscillation(records)
 
         // Only here: smoothing has changed the distance by now.
-        val laps = if (sport == WorkoutSport.RUN) cutLaps(records, events, startTimeMs, endTimeMs, timerTimeMs).dropEmptyTail()
+        val laps = if (sport == WorkoutSport.RUN) cutLaps(records, events, startTimeMs, endTimeMs, timerTimeMs, lapRule).dropEmptyTail()
             else listOf(LapCut(startTimeMs, endTimeMs, timerTimeMs, totalDist, records,
                 climb.ascentMeters, climb.descentMeters, byDistance = false))
         writeDefinition(3, 19, LAP_FIELDS)
@@ -1065,6 +1070,7 @@ object FitReader {
                 else timer.value(records.lastOrNull()?.timestampMs ?: startTimeMs),
             timerEvents = events, status = status, stopOffset = stopOffset,
             indoor = subSport != 0 && subSport == sport.indoorSubSport,
+            track = sport == WorkoutSport.RUN && subSport == TRACK_SUB_SPORT,
             laps = laps
         )
     }

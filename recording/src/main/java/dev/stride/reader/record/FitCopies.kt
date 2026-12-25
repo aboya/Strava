@@ -138,7 +138,7 @@ class FitCopies(private val context: Context? = null,
     }
 
     fun finish(source: FitFileRef, endMs: Long, activeMs: Long, smoothFrom: Int, expectedCount: Int,
-               previous: FitFileRef? = null, smooth: (FitWriter) -> Unit = { it.smoothTrack() }): FitSummary {
+               previous: FitFileRef? = null, laps: LapRule? = null, smooth: (FitWriter) -> Unit = { it.smoothTrack() }): FitSummary {
         val temp = create(source, live = false)
         var published = false
         try {
@@ -148,7 +148,7 @@ class FitCopies(private val context: Context? = null,
                 val writer = FitWriter(handle.channel, summary.sport, summary.startTimeMs, summary,
                     resumedAtMs = null, smoothFrom = smoothFrom)
                 smooth(writer)
-                writer.finalizeFile(endMs, activeMs)
+                writer.finalizeFile(endMs, activeMs, laps ?: summary.lapRule())
                 summary
             }
             // Reopen from storage so a short or failed write cannot pass on the writer's in-memory state.

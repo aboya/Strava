@@ -13,7 +13,7 @@ object FitCrop {
         require(start in src.records.indices && end in src.records.indices && start < end) { "crop range" }
         val kept = src.records.subList(start, end + 1)
         val first = kept.first()
-        val writer = FitWriter(channel, src.sport, first.timestampMs, indoor = src.indoor, productName = productName)
+        val writer = FitWriter(channel, src.sport, first.timestampMs, indoor = src.indoor, track = src.track, productName = productName)
         val pauses = pauses(src, first.timestampMs, kept.last().timestampMs)
         var next = 0
         for (r in kept) {
@@ -24,7 +24,7 @@ object FitCrop {
             }
             writer.appendRecord(r.copy(distanceMeters = (r.distanceMeters - first.distanceMeters).coerceAtLeast(0.0)))
         }
-        writer.finalizeFile(kept.last().timestampMs)
+        writer.finalizeFile(kept.last().timestampMs, lapRule = src.lapRule().from(first.distanceMeters))
     }
 
     // The stops and starts between two kept points, in turn. The new file is running from its first point.

@@ -12,7 +12,10 @@ import dev.stride.reader.record.SensorRole
 import dev.stride.reader.record.StrydMetrics
 import dev.stride.reader.record.TrackSourceSelector
 import dev.stride.reader.record.WorkoutSport
+import dev.stride.reader.record.RecordingNotificationContent
+import dev.stride.reader.record.SensorReading
 import dev.stride.reader.record.buildRecordingNotificationContent
+import dev.stride.reader.record.searchedReadings
 import dev.stride.reader.record.parseGpsPollSeconds
 import dev.stride.reader.record.recordsTimerMs
 import org.junit.Assert.assertEquals
@@ -191,21 +194,42 @@ class FitAndSettingsTest {
             elapsedMs = 3_665_000L,
             distanceMeters = 12_340.0,
             heartRate = 148,
-            cadence = 88,
             power = 235,
-            temperatureC = 18,
             connectedSensors = setOf(SensorRole.HEART_RATE, SensorRole.BIKE_POWER_CADENCE),
             configuredSensors = setOf(SensorRole.HEART_RATE, SensorRole.BIKE_POWER_CADENCE, SensorRole.BIKE_SPEED)
         )
         // First line: sport · time · speed (cycling) · distance.
         assertEquals("Велосипед · 01:01:05 · 12.1 км/ч · 12.34 км", notif.title)
-        // Second line: heart rate and sensor count.
-        assertTrue(notif.summaryText.contains("♥ 148"))
-        assertTrue(notif.summaryText.contains("2/3"))
-        assertFalse(notif.summaryText.contains("01:01:05"))
-        assertTrue(notif.expandedText.contains("Пульс 148"))
-        assertTrue(notif.expandedText.contains("Мощность 235 Вт / 88 об"))
-        assertTrue(notif.expandedText.contains("Велоскорость (поиск)"))
+        // Second line: heart rate, power and sensor count.
+        assertEquals("♥ 148 · ⚡ 235 Вт · датч. 2/3", notif.summaryText)
+    }
+
+    @Test
+    fun notificationIconBlinksOnlyWhileItsSensorIsSearched() {
+        fun content(connected: Set<SensorRole>, configured: Set<SensorRole>, off: Boolean, heart: Int? = null) =
+            buildRecordingNotificationContent(RecordingPhase.RECORDING, WorkoutSport.RUN, 0L, 0.0, heart, null,
+                connected, configured, off)
+        fun hidden(content: RecordingNotificationContent) = content.chips.filter { it.hidden }.map { it.reading }
+        val both = setOf(SensorRole.HEART_RATE, SensorRole.STRYD)
+
+        val shown = content(emptySet(), both, off = false)
+        val dark = content(emptySet(), both, off = true)
+        assertEquals(emptyList<Any>(), hidden(shown))
+        assertEquals(listOf(SensorReading.HEART_RATE, SensorReading.POWER), hidden(dark))
+        // The texts are the same, only the icons go.
+        assertEquals("♥ — · ⚡ — · датч. 0/2", shown.summaryText)
+        assertEquals(shown.summaryText, dark.summaryText)
+        // The found sensor stays, also before its first value.
+        val found = content(setOf(SensorRole.HEART_RATE), both, off = true, heart = 150)
+        assertEquals("♥ 150 · ⚡ — · датч. 1/2", found.summaryText)
+        assertEquals(listOf(SensorReading.POWER), hidden(found))
+        assertEquals(emptyList<Any>(), hidden(content(both, both, off = true)))
+        // Without a paired sensor there is no icon.
+        assertEquals("♥ — · датч. 1/1", content(setOf(SensorRole.HEART_RATE), setOf(SensorRole.HEART_RATE), off = true).summaryText)
+        assertEquals("датч. 0/1", content(emptySet(), setOf(SensorRole.TEMPERATURE), off = true).summaryText)
+        assertEquals("Датчики: нет", content(emptySet(), emptySet(), off = true).summaryText)
+        // One of two power sensors is enough.
+        assertEquals(emptySet<Any>(), searchedReadings(setOf(SensorRole.STRYD), setOf(SensorRole.STRYD, SensorRole.BIKE_POWER_CADENCE)))
     }
 
     @Test

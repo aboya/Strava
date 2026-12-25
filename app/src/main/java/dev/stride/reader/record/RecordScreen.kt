@@ -24,6 +24,7 @@ internal fun RecordScreen(modifier: Modifier = Modifier, bottomBar: Boolean = tr
     val context = LocalContext.current
     val state by TrackRecorder.state.collectAsState()
     LaunchedEffect(Unit) {
+        TrackRecorder.loadStadium(context)
         TrackRecorder.refreshLastFile(context)
         if (state.gps && state.currentLocation == null) firstLocation(context)
     }
@@ -45,10 +46,12 @@ internal fun RecordScreen(modifier: Modifier = Modifier, bottomBar: Boolean = tr
     val permitted = rememberRecordingPermissions(context)
     val actions = remember(context, permitted) {
         RecordActions(
-            sport = { TrackRecorder.setSport(TrackRecorder.state.value.sport.next()) },
+            mode = TrackRecorder::setMode,
+            stadium = { TrackRecorder.setStadium(context, it) },
+            autoLap = { TrackRecorder.setAutoLap(context, it) },
             start = {
                 val gps = TrackRecorder.state.value.gps
-                permitted(gps) { TrackRecorder.start(context, TrackRecorder.state.value.sport, gps) }
+                permitted(gps) { TrackRecorder.state.value.let { TrackRecorder.start(context, it.sport, gps, it.lane) } }
             },
             // The file decides whether it goes on with GPS.
             resumeLast = { permitted(true) { TrackRecorder.resumeLast(context) } },
@@ -64,7 +67,14 @@ internal fun RecordScreen(modifier: Modifier = Modifier, bottomBar: Boolean = tr
         RecordMap(state, Modifier.fillMaxSize())
         RecordMetrics(state, compact, Modifier.align(if (compact) Alignment.TopStart else Alignment.TopCenter))
         // Above the bottom bar of the feed when it is shown.
-        RecordControls(state, actions, Modifier.align(Alignment.BottomCenter).padding(bottom = if (bottomBar) 72.dp else 12.dp))
+        Row(
+            Modifier.align(Alignment.BottomCenter).padding(horizontal = 8.dp).padding(bottom = if (bottomBar) 72.dp else 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            state.lane?.let { StadiumPicker(it, state.autoLap, idle, actions, Modifier.weight(1f, fill = false)) }
+            RecordControls(state, actions)
+        }
     }
 }
 

@@ -1,5 +1,6 @@
 package dev.stride.reader
 
+import dev.stride.reader.record.StadiumLane
 import androidx.compose.animation.core.TargetBasedAnimation
 import androidx.compose.animation.core.VectorConverter
 import com.google.gson.JsonParser
@@ -154,7 +155,14 @@ internal suspend fun probe(arg: (String) -> String?): Map<String, Any?> {
         return mentionsReport(probeAccount.clubs.mentionableEntities(parentType, parentId), parentType, parentId, query, offset())
     }
     if (arg("cmd") == "record") return recordProbe(requireNotNull(probeAppContext))
-    if (arg("cmd") == "recordrun") return recordRunProbe(requireNotNull(probeAppContext), arg("source"))
+    if (arg("cmd") == "recordrun") return recordRunProbe(requireNotNull(probeAppContext), arg("source"), arg("lane")?.let(::stadiumLane))
+    if (arg("cmd") == "stadium") {
+        val activity = arg("peer")?.also { if (!flybyId.matches(it)) throw BadProbe("peer") }
+        val all = arg("lane") == "all"
+        val first = if (all) StadiumLane() else stadiumLane(arg("lane")?.substringBefore(','))
+        return stadiumProbe(requireNotNull(probeAppContext), offset(), activity, first,
+            laneChanges(arg("lane"), first), all, arg("source") in setOf("send", "filesend"), arg("source") in setOf("file", "filesend"), arg("map"))
+    }
     if (arg("cmd") == "recordlog") return recordLogProbe(requireNotNull(probeAppContext), offset())
     if (arg("cmd") == "imucheck") return imuCheckProbe(requireNotNull(probeAppContext))
     if (arg("cmd") == "recordreplay") {

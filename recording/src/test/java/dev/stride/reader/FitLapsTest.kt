@@ -50,6 +50,28 @@ class FitLapsTest {
         assertEquals(listOf(250_000L, 250_000L, 250_000L), longer.laps.map { it.timerMs })
     }
 
+    // The circles of a stadium stay when the file is continued as it is, written again or cropped.
+    @Test fun lapsOfAStadiumEndWhereTheyAreTold() = file { file ->
+        fun write(rule: LapRule) = RandomAccessFile(file, "rw").use { raf ->
+            raf.setLength(0)
+            val writer = FitWriter(raf.channel, WorkoutSport.RUN, t, track = true)
+            for (i in 0..400) writer.appendRecord(record(i, i * 4.0))
+            writer.finalizeFile(t + 400_000, 400_000, rule)
+        }
+        write(LapRule(ends = listOf(150.0, 550.0, 990.0)))
+        val result = read(file)
+        assertEquals(listOf(150.0, 400.0, 440.0, 610.0), result.laps.map { it.meters })
+        assertEquals(400_000L, result.laps.sumOf { it.timerMs })
+        val again = FitCopies().finish(FitFileRef(file.name, null, file, file.length(), t), t + 400_000, 400_000, 0, 401) {}
+        assertEquals(result.laps.map { it.meters }, again.laps.map { it.meters })
+        val cropped = FitCopies().cropFinish(FitFileRef(file.name, null, file, file.length(), t), 50, 300)
+        assertEquals(listOf(350.0, 440.0, 210.0), cropped.laps.map { it.meters })
+        write(LapRule(1600.0))
+        assertEquals(listOf(1600.0), read(file).laps.map { it.meters })
+        write(LapRule(ends = emptyList()))
+        assertEquals(listOf(1600.0), read(file).laps.map { it.meters })
+    }
+
     @Test fun chartsSkipThePauseAndAbsentSensors() = file { file ->
         RandomAccessFile(file, "rw").use { raf ->
             val writer = FitWriter(raf.channel, WorkoutSport.RUN, t)

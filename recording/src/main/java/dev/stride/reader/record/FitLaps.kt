@@ -17,12 +17,23 @@ internal class LapCut(
 
 const val LAP_METERS = 1000.0
 
+/** Where the laps end: at the distances [ends], or without them [every] so many meters. */
+data class LapRule(val every: Double = LAP_METERS, val ends: List<Double>? = null) {
+    /** For the same track from [meters] on. */
+    fun from(meters: Double) = copy(ends = ends?.map { it - meters }?.filter { it > 0.01 })
+}
+
+/** As the file is cut already. Only a run on a stadium has other laps than kilometers. */
+internal fun FitSummary.lapRule(): LapRule {
+    return if (!track || laps.size < 2) LapRule() else LapRule(ends = laps.dropLast(1).map { it.endMeters })
+}
+
 /**
- * Laps of a finished run, as a watch cuts them: one per kilometer and the rest. A crossing between two records is
+ * Laps of a finished run, as a watch cuts them: by the [rule] and the rest. A crossing between two records is
  * interpolated. The laps cover the whole recording, so their timers add up to [timerMs].
  */
 internal fun cutLaps(records: List<FitRecord>, events: List<TimerEvent>, startMs: Long, endMs: Long, timerMs: Long,
-                     lapMeters: Double = LAP_METERS): List<LapCut> {
+                     rule: LapRule = LapRule()): List<LapCut> {
     val active = activeTimes(records, events, startMs)
     val laps = mutableListOf<LapCut>()
     val climb = ClimbCounter()
@@ -32,6 +43,13 @@ internal fun cutLaps(records: List<FitRecord>, events: List<TimerEvent>, startMs
     var lapMeter = 0.0
     var ascent = 0.0
     var descent = 0.0
+    val ends = rule.ends?.sorted()?.iterator()
+    fun next(): Double {
+        if (ends == null) return lapMeter + rule.every
+        while (ends.hasNext()) ends.next().let { if (it > lapMeter + 0.01) return it }
+        return Double.MAX_VALUE
+    }
+    var target = next()
 
     fun close(until: Int, atMs: Long, atTimer: Long, atMeters: Double, byDistance: Boolean) {
         laps += LapCut(lapStart, atMs, atTimer - lapTimer, atMeters - lapMeter, records.subList(from, until),
@@ -49,12 +67,12 @@ internal fun cutLaps(records: List<FitRecord>, events: List<TimerEvent>, startMs
         if (i > 0) {
             val prev = records[i - 1]
             val step = curr.distanceMeters - prev.distanceMeters
-            while (step > 0 && curr.distanceMeters >= lapMeter + lapMeters) {
-                val target = lapMeter + lapMeters
+            while (step > 0 && curr.distanceMeters >= target) {
                 val share = ((target - prev.distanceMeters) / step).coerceIn(0.0, 1.0)
                 fun between(a: Long, b: Long) = a + ((b - a) * share).toLong()
                 close(i, between(prev.timestampMs, curr.timestampMs).coerceAtLeast(lapStart),
                     between(active[i - 1], active[i]).coerceIn(lapTimer, maxOf(lapTimer, timerMs)), target, byDistance = true)
+                target = next()
             }
         }
         climb.add(curr.altitudeMeters)

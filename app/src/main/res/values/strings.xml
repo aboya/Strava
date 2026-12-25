@@ -319,6 +319,10 @@
     <string name="record_power">⚡ %1$s Вт</string>
     <string name="record_gps_on">Включить GPS</string>
     <string name="record_gps_off">Выключить GPS</string>
+    <string name="record_stadium_shape">прямая %1$s · R %2$s</string>
+    <string name="record_autolap">Автокруг</string>
+    <string name="record_autolap_lap">По кругу</string>
+    <string name="record_lane">Дорожка %1$s</string>
     <string name="record_temperature">Темп.: %1$s°C</string>
     <string name="share_fit">Поделиться .fit</string>
     <!-- RecordScreen -->

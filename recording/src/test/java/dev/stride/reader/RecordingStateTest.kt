@@ -6,6 +6,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RecordingStateTest {
+    @Test fun aStadiumNeedsGpsAndIsRememberedAfterTheRun() {
+        val lane = StadiumLane(StadiumType.M200, 3)
+        val file = FitFileRef("a.fit", null, null, 0, 0)
+        val chosen = RecordingState(onStadium = true, stadium = lane)
+        assertEquals(RecordMode.STADIUM, chosen.mode)
+        assertEquals(lane, chosen.lane)
+        assertEquals(RecordMode.RUN, chosen.copy(gps = false).mode)
+        assertNull(chosen.copy(gps = false).lane)
+        val running = chosen.begun(file, WorkoutSport.RUN, null, 0, lane = lane)
+        assertEquals(RecordMode.STADIUM, running.mode)
+        assertEquals(lane, running.ended(null, file, 0).lane)
+        // Another recording goes on: it is not on a stadium.
+        assertEquals(RecordMode.WALK, chosen.begun(file, WorkoutSport.WALK, null, 0).mode)
+        assertEquals(lane, chosen.begun(file, WorkoutSport.WALK, null, 0).stadium)
+    }
+
     private val file = FitFileRef("a.fit", null, null, 0, 0)
     private fun summary(vararg lat: Double) = FitSummary(WorkoutSport.BIKE, 0, lat.map { FitRecord(0, it, 20.0, null, 5.0, 4.0) },
         5.0, 0.0, 0.0, 0, wasFinalized = true, crcValid = true, timerMs = 9_000, timerEvents = emptyList())

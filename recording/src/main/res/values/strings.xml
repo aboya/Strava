@@ -38,19 +38,7 @@
     <string name="recording_speed">%1$s км/ч</string>
     <string name="recording_sensors_short">датч. %1$s/%2$s</string>
     <string name="recording_sensors_none">Датчики: нет</string>
-    <string name="recording_heart">Пульс %1$s</string>
-    <string name="recording_heart_searching">Пульс (поиск)</string>
     <string name="recording_watts">%1$s Вт</string>
-    <string name="recording_revolutions">" / %1$s об"</string>
-    <string name="recording_power_cadence">Мощность %1$s%2$s</string>
-    <string name="recording_power_searching">Мощность (поиск)</string>
-    <string name="recording_stryd_waiting">ожидание</string>
-    <string name="recording_stryd_searching">Stryd (поиск)</string>
-    <string name="recording_bike_speed">Велоскорость</string>
-    <string name="recording_bike_speed_searching">Велоскорость (поиск)</string>
-    <string name="recording_temperature">Темп. %1$s</string>
-    <string name="recording_temperature_searching">Темп. (поиск)</string>
-    <string name="recording_sensors_list">Датчики: %1$s</string>
     <string name="recording_channel_name">Запись тренировки</string>
     <string name="recording_channel_description">Постоянное уведомление с метриками и управлением во время записи трека</string>
     <string name="recording_ask_channel_name">Прерванная запись</string>
@@ -74,6 +62,9 @@
     <string name="recording_role_bike_power">Мощность / каденс (вело)</string>
     <string name="recording_role_stryd">Stryd (бег: мощность и скорость)</string>
     <string name="recording_role_temperature">Датчик температуры</string>
+    <!-- Stadium -->
+    <string name="recording_mode_stadium">Стадион</string>
+    <string name="recording_stadium">Трек %1$s м</string>
     <!-- TrackRecorderService -->
     <string name="recording_start_denied">Система не разрешила начать запись. Откройте Stride и повторите.</string>
     <string name="recording_interrupted_by_system">Запись прервана системой. Запись можно продолжить.</string>

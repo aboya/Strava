@@ -44,6 +44,9 @@ class TrackRecorderService : Service(), RecordingSession.Host {
         const val ACTION_RECOVER = "dev.stride.reader.record.RECOVER"
         const val EXTRA_SPORT = "sport"
         const val EXTRA_GPS = "gps"
+        const val ACTION_LANE = "dev.stride.reader.record.LANE"
+        const val EXTRA_STADIUM = "stadium"
+        const val EXTRA_LANE = "lane"
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -107,6 +110,7 @@ class TrackRecorderService : Service(), RecordingSession.Host {
         intake = TrackIntake(session, { TrackRecorder.state.value }, TrackRecorder::update, inputs)
         notification = RecordingNotification(this, sensorStore)
         TrackRecorder.update { it.copy(hasCompass = motion.hasCompass) }
+        TrackRecorder.loadStadium(this)
         notification.createChannel()
     }
 
@@ -119,22 +123,25 @@ class TrackRecorderService : Service(), RecordingSession.Host {
                     ?.let { runCatching { WorkoutSport.valueOf(it) }.getOrNull() }
                     ?: TrackRecorder.state.value.sport
                 val indoor = !intent.getBooleanExtra(EXTRA_GPS, true)
-                if (enterForeground(sport, indoor)) session.start(sport, indoor)
+                val lane = StadiumLane.of(intent.getStringExtra(EXTRA_STADIUM), intent.getIntExtra(EXTRA_LANE, 1))
+                if (enterForeground(sport, indoor)) session.start(sport, indoor, lane)
             }
             ACTION_RESUME_LAST -> {
                 val active = marker.read()
-                if (enterForeground(active?.sport, active?.indoor == true)) session.resumeLast()
+                if (enterForeground(active?.sport, active?.indoor == true)) session.resumeLast(TrackRecorder.state.value.stadium)
             }
             ACTION_RESUME_FILE -> {
                 val target = TrackRecorder.takeResumeTarget()
                 if (target == null) stopSelf()
-                else if (enterForeground(null, indoor = false)) session.resumeFile(target)
+                else if (enterForeground(null, indoor = false)) session.resumeFile(target, TrackRecorder.state.value.stadium)
             }
             // Started again by the system after the process was killed. Since Android 14 it says at once whether
             // the location may be used now, see enterForeground. Before that GPS would silently stay empty.
             null -> recover(startId, location = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
                 granted(Manifest.permission.ACCESS_FINE_LOCATION))
             ACTION_RECOVER -> recover(startId, location = granted(Manifest.permission.ACCESS_FINE_LOCATION))
+            ACTION_LANE -> if (session.stage == RecordingStage.IDLE) stopSelf(startId)
+                else StadiumLane.of(intent.getStringExtra(EXTRA_STADIUM), intent.getIntExtra(EXTRA_LANE, 0))?.let(session::changeLane)
             ACTION_PAUSE -> session.pause()
             ACTION_RESUME -> session.resume()
             // A button of an old notification may be pressed when nothing is recorded.
@@ -257,7 +264,7 @@ class TrackRecorderService : Service(), RecordingSession.Host {
     override fun started(recording: OpenedRecording, elapsedMs: Long) {
         // Before the phase changes: the preview lets the sensors go when it does.
         ensureSensorsAndPollingActive(gps = !recording.indoor)
-        TrackRecorder.update { it.begun(recording.handle.ref, recording.sport, recording.resumed, elapsedMs, recording.indoor) }
+        TrackRecorder.update { it.begun(recording.handle.ref, recording.sport, recording.resumed, elapsedMs, recording.indoor, recording.stadium) }
         startTimerLoop()
         notification.update()
     }
@@ -270,6 +277,7 @@ class TrackRecorderService : Service(), RecordingSession.Host {
         }.getOrNull()
         trackLog = log
         RecorderDiagnostics.log = log
+        RecorderDiagnostics.stadium = { session.stadiumStatus }
         openImuLog(name)
         motion.imuTracker.snapshotAndReset()
         logSessionHeader(
@@ -278,10 +286,15 @@ class TrackRecorderService : Service(), RecordingSession.Host {
             fitName = name,
             resumedRecords = opened.resumed?.records?.size ?: 0,
             resumedDistanceM = opened.resumed?.totalDistanceMeters ?: 0.0,
-            gps = !opened.indoor
+            gps = !opened.indoor,
+            stadium = opened.stadium
         )
         if (BuildConfig.DEBUG) ble.openLinks().forEach { log?.logBleEvent(it) }
     }
+
+    override fun autoLap() = TrackRecorder.state.value.autoLap
+
+    override fun map() = TrackRecorder.map
 
     // The foreground service, GPS and the sensors stay on during a pause.
     override fun paused(elapsedMs: Long) {
@@ -295,6 +308,12 @@ class TrackRecorderService : Service(), RecordingSession.Host {
         }
         TrackRecorder.update { it.copy(phase = RecordingPhase.PAUSED, elapsedMs = elapsedMs) }
         notification.update()
+        timerJob = scope.launch {
+            while (TrackRecorder.state.value.phase == RecordingPhase.PAUSED) {
+                delay(1_000L)
+                notification.tickPaused()
+            }
+        }
     }
 
     override fun resumed() {
@@ -380,7 +399,8 @@ class TrackRecorderService : Service(), RecordingSession.Host {
         fitName: String,
         resumedRecords: Int,
         resumedDistanceM: Double,
-        gps: Boolean
+        gps: Boolean,
+        stadium: StadiumLane?
     ) {
         val log = trackLog ?: return
         val gmsCode = runCatching {
@@ -401,6 +421,8 @@ class TrackRecorderService : Service(), RecordingSession.Host {
                 "resumedRecords" to resumedRecords,
                 "resumedDistanceM" to resumedDistanceM,
                 "gps" to gps,
+                "stadium" to stadium?.type?.name,
+                "lane" to stadium?.lane,
                 "gpsPollMs" to gpsPollMs,
                 "wheelCircumferenceMm" to sensorStore.wheelCircumferenceMm(),
                 "sdkInt" to Build.VERSION.SDK_INT,
@@ -461,7 +483,7 @@ class TrackRecorderService : Service(), RecordingSession.Host {
                 session.alive()
                 TrackRecorder.update { it.copy(elapsedMs = total) }
                 intake.tick(System.currentTimeMillis(), SystemClock.elapsedRealtime())
-                notification.update()
+                notification.tick()
                 delay(1_000L)
             }
         }

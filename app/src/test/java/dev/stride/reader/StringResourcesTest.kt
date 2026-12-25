@@ -30,6 +30,7 @@ class StringResourcesTest {
         "core/strava/ClubApi.kt" to 1,
         "core/strava/Cookies.kt" to 2,
         "core/strava/GearApi.kt" to 1,
+        "core/strava/StravaLogin.kt" to 8,
         "core/strava/activity/ActivityApi.kt" to 2,
         "core/strava/activity/ActivityStore.kt" to 1,
         "core/strava/upload/UploadFile.kt" to 1,

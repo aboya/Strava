@@ -48,6 +48,9 @@
 -keep class dev.stride.reader.record.SavedFile { <fields>; <init>(...); }
 -keep class dev.stride.reader.record.RecordingStage { *; }
 -keep class dev.stride.reader.record.WorkoutSport { *; }
+-keep class dev.stride.reader.record.StadiumLane { <fields>; <init>(...); }
+-keep class dev.stride.reader.record.StadiumType { *; }
+-keep class dev.stride.reader.record.LapRule { <fields>; <init>(...); }
 
 -keep class dev.stride.reader.map.MapViewState { <fields>; <init>(...); }
 -keep class dev.stride.reader.Camera { <fields>; <init>(...); }

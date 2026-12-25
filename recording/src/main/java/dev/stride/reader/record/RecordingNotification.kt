@@ -10,6 +10,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.view.View
+import android.widget.RemoteViews
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import dev.stride.reader.localized
@@ -18,9 +20,15 @@ import kotlin.math.roundToInt
 
 data class RecordingNotificationContent(
     val title: String,
-    val summaryText: String,
-    val expandedText: String
-)
+    val chips: List<ReadingChip>,
+    val sensors: String
+) {
+    // The line as plain text, for places that do not show the layout. Its icons do not blink.
+    val summaryText get() = (chips.map { "${it.reading.icon} ${it.value}" } + sensors).joinToString(" · ")
+}
+
+/** An icon with its value. A [hidden] icon is in the dark half of its blinking and keeps its place. */
+data class ReadingChip(val reading: SensorReading, val value: String, val hidden: Boolean)
 
 fun formatRecordingClock(ms: Long): String {
     val totalSec = (ms / 1000L).coerceAtLeast(0L)
@@ -36,11 +44,10 @@ fun buildRecordingNotificationContent(
     elapsedMs: Long,
     distanceMeters: Double,
     heartRate: Int?,
-    cadence: Int?,
     power: Int?,
-    temperatureC: Int?,
     connectedSensors: Set<SensorRole>,
-    configuredSensors: Set<SensorRole>
+    configuredSensors: Set<SensorRole>,
+    blinkOff: Boolean = false
 ): RecordingNotificationContent {
     val clock = formatRecordingClock(elapsedMs)
     val dist = localized(R.string.recording_km_value, String.format(Locale.US, "%.2f", distanceMeters / 1000.0))
@@ -59,43 +66,37 @@ fun buildRecordingNotificationContent(
         RecordingPhase.IDLE -> "Stride"
     }
     val title = listOf(head, clock, metric, dist).joinToString(" · ")
-    // Second line: heart rate and the sensor count.
-    val hrChip = when {
-        heartRate != null -> "♥ $heartRate"
-        SensorRole.HEART_RATE in connectedSensors || SensorRole.HEART_RATE in configuredSensors -> "♥ —"
-        else -> null
-    }
-    val roles = (configuredSensors + connectedSensors).toList()
-    val sensorsShort = if (roles.isNotEmpty()) localized(R.string.recording_sensors_short, connectedSensors.size, roles.size) else null
-    val line2 = listOfNotNull(hrChip, sensorsShort).joinToString(" · ").ifEmpty { localized(R.string.recording_sensors_none) }
-    val sensorDetails = if (roles.isEmpty()) {
-        localized(R.string.recording_sensors_none)
-    } else {
-        val items = roles.map { role ->
-            val connected = role in connectedSensors
-            when (role) {
-                SensorRole.HEART_RATE -> if (connected) localized(R.string.recording_heart, heartRate?.toString() ?: "—") else localized(R.string.recording_heart_searching)
-                SensorRole.BIKE_POWER_CADENCE -> if (connected) {
-                    val p = power?.let { localized(R.string.recording_watts, it) } ?: "—"
-                    val c = cadence?.let { localized(R.string.recording_revolutions, it) } ?: ""
-                    localized(R.string.recording_power_cadence, p, c)
-                } else localized(R.string.recording_power_searching)
-                SensorRole.STRYD -> if (connected) {
-                    val p = power?.let { localized(R.string.recording_watts, it) } ?: localized(R.string.recording_stryd_waiting)
-                    "Stryd $p"
-                } else localized(R.string.recording_stryd_searching)
-                SensorRole.BIKE_SPEED -> if (connected) localized(R.string.recording_bike_speed) else localized(R.string.recording_bike_speed_searching)
-                SensorRole.TEMPERATURE -> if (connected) localized(R.string.recording_temperature, temperatureC?.let { "$it°C" } ?: "—") else localized(R.string.recording_temperature_searching)
-            }
+    // Second line: heart rate, power and the sensor count.
+    val roles = configuredSensors + connectedSensors
+    val searching = searchedReadings(connectedSensors, configuredSensors)
+    val chips = SensorReading.entries.mapNotNull { reading ->
+        val value = when (reading) {
+            SensorReading.HEART_RATE -> heartRate?.toString()
+            SensorReading.POWER -> power?.let { localized(R.string.recording_watts, it) }
         }
-        localized(R.string.recording_sensors_list, items.joinToString(", "))
+        if (value == null && reading.roles.none { it in roles }) return@mapNotNull null
+        ReadingChip(reading, value ?: "—", hidden = blinkOff && reading in searching)
     }
     return RecordingNotificationContent(
         title = title,
-        summaryText = line2,
-        expandedText = "$line2\n$sensorDetails"
+        chips = chips,
+        sensors = if (roles.isEmpty()) localized(R.string.recording_sensors_none)
+            else localized(R.string.recording_sensors_short, connectedSensors.size, roles.size)
     )
 }
+
+/** A value with an icon in the notification, and the sensors that can bring it. */
+enum class SensorReading(val icon: String, val roles: Set<SensorRole>) {
+    HEART_RATE("♥", setOf(SensorRole.HEART_RATE)),
+    // The yellow emoji, as in the numbers of a recorded track.
+    POWER("⚡", setOf(SensorRole.BIKE_POWER_CADENCE, SensorRole.STRYD))
+}
+
+/** The readings with a paired sensor and none connected: their icons blink. */
+fun searchedReadings(connected: Set<SensorRole>, configured: Set<SensorRole>): Set<SensorReading> =
+    SensorReading.entries.filterTo(mutableSetOf()) { reading ->
+        reading.roles.any { it in configured } && reading.roles.none { it in connected }
+    }
 
 /** The ongoing notification of a recording: metrics, pause, resume and stop. */
 class RecordingNotification(private val service: Service, private val sensorStore: SensorStore) {
@@ -106,6 +107,9 @@ class RecordingNotification(private val service: Service, private val sensorStor
         const val NOTIF_ID = 4101
         const val ASK_ID = 4102
     }
+
+    // The icons of the sensors that are searched for are hidden in every other second.
+    private var blinkOff = false
 
     fun startForeground(
         phaseOverride: RecordingPhase? = null,
@@ -132,7 +136,7 @@ class RecordingNotification(private val service: Service, private val sensorStor
         } else {
             service.startForeground(NOTIF_ID, notif)
         }
-        RecorderDiagnostics.service(true, content.summaryText)
+        RecorderDiagnostics.service(true, content.summaryText, content.chips.filter { it.hidden }.map { it.reading.name })
     }
 
     fun createChannel() {
@@ -199,6 +203,27 @@ class RecordingNotification(private val service: Service, private val sensorStor
         )
     }
 
+    private fun view(content: RecordingNotificationContent) =
+        RemoteViews(service.packageName, R.layout.recording_notification).apply {
+            setTextViewText(R.id.recording_title, content.title)
+            setTextViewText(R.id.recording_sensors, content.sensors)
+            for (reading in SensorReading.entries) {
+                val (icon, value) = when (reading) {
+                    SensorReading.HEART_RATE -> R.id.recording_heart_icon to R.id.recording_heart_value
+                    SensorReading.POWER -> R.id.recording_power_icon to R.id.recording_power_value
+                }
+                val chip = content.chips.firstOrNull { it.reading == reading }
+                setTextViewText(icon, reading.icon)
+                setTextViewText(value, chip?.value.orEmpty())
+                setViewVisibility(value, if (chip == null) View.GONE else View.VISIBLE)
+                setViewVisibility(icon, when {
+                    chip == null -> View.GONE
+                    chip.hidden -> View.INVISIBLE
+                    else -> View.VISIBLE
+                })
+            }
+        }
+
     private fun build(
         phaseOverride: RecordingPhase? = null,
         sportOverride: WorkoutSport? = null
@@ -213,11 +238,10 @@ class RecordingNotification(private val service: Service, private val sensorStor
             elapsedMs = state.elapsedMs,
             distanceMeters = state.distanceMeters,
             heartRate = state.heartRate,
-            cadence = state.cadence,
             power = state.power,
-            temperatureC = state.temperatureC,
             connectedSensors = state.connectedSensors,
-            configuredSensors = configuredRoles
+            configuredSensors = configuredRoles,
+            blinkOff = blinkOff
         )
         val openAppPi = PendingIntent.getActivity(
             service, 0,
@@ -229,7 +253,8 @@ class RecordingNotification(private val service: Service, private val sensorStor
             .setSmallIcon(R.drawable.ic_recording)
             .setContentTitle(content.title)
             .setContentText(content.summaryText)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(content.expandedText))
+            .setStyle(NotificationCompat.DecoratedCustomViewStyle())
+            .setCustomContentView(view(content))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setSilent(true)
@@ -256,10 +281,22 @@ class RecordingNotification(private val service: Service, private val sensorStor
         return notif to content
     }
 
+    /** Once a second while recording. */
+    fun tick() {
+        blinkOff = !blinkOff
+        update()
+    }
+
+    /** Once a second during a pause, when nothing but the blinking changes with time. */
+    fun tickPaused() {
+        val searching = searchedReadings(TrackRecorder.state.value.connectedSensors, sensorStore.all().map { it.role }.toSet())
+        if (searching.isNotEmpty()) tick()
+    }
+
     fun update() {
         val nm = service.getSystemService(NotificationManager::class.java) ?: return
         val (notif, content) = build()
-        RecorderDiagnostics.service(true, content.summaryText)
+        RecorderDiagnostics.service(true, content.summaryText, content.chips.filter { it.hidden }.map { it.reading.name })
         nm.notify(NOTIF_ID, notif)
     }
 }
