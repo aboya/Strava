@@ -65,7 +65,7 @@ internal fun cutLaps(records: List<FitRecord>, events: List<TimerEvent>, startMs
 }
 
 /** The timer at every record. */
-private fun activeTimes(records: List<FitRecord>, events: List<TimerEvent>, startMs: Long): List<Long> {
+internal fun activeTimes(records: List<FitRecord>, events: List<TimerEvent>, startMs: Long): List<Long> {
     val first = records.firstOrNull() ?: return emptyList()
     // Files of the first versions have no event at the start.
     val known = if (events.any { it.start && it.timeMs <= first.timestampMs }) events

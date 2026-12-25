@@ -50,6 +50,29 @@ class FitLapsTest {
         assertEquals(listOf(250_000L, 250_000L, 250_000L), longer.laps.map { it.timerMs })
     }
 
+    @Test fun chartsSkipThePauseAndAbsentSensors() = file { file ->
+        RandomAccessFile(file, "rw").use { raf ->
+            val writer = FitWriter(raf.channel, WorkoutSport.RUN, t)
+            for (i in 0..300) writer.appendRecord(record(i, i * 4.0))
+            writer.writeTimerEvent(t + 300_000, start = false)
+            writer.writeTimerEvent(t + 400_000, start = true)
+            for (i in 401..725) writer.appendRecord(record(i, 1200 + (i - 400) * 4.0))
+            writer.finalizeFile(t + 725_000, 625_000)
+        }
+        val summary = read(file)
+        val profile = requireNotNull(summary.profile())
+        assertEquals(2500.0, profile.distance, 0.01)
+        assertEquals(625.0, profile.moving, 0.01)
+        assertTrue(profile.pace.size > 1 && profile.pace.all { it.value in 249.0..251.0 })
+        assertEquals(140.0, profile.heart.first().value, 0.0)
+        assertEquals(160.0, profile.heart.last().value, 0.0)
+        assertTrue(profile.altitude.size > 1)
+        assertTrue(profile.power.isEmpty())
+        // The map finds the place of the cursor by the index of a record.
+        assertEquals(summary.records[400].distanceMeters, requireNotNull(profile.streams).meters(400)!!, 0.0)
+        assertNull(summary.copy(records = summary.records.map { it.copy(distanceMeters = 0.0) }).profile())
+    }
+
     @Test fun crossingBetweenRarePointsIsInterpolated() = file { file ->
         RandomAccessFile(file, "rw").use { raf ->
             val writer = FitWriter(raf.channel, WorkoutSport.RUN, t)

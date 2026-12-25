@@ -27,6 +27,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -93,6 +94,8 @@ fun RouteMap(route: Route?, source: MapTiles?, expand: (() -> Unit)?, modifier: 
                       onUserGesture: (() -> Unit)? = null,
                       onCenter: (() -> Unit)? = null,
                       routeLayer: (@Composable BoxScope.((MapPoint) -> Offset) -> Unit)? = null,
+                      // The side buttons keep below a panel of this height at the top.
+                      controlsTop: Dp = 0.dp,
                       belowCenterControls: @Composable ColumnScope.() -> Unit = {},
                       controls: @Composable ColumnScope.() -> Unit = {}) {
     val density = LocalDensity.current.density
@@ -240,7 +243,7 @@ fun RouteMap(route: Route?, source: MapTiles?, expand: (() -> Unit)?, modifier: 
                     .padding(8.dp).background(Color.White, RoundedCornerShape(12.dp))) { Text(stringResource(R.string.ui_retry_map_download)) }
             }
         }
-        Column(Modifier.align(Alignment.CenterEnd).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(Modifier.align(Alignment.CenterEnd).padding(top = controlsTop, end = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             controls()
             if (rotatable) {
                 // Unlocking lets two fingers turn the map. Locking returns north to the top.

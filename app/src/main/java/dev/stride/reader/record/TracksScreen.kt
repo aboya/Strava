@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.stride.reader.Orange
+import dev.stride.reader.Profile
 import dev.stride.reader.R
 import dev.stride.reader.Route
 import dev.stride.reader.Tab
@@ -57,7 +58,8 @@ import dev.stride.reader.activity.ActivityEditorStreams
 import dev.stride.reader.geoPoint
 import dev.stride.reader.localized
 import dev.stride.reader.map.HighlightBlue
-import dev.stride.reader.map.RouteMap
+import dev.stride.reader.map.RouteTracks
+import dev.stride.reader.map.TrackCharts
 import dev.stride.reader.map.rememberTileSource
 import dev.stride.reader.screenScope
 import dev.stride.reader.upload.UploadUiState
@@ -80,6 +82,7 @@ internal fun TracksScreen(timeline: TimelineState) {
     var loadingList by remember { mutableStateOf(true) }
     var selectedRef by remember { mutableStateOf<FitFileRef?>(null) }
     var selectedSummary by remember { mutableStateOf<FitSummary?>(null) }
+    var selectedProfile by remember { mutableStateOf<Profile?>(null) }
     var loadError by remember { mutableStateOf<String?>(null) }
     var resumeTarget by remember { mutableStateOf<FitFileRef?>(null) }
     // The crop form over a finished track; its summary is frozen while the form is open.
@@ -107,11 +110,13 @@ internal fun TracksScreen(timeline: TimelineState) {
     LaunchedEffect(selectedRef) {
         val ref = selectedRef ?: run {
             selectedSummary = null
+            selectedProfile = null
             loadError = null
             return@LaunchedEffect
         }
         loadError = null
         selectedSummary = null
+        selectedProfile = null
         runCatching {
             withContext(Dispatchers.IO) {
                 FitStorage.openForAppend(context, ref).use { handle ->
@@ -120,6 +125,8 @@ internal fun TracksScreen(timeline: TimelineState) {
             }
         }.onSuccess { summary ->
             selectedSummary = summary
+            // The map does not wait for the charts.
+            selectedProfile = withContext(Dispatchers.Default) { summary.profile() }
         }.onFailure { err ->
             if (err is CancellationException) throw err
             loadError = err.message ?: localized(R.string.fit_read_failed)
@@ -192,6 +199,7 @@ internal fun TracksScreen(timeline: TimelineState) {
                 TrackDetailContent(
                     ref = activeRef,
                     summary = selectedSummary,
+                    profile = selectedProfile,
                     error = loadError,
                     uploadState = timeline.uploads[activeRef.uploadKey],
                     onBack = { selectedRef = null },
@@ -320,6 +328,7 @@ private fun UploadIconButton(state: UploadUiState, onClick: () -> Unit) {
 private fun TrackDetailContent(
     ref: FitFileRef,
     summary: FitSummary?,
+    profile: Profile?,
     error: String?,
     uploadState: UploadUiState,
     onBack: () -> Unit,
@@ -353,8 +362,10 @@ private fun TrackDetailContent(
                     Text(stringResource(R.string.track_too_short), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 else -> {
-                    val mapPoints = remember(summary) { summary.records.filter { it.hasPosition }.map { geoPoint(it.lat, it.lon) } }
-                    val route = remember(mapPoints) { Route(listOf(mapPoints)) }
+                    // The charts find a place on the map by the index of its record.
+                    val mapPoints = remember(summary) {
+                        summary.records.mapIndexedNotNull { i, r -> if (r.hasPosition) geoPoint(r.lat, r.lon).copy(index = i) else null }
+                    }
                     // The laps are cut when the recording is finished; the screen only shows them.
                     val laps = if (summary.sport == WorkoutSport.RUN) summary.laps else emptyList()
                     var selected by remember(summary) { mutableStateOf<Int?>(null) }
@@ -367,31 +378,44 @@ private fun TrackDetailContent(
                     var panelSize by remember { mutableStateOf(IntSize.Zero) }
                     var cardHeight by remember { mutableIntStateOf(0) }
                     val density = LocalDensity.current.density.toDouble()
-                    // A recording without GPS has only its numbers.
-                    if (mapPoints.size >= 2) RouteMap(
-                        route = route,
-                        source = tileSource,
-                        expand = null,
-                        modifier = Modifier.fillMaxSize(),
-                        rotatable = true,
-                        highlight = highlight,
-                        focusRoute = highlight.takeIf { zoomToLap },
-                        focusAreas = lapAreas(panelOpen, panelSize.width / density, panelSize.height / density, cardHeight / density)
-                    )
+                    val onFoot = summary.sport != WorkoutSport.BIKE
+                    val top = with(LocalDensity.current) { cardHeight.toDp() }
 
-                    // Top statistics overlay
-                    TrackStatsCard(
+                    @Composable
+                    fun Stats(modifier: Modifier) = TrackStatsCard(
                         summary = summary,
-                        modifier = Modifier.align(Alignment.TopCenter).onSizeChanged { cardHeight = it.height }
-                            .padding(10.dp).fillMaxWidth()
+                        modifier = modifier.onSizeChanged { cardHeight = it.height }.padding(10.dp).fillMaxWidth()
                     )
 
-                    if (laps.isNotEmpty()) {
-                        LapsPanel(laps, selected, onSelect = { selected = it },
+                    @Composable
+                    fun Laps(modifier: Modifier, zoom: Boolean?) {
+                        if (laps.isNotEmpty()) LapsPanel(laps, selected, onSelect = { selected = it },
                             open = panelOpen, onOpen = { panelOpen = it },
-                            // Without a track there is nothing to zoom.
-                            zoom = zoomToLap.takeIf { mapPoints.size >= 2 }, onZoom = { zoomToLap = it },
-                            onSize = { panelSize = it }, modifier = Modifier.align(Alignment.BottomStart))
+                            zoom = zoom, onZoom = { zoomToLap = it },
+                            onSize = { panelSize = it }, modifier = modifier)
+                    }
+
+                    if (mapPoints.size >= 2) {
+                        val route = remember(mapPoints) { Route(listOf(mapPoints)) }
+                        RouteTracks(
+                            route = route,
+                            source = tileSource,
+                            profile = profile,
+                            onFoot = onFoot,
+                            highlight = highlight,
+                            focusRoute = highlight.takeIf { zoomToLap },
+                            focusAreas = lapAreas(panelOpen, panelSize.width / density, panelSize.height / density, cardHeight / density),
+                            controlsTop = top
+                        ) {
+                            Stats(Modifier.align(Alignment.TopCenter))
+                            // Open charts leave less height: the laps scroll below the card.
+                            Laps(Modifier.align(Alignment.BottomStart).padding(top = top), zoomToLap)
+                        }
+                    } else Column(Modifier.fillMaxSize()) {
+                        // A recording without GPS has only its numbers. There is nothing to zoom.
+                        Stats(Modifier)
+                        if (profile != null) TrackCharts(profile, onFoot)
+                        Box(Modifier.weight(1f).fillMaxWidth()) { Laps(Modifier.align(Alignment.BottomStart), null) }
                     }
                 }
             }
