@@ -25,6 +25,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.stride.reader.*
@@ -77,6 +78,8 @@ private fun Profile.points(track: Track) = when (track) {
     Track.HEIGHT -> altitude
 }
 
+private fun Profile.tracks() = Track.entries.filter { points(it).size > 1 }
+
 // Climb from the start to each height sample. The ±1 m dead band matches the total in parseProfile.
 internal fun climbed(heights: List<Point>): List<Point> {
     var held: Double? = null
@@ -92,10 +95,12 @@ internal fun climbed(heights: List<Point>): List<Point> {
 private val panelInk = Color(0xFF15202A)
 
 // The full-screen map. Side buttons open charts under it. A tap or drag on any chart moves a cursor
-// over every open chart and a ball along the route.
+// over every open chart and a ball along the route. [panels] lie over the map and end where the charts begin.
 @Composable
-internal fun RouteTracks(route: Route?, source: MapTiles?, profile: Profile?, onFoot: Boolean) {
-    val tracks = if (profile == null) emptyList() else Track.entries.filter { profile.points(it).size > 1 }
+internal fun RouteTracks(route: Route?, source: MapTiles?, profile: Profile?, onFoot: Boolean,
+                         highlight: Route? = null, focusRoute: Route? = null, focusAreas: List<MapInsets> = emptyList(),
+                         controlsTop: Dp = 0.dp, panels: @Composable BoxScope.() -> Unit = {}) {
+    val tracks = profile?.tracks().orEmpty()
     var shown by remember { mutableStateOf(emptySet<Track>()) }
     var at by remember { mutableDoubleStateOf(0.0) }
     val open = tracks.filter { it in shown }
@@ -113,16 +118,20 @@ internal fun RouteTracks(route: Route?, source: MapTiles?, profile: Profile?, on
         else -> route.at(at / profile.distance)
     }
     Column(Modifier.fillMaxSize()) {
-        RouteMap(route, source, null, Modifier.fillMaxWidth().weight(1f), cursor = cursor, rotatable = true) {
-            for (track in tracks) {
-                val on = track in shown
-                val name = track.label(onFoot)
-                MapButton(if (on) stringResource(R.string.hide_chart, name) else stringResource(R.string.show_chart, name),
-                    if (on) track.color else null, onClick = { shown = if (on) shown - track else shown + track }) {
-                    TrackIcon(track, if (on) panelInk else track.color)
+        Box(Modifier.fillMaxWidth().weight(1f)) {
+            RouteMap(route, source, null, Modifier.fillMaxSize(), cursor = cursor, rotatable = true,
+                highlight = highlight, focusRoute = focusRoute, focusAreas = focusAreas, controlsTop = controlsTop) {
+                for (track in tracks) {
+                    val on = track in shown
+                    val name = track.label(onFoot)
+                    MapButton(if (on) stringResource(R.string.hide_chart, name) else stringResource(R.string.show_chart, name),
+                        if (on) track.color else null, onClick = { shown = if (on) shown - track else shown + track }) {
+                        TrackIcon(track, if (on) panelInk else track.color)
+                    }
                 }
+                if (tracks.isNotEmpty()) Spacer(Modifier.height(6.dp))
             }
-            if (tracks.isNotEmpty()) Spacer(Modifier.height(6.dp))
+            panels()
         }
         if (profile != null) {
             AnimatedVisibility(open.isNotEmpty(), enter = expandVertically() + fadeIn(),
@@ -131,6 +140,13 @@ internal fun RouteTracks(route: Route?, source: MapTiles?, profile: Profile?, on
             }
         }
     }
+}
+
+// All charts at once, for a recording without a map to put their buttons on.
+@Composable
+internal fun TrackCharts(profile: Profile, onFoot: Boolean) {
+    var at by remember(profile) { mutableDoubleStateOf(0.0) }
+    TrackPanel(profile, profile.tracks(), onFoot, at) { at = it }
 }
 
 @Composable

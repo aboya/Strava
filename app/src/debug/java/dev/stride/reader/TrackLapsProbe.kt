@@ -10,6 +10,7 @@ import dev.stride.reader.record.GeoMath
 import dev.stride.reader.record.TrackRecorder
 import dev.stride.reader.record.lapAreas
 import dev.stride.reader.record.lapPath
+import dev.stride.reader.record.profile
 import java.io.File
 import kotlin.math.roundToInt
 
@@ -26,6 +27,15 @@ private fun lapZoom(path: List<Pair<Double, Double>>, open: Boolean): Map<String
     }
     return mapOf("zoom" to (camera.zoom * 100).roundToInt() / 100.0, "area" to area,
         "widthDp" to (xs.max() - xs.min()).roundToInt(), "heightDp" to (ys.max() - ys.min()).roundToInt())
+}
+
+// The charts of the screen: how many points each has and its range.
+private fun FitSummary.chartReport(): Map<String, Any?>? = profile()?.let { profile ->
+    fun series(points: List<Point>) = if (points.size < 2) null else mapOf("points" to points.size,
+        "min" to points.minOf { it.value }, "max" to points.maxOf { it.value }, "endM" to points.last().meters.roundToInt())
+    mapOf("distanceM" to profile.distance.roundToInt(), "movingS" to profile.moving.roundToInt(),
+        "power" to series(profile.power), "heart" to series(profile.heart), "pace" to series(profile.pace),
+        "height" to series(profile.altitude))
 }
 
 private fun FitSummary.lapReport() = mapOf(
@@ -65,5 +75,5 @@ internal suspend fun trackLapsProbe(context: Context, offset: Int, send: Boolean
         copy.delete()
     }
     return mapOf("fileName" to ref.displayName, "sport" to summary.sport.name, "finalized" to summary.wasFinalized,
-        "file" to summary.lapReport(), "recut" to recut.lapReport())
+        "charts" to summary.chartReport(), "file" to summary.lapReport(), "recut" to recut.lapReport())
 }
