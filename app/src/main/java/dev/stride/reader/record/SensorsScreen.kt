@@ -178,7 +178,7 @@ internal fun SensorsScreen(close: () -> Unit) {
                             items(scanned, key = { it.address }) { dev ->
                                 Row(
                                     Modifier.fillMaxWidth().clickable {
-                                        store.save(role, dev.address, dev.name)
+                                        store.save(role, dev.address, dev.name, dev.randomAddress)
                                         refreshSaved()
                                         // Pick up the new sensor in an ongoing recording without a stop.
                                         TrackRecorder.reloadSettings(context)

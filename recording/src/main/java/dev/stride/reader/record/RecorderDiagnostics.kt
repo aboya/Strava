@@ -13,6 +13,9 @@ object RecorderDiagnostics {
     @Volatile var imuLog: ImuLog? = null
     @Volatile var primaryGpsSource: String? = null
     @Volatile var secondaryGpsSource: String? = null
+    @Volatile var fullTracking = false
+    // What the chip says itself, since Android 14.
+    @Volatile var chipFullTracking: Boolean? = null
     @Volatile var trackSource: String? = null
     @Volatile var stadium: () -> StadiumStatus? = { null }
     @Volatile var gmsAvailable: Boolean? = null
@@ -29,6 +32,8 @@ object RecorderDiagnostics {
         primaryGpsSource = null
         secondaryGpsSource = null
         trackSource = null
+        fullTracking = false
+        chipFullTracking = null
         stadium = { null }
     }
 }

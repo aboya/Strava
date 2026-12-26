@@ -65,6 +65,8 @@ internal fun AccountSettings(session: Session, window: Window, close: () -> Unit
     var timeoutText by remember { mutableStateOf(DEFAULT_TIMEOUT_SECONDS.toString()) }
     var savedGpsPollSeconds by remember { mutableIntStateOf(DEFAULT_GPS_POLL_SECONDS) }
     var gpsPollText by remember { mutableStateOf(DEFAULT_GPS_POLL_SECONDS.toString()) }
+    var savedFullTracking by remember { mutableStateOf(true) }
+    var fullTracking by remember { mutableStateOf(true) }
     val favoriteSports = AppGraph.of(context).sports
     var sports by remember { mutableStateOf(favoriteSports.codes) }
     val training = session.timeline.training
@@ -107,6 +109,11 @@ internal fun AccountSettings(session: Session, window: Window, close: () -> Unit
                 savedGpsPollSeconds = it
                 gpsPollText = it.toString()
             }
+        runCatching { withContext(Dispatchers.IO) { sensorStore.fullTracking() } }
+            .onSuccess {
+                savedFullTracking = it
+                fullTracking = it
+            }
         busy = false
     }
 
@@ -130,6 +137,7 @@ internal fun AccountSettings(session: Session, window: Window, close: () -> Unit
         val changeNetwork = !reset && timeoutText.trim() != savedConfig.timeoutSeconds.toString()
         val parsedGpsPoll = parseGpsPollSeconds(gpsPollText)
         val changeGpsPoll = !reset && gpsPollText.trim() != savedGpsPollSeconds.toString()
+        val changeFullTracking = !reset && fullTracking != savedFullTracking
         if (changeAccount && !Patterns.EMAIL_ADDRESS.matcher(email.trim()).matches()) {
             error = localized(R.string.check_email)
             return
@@ -175,11 +183,12 @@ internal fun AccountSettings(session: Session, window: Window, close: () -> Unit
                     if (changeGpsPoll && parsedGpsPoll != null) {
                         sensorStore.setGpsPollSeconds(parsedGpsPoll)
                     }
+                    if (changeFullTracking) sensorStore.setFullTracking(fullTracking)
                 }
             }.onSuccess {
                 password = ""
                 mapKey = ""
-                if (changeGpsPoll) TrackRecorder.reloadSettings(context)
+                if (changeGpsPoll || changeFullTracking) TrackRecorder.reloadSettings(context)
                 if (!reset && sports != favoriteSports.codes) favoriteSports.save(sports)
                 close()
                 if (reset || changeAccount) session.accountChanged(reset)
@@ -305,6 +314,14 @@ internal fun AccountSettings(session: Session, window: Window, close: () -> Unit
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant
                 )
+                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    .toggleable(fullTracking, enabled = !busy, role = Role.Checkbox) { fullTracking = it; error = "" },
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(fullTracking, onCheckedChange = null, enabled = !busy)
+                    Spacer(Modifier.width(12.dp))
+                    Text(stringResource(R.string.full_tracking))
+                }
+                Text(stringResource(R.string.full_tracking_note), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                 OutlinedButton(
                     onClick = { openSensors = true },
                     enabled = !busy,

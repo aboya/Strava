@@ -29,8 +29,15 @@ class TurnTrack(private val times: LongArray, private val angles: FloatArray) {
         return angles[next - 1] + (angles[next] - angles[next - 1]).toDouble() * (time - times[next - 1]) / gap
     }
 
-    private companion object {
-        const val MAX_GAP_MS = 1_000L
+    companion object {
+        private const val MAX_GAP_MS = 1_000L
+
+        /** After the clock was set back only the samples later than all before it count. */
+        fun of(samples: List<Pair<Long, Double>>): TurnTrack {
+            val kept = ArrayList<Pair<Long, Double>>(samples.size)
+            for (s in samples) if (kept.isEmpty() || s.first > kept.last().first) kept.add(s)
+            return TurnTrack(LongArray(kept.size) { kept[it].first }, FloatArray(kept.size) { kept[it].second.toFloat() })
+        }
     }
 }
 

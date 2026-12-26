@@ -34,6 +34,7 @@ import dev.stride.reader.record.TrackLogWriter
 import dev.stride.reader.record.TrackRecorder
 import dev.stride.reader.record.TrackRecorderService
 import dev.stride.reader.record.TrackSourceSelector
+import dev.stride.reader.record.WalkTrace
 import dev.stride.reader.record.WorkoutSport
 import dev.stride.reader.record.recordsTimerMs
 import dev.stride.reader.record.recoveryOf
@@ -90,6 +91,8 @@ internal fun recordProbe(context: Context): Map<String, Any?> {
             RecorderDiagnostics.stadium()?.let { mapOf("stage" to it.stage.name, "laps" to it.laps, "speedScale" to it.speedScale, "outsideM" to it.outsideM, "mapped" to it.mapped,
                 "onLane" to it.onLane.size) }.orEmpty(),
         "gpsPollSeconds" to sensorStore.gpsPollSeconds(),
+        "fullTracking" to mapOf("setting" to sensorStore.fullTracking(), "requested" to RecorderDiagnostics.fullTracking,
+            "chip" to RecorderDiagnostics.chipFullTracking),
         // What another process would continue from, and what it would do if the app were on the screen.
         "active" to RecordingMarker.of(context).read()?.let {
             mapOf("file" to it.file.name, "replaces" to it.replaces.map { file -> file.name }, "sport" to it.sport.name,
@@ -785,11 +788,11 @@ internal suspend fun recordRunProbe(context: Context, action: String?, lane: Sta
     val ownActive = active != null && isOwn(active.file.name)
     when (action) {
         null -> Unit
-        "start", "indoor" -> {
+        "start", "run", "indoor" -> {
             if (phase != RecordingPhase.IDLE || active != null) throw BadProbe("recording")
             if (own != null) throw BadProbe("discard_first")
             withContext(Dispatchers.Main) { TrackRecorder.start(context,
-                if (lane != null) WorkoutSport.RUN else WorkoutSport.WALK, gps = action == "start", lane = lane) }
+                if (lane != null || action == "run") WorkoutSport.RUN else WorkoutSport.WALK, gps = action != "indoor", lane = lane) }
             awaitPhase(idle = false)
             val name = TrackRecorder.state.value.currentFile?.displayName ?: throw BadProbe("not_started")
             prefs.edit().putString("name", name).commit()
@@ -830,7 +833,10 @@ internal suspend fun recordRunProbe(context: Context, action: String?, lane: Sta
         else -> throw BadProbe("source")
     }
     val left = FitStorage.listFiles(context).filter { isOwn(it.displayName) }.map { it.displayName }
-    return mapOf("ownFiles" to if (action == "discard") emptyList() else left, "pid" to android.os.Process.myPid()) +
+    // Only while the recording is not finished.
+    val trace = own?.let { FitStorage.findWalkTrace(context, it) }
+        ?.let { ref -> FitStorage.openStream(context, ref).use { WalkTrace.counts(it) } }
+    return mapOf("ownFiles" to if (action == "discard") emptyList() else left, "pid" to android.os.Process.myPid(), "trace" to trace) +
         recordProbe(context).filterKeys { it in setOf("phase", "gps", "mode", "autoLap", "stadium", "primaryGpsSource", "latestFile", "active", "continueNotification", "serviceRunning",
             "notificationActive", "notificationIcon", "livePoints", "elapsedMs", "distanceMeters", "hasRecordingError", "fitTimerMs", "fitTimerEvents", "trackSource") }
 }

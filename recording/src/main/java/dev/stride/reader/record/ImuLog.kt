@@ -211,6 +211,35 @@ class ImuLogger(context: Context, private val log: () -> ImuLog?) : SensorEventL
 
 /** The turns that the recording had in memory, from its .imu file. */
 fun readTurns(stream: InputStream): TurnTrack {
+    val turns = TurnTracker()
+    readImu(stream) { kind, _, wallMs, x, y, z -> if (kind == ImuKind.GAME_ROT.code) turns.add(wallMs, x, y, z) }
+    return turns.track()
+}
+
+/** The turns that [GyroListener] gives while recording, from an .imu file. */
+fun readGyroTurns(stream: InputStream): TurnTrack {
+    val turns = GyroTurns()
+    val samples = mutableListOf<Pair<Long, Double>>()
+    var said = 0L
+    readImu(stream) { kind, timeNs, wallMs, x, y, z ->
+        if (kind == ImuKind.ACC.code) turns.acceleration(x, y, z)
+        else if (kind == ImuKind.GYRO.code) turns.rotation(timeNs, x, y, z)?.let {
+            if (timeNs - said >= GyroTurns.PERIOD_MS * 1_000_000) {
+                said = timeNs
+                samples.add(wallMs to it)
+            }
+        }
+    }
+    return TurnTrack.of(samples)
+}
+
+// The kind, the time since the phone was started, the wall clock and three values. There are millions of samples, so
+// an interface and not a function type, which would box them all.
+private fun interface ImuSample {
+    fun take(kind: Int, timeNs: Long, wallMs: Long, x: Double, y: Double, z: Double)
+}
+
+private fun readImu(stream: InputStream, sample: ImuSample) {
     val bytes = ByteArray(ImuLog.RECORD_BYTES)
     val record = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
     fun next(): Boolean {
@@ -223,18 +252,17 @@ fun readTurns(stream: InputStream): TurnTrack {
         return true
     }
     require(next() && bytes.copyOf(ImuLog.MAGIC.size).contentEquals(ImuLog.MAGIC)) { "imu_header" }
-    val turns = TurnTracker()
     var offsetMs: Long? = null
     while (next()) {
         val word = record.getLong(0)
-        val tMs = (word and ImuLog.TIME_MASK) / 1_000_000
+        val timeNs = word and ImuLog.TIME_MASK
         val tag = (word ushr ImuLog.TIME_BITS).toInt()
-        if (tag == 0) offsetMs = record.getLong(8) - tMs
-        else if (tag and ((1 shl ImuLog.KIND_BITS) - 1) == ImuKind.GAME_ROT.code) offsetMs?.let {
-            turns.add(it + tMs, record.getFloat(8).toDouble(), record.getFloat(12).toDouble(), record.getFloat(16).toDouble())
+        if (tag == 0) offsetMs = record.getLong(8) - timeNs / 1_000_000
+        else offsetMs?.let {
+            sample.take(tag and ((1 shl ImuLog.KIND_BITS) - 1), timeNs, it + timeNs / 1_000_000,
+                record.getFloat(8).toDouble(), record.getFloat(12).toDouble(), record.getFloat(16).toDouble())
         }
     }
-    return turns.track()
 }
 
 /**

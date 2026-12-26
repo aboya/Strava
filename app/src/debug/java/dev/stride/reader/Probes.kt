@@ -164,6 +164,7 @@ internal suspend fun probe(arg: (String) -> String?): Map<String, Any?> {
             laneChanges(arg("lane"), first), all, arg("source") in setOf("send", "filesend"), arg("source") in setOf("file", "filesend"), arg("map"))
     }
     if (arg("cmd") == "recordlog") return recordLogProbe(requireNotNull(probeAppContext), offset())
+    if (arg("cmd") == "sensorlink") return sensorLinkProbe(requireNotNull(probeAppContext), arg("source"))
     if (arg("cmd") == "imucheck") return imuCheckProbe(requireNotNull(probeAppContext))
     if (arg("cmd") == "recordreplay") {
         val peer = arg("peer") ?: return recordReplayProbe(requireNotNull(probeAppContext), offset(), arg("source"))
@@ -172,7 +173,7 @@ internal suspend fun probe(arg: (String) -> String?): Map<String, Any?> {
     }
     if (arg("cmd") == "trackcompass") {
         val peer = arg("peer")?.also { if (!flybyId.matches(it)) throw BadProbe("peer") }
-        return trackCompassProbe(requireNotNull(probeAppContext), offset(), peer)
+        return trackCompassProbe(requireNotNull(probeAppContext), offset(), peer, arg("source"))
     }
     if (arg("cmd") == "tracksmooth") return trackSmoothProbe(requireNotNull(probeAppContext), offset(), arg("source") == "send")
     if (arg("cmd") == "tracklaps") return trackLapsProbe(requireNotNull(probeAppContext), offset(), arg("source") == "send")

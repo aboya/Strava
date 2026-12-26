@@ -24,8 +24,22 @@ enum class SensorRole(@StringRes private val labelText: Int, val primaryServiceU
 data class SavedSensor(
     val role: SensorRole,
     val address: String,
-    val name: String
+    val name: String,
+    /** Whether the address is a random one, as the scan saw it; null when it did not say. */
+    val randomAddress: Boolean? = null
 )
+
+/**
+ * The type of address to connect with. Android forgets it when Bluetooth restarts, takes the address for a
+ * public one, and then a sensor with a random address is not found until the next scan. The two upper bits of a
+ * static random address are ones. A public address may look the same, so without the word of a scan every third
+ * attempt in a row tries the other type.
+ */
+fun connectsAsRandom(sensor: SavedSensor, failures: Int): Boolean {
+    sensor.randomAddress?.let { return it }
+    val looksRandom = (sensor.address.take(2).toIntOrNull(16) ?: 0) shr 6 == 3
+    return if (failures % 3 == 2) !looksRandom else looksRandom
+}
 
 class SensorStore(context: Context) {
     private val prefs = context.getSharedPreferences("ble_sensors", Context.MODE_PRIVATE)
@@ -33,13 +47,15 @@ class SensorStore(context: Context) {
     fun get(role: SensorRole): SavedSensor? {
         val addr = prefs.getString("addr_${role.name}", null) ?: return null
         val name = prefs.getString("name_${role.name}", null) ?: addr
-        return SavedSensor(role, addr, name)
+        val random = "random_${role.name}".takeIf(prefs::contains)?.let { prefs.getBoolean(it, false) }
+        return SavedSensor(role, addr, name, random)
     }
 
     fun all(): List<SavedSensor> = SensorRole.entries.mapNotNull(::get)
 
-    fun save(role: SensorRole, address: String, name: String) {
+    fun save(role: SensorRole, address: String, name: String, randomAddress: Boolean?) {
         prefs.edit()
+            .apply { if (randomAddress == null) remove("random_${role.name}") else putBoolean("random_${role.name}", randomAddress) }
             .putString("addr_${role.name}", address)
             .putString("name_${role.name}", name.ifBlank { address })
             .apply()
@@ -49,6 +65,7 @@ class SensorStore(context: Context) {
         prefs.edit()
             .remove("addr_${role.name}")
             .remove("name_${role.name}")
+            .remove("random_${role.name}")
             .apply()
     }
 
@@ -67,6 +84,13 @@ class SensorStore(context: Context) {
         prefs.edit()
             .putInt("gps_poll_seconds", seconds.coerceIn(MIN_GPS_POLL_SECONDS, MAX_GPS_POLL_SECONDS))
             .apply()
+    }
+
+    /** Keeps the GNSS chip listening all the time while a track is recorded, see [LocationSources]. */
+    fun fullTracking(): Boolean = prefs.getBoolean("gnss_full_tracking", true)
+
+    fun setFullTracking(on: Boolean) {
+        prefs.edit().putBoolean("gnss_full_tracking", on).apply()
     }
 
     fun gpsPollIntervalMs(): Long = gpsPollSeconds() * 1_000L

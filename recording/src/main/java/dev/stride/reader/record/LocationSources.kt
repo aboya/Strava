@@ -4,6 +4,8 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
+import android.location.GnssMeasurementRequest
+import android.location.GnssMeasurementsEvent
 import android.location.GnssStatus
 import android.location.Location
 import android.location.LocationManager
@@ -26,13 +28,15 @@ import com.google.android.gms.location.Priority
  * The location providers of a recording: the platform GPS as primary, Play Services fused (or the
  * platform fused provider without them) as secondary, and GNSS status for the debug log. Every fix goes
  * to [onFix] with its source; choosing the track source is RecordingPipeline's job. With [preview] only
- * the primary provider runs: that is the cursor on the map before a recording.
+ * the primary provider runs: that is the cursor on the map before a recording. [fullTracking] asks the GNSS chip
+ * not to save power by listening in turns; the measurements that come with it are not used.
  */
 class LocationSources(
     private val context: Context,
     private val pollMs: () -> Long,
     private val log: () -> TrackLogWriter?,
     private val preview: Boolean = false,
+    private val fullTracking: () -> Boolean = { false },
     private val onFix: (Location, String, Boolean) -> Unit
 ) {
     private val locationManager: LocationManager = context.getSystemService(LocationManager::class.java)
@@ -45,6 +49,7 @@ class LocationSources(
     private var secondaryGmsActive = false
     private var gnssCallbackRegistered = false
     private var lastGnssLogMs = 0L
+    private var measurements: GnssMeasurementsEvent.Callback? = null
 
     private val locationListener = LocationListenerCompat { location ->
         onFix(location, primarySourceLabel, true)
@@ -104,6 +109,34 @@ class LocationSources(
         log()?.enqueue(type, payload(), System.currentTimeMillis())
     }
 
+    // Refused, the recording goes on as without it.
+    @SuppressLint("MissingPermission")
+    private fun startFullTracking() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || !fullTracking()) return
+        val callback = object : GnssMeasurementsEvent.Callback() {
+            private var reported: Boolean? = null
+
+            override fun onGnssMeasurementsReceived(event: GnssMeasurementsEvent) {
+                if (!BuildConfig.DEBUG || Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return
+                val now = if (event.hasIsFullTracking()) event.isFullTracking else return
+                if (now == reported) return
+                reported = now
+                RecorderDiagnostics.chipFullTracking = now
+                logEvent("gps_source_status") { mapOf("source" to "full_tracking", "status" to if (now) "on" else "off") }
+            }
+        }
+        val request = GnssMeasurementRequest.Builder().setFullTracking(true).build()
+        val started = try {
+            locationManager.registerGnssMeasurementsCallback(request, ContextCompat.getMainExecutor(context), callback)
+        } catch (e: RuntimeException) {
+            logEvent("gps_source_status") { mapOf("source" to "full_tracking", "status" to "error", "detail" to e.javaClass.simpleName) }
+            false
+        }
+        if (started) measurements = callback
+        if (BuildConfig.DEBUG) RecorderDiagnostics.fullTracking = started
+        logEvent("gps_source_status") { mapOf("source" to "full_tracking", "status" to if (started) "started" else "failed") }
+    }
+
     // For the session header of the raw log.
     fun providers(): Pair<List<String>, List<String>> =
         runCatching { locationManager.allProviders }.getOrDefault(emptyList()) to
@@ -159,6 +192,7 @@ class LocationSources(
         )
         active = true
         if (preview) return
+        startFullTracking()
         if (BuildConfig.DEBUG) {
             RecorderDiagnostics.primaryGpsSource = primarySourceLabel
             logEvent("gps_source_status") {
@@ -296,6 +330,10 @@ class LocationSources(
         active = false
         runCatching { LocationManagerCompat.removeUpdates(locationManager, locationListener) }
         if (preview) return
+        measurements?.let { runCatching { locationManager.unregisterGnssMeasurementsCallback(it) } }
+        measurements = null
+        RecorderDiagnostics.fullTracking = false
+        RecorderDiagnostics.chipFullTracking = null
         if (secondaryLmActive) {
             secondaryLmActive = false
             runCatching { LocationManagerCompat.removeUpdates(locationManager, secondaryLmListener) }

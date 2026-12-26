@@ -73,11 +73,15 @@ class TrackRecorderService : Service(), RecordingSession.Host {
     private var imuLogger: ImuLogger? = null
     @Volatile
     private var walkTrace: WalkTrace? = null
+    @Volatile
+    private var gyro: GyroListener? = null
     // The geoid offset outlives a recording; the selector and the filter start with each one.
     private val seaLevel = MslAltitude()
     private val mslSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
     @Volatile
     private var gpsPollMs = 1_000L
+    @Volatile
+    private var fullTracking = true
 
     private var sensorsActive = false
 
@@ -99,13 +103,14 @@ class TrackRecorderService : Service(), RecordingSession.Host {
                 filter = if (resumed != null) TrackFilter(resumed.records, resumed.totalDistanceMeters) else TrackFilter())
         }
         gpsPollMs = sensorStore.gpsPollIntervalMs()
+        fullTracking = sensorStore.fullTracking()
         ble = SensorLinks.manager(this)
         if (BuildConfig.DEBUG) {
             ble.diagnosticListener = { ev -> trackLog?.logBleEvent(ev) }
         }
-        locations = LocationSources(this, { gpsPollMs }, { trackLog }, onFix = ::handleLocation)
+        locations = LocationSources(this, { gpsPollMs }, { trackLog }, fullTracking = { fullTracking }, onFix = ::handleLocation)
         motion = MotionSensors(this)
-        motion.onAttitude = { atMs, matrix -> walkTrace?.attitude(atMs, matrix) }
+        motion.onAttitude = { atMs, matrix -> if (gyro == null) walkTrace?.attitude(atMs, matrix) }
         if (BuildConfig.DEBUG) imuLogger = ImuLogger(this) { imuLog }
         intake = TrackIntake(session, { TrackRecorder.state.value }, TrackRecorder::update, inputs)
         notification = RecordingNotification(this, sensorStore)
@@ -148,10 +153,12 @@ class TrackRecorderService : Service(), RecordingSession.Host {
             ACTION_STOP -> if (!session.stop()) stopSelf(startId)
             ACTION_RELOAD_SETTINGS -> {
                 val updated = sensorStore.gpsPollIntervalMs()
-                if (updated != gpsPollMs) {
+                val full = sensorStore.fullTracking()
+                if (updated != gpsPollMs || full != fullTracking) {
                     gpsPollMs = updated
+                    fullTracking = full
                     logEvent("lifecycle") {
-                        mapOf("event" to "reload_settings", "gpsPollMs" to gpsPollMs)
+                        mapOf("event" to "reload_settings", "gpsPollMs" to gpsPollMs, "fullTracking" to fullTracking)
                     }
                     if (sensorsActive && TrackRecorder.state.value.gps) {
                         locations.restart()
@@ -182,6 +189,7 @@ class TrackRecorderService : Service(), RecordingSession.Host {
     // The system may refuse a start from the background. Then the notification asks the user.
     private fun enterForeground(sport: WorkoutSport?, indoor: Boolean): Boolean {
         gpsPollMs = sensorStore.gpsPollIntervalMs()
+        fullTracking = sensorStore.fullTracking()
         try {
             notification.startForeground(phaseOverride = RecordingPhase.RECORDING, sportOverride = sport, indoor = indoor)
         } catch (e: RuntimeException) {
@@ -236,10 +244,14 @@ class TrackRecorderService : Service(), RecordingSession.Host {
 
     override fun fileOpened(recording: OpenedRecording) {
         if (BuildConfig.DEBUG) openLogs(recording)
-        if (recording.sport == WorkoutSport.WALK && !recording.indoor) openWalkTrace(recording)
+        // A run on a stadium lies on its lane already.
+        val run = recording.sport == WorkoutSport.RUN && recording.stadium == null
+        if (recording.indoor || (recording.sport != WorkoutSport.WALK && !run)) return
+        if (run) gyro = GyroListener(this) { atMs, radians -> walkTrace?.turn(atMs, radians) }.also { it.start() }
+        openWalkTrace(recording)
     }
 
-    // A walk without it is saved uncorrected.
+    // A walk or a run without it is saved uncorrected.
     private fun openWalkTrace(opened: OpenedRecording) {
         val name = (opened.replaces.lastOrNull() ?: opened.handle.ref).displayName
         walkTrace = try {
@@ -253,6 +265,8 @@ class TrackRecorderService : Service(), RecordingSession.Host {
     }
 
     private fun closeWalkTrace() {
+        gyro?.stop()
+        gyro = null
         walkTrace?.close()
         walkTrace = null
     }
@@ -424,6 +438,7 @@ class TrackRecorderService : Service(), RecordingSession.Host {
                 "stadium" to stadium?.type?.name,
                 "lane" to stadium?.lane,
                 "gpsPollMs" to gpsPollMs,
+                "fullTracking" to fullTracking,
                 "wheelCircumferenceMm" to sensorStore.wheelCircumferenceMm(),
                 "sdkInt" to Build.VERSION.SDK_INT,
                 "manufacturer" to Build.MANUFACTURER,

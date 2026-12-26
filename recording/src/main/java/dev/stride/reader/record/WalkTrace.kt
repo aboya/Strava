@@ -5,8 +5,9 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /**
- * What [compassCorrections] needs and the FIT file does not keep, on disk while a walk is recorded: fused fixes, the
- * accuracy of raw GNSS and the attitude of the phone, about 0.4 MB an hour. It lies next to the FIT file under the name
+ * What [compassCorrections] of a walk and [bendCorrections] of a run need and the FIT file does not keep, on disk while
+ * they are recorded: fused and raw GNSS fixes and the attitude of the phone, or on a run its turns. About 0.4 MB an hour
+ * for a walk and 0.9 MB for a run. It lies next to the FIT file under the name
  * of the first one, so a recording continued after the process was killed goes on in the same file. Deleted once the
  * finished FIT file is in place.
  *
@@ -37,7 +38,9 @@ class WalkTrace(private val handle: FitFileHandle, private val later: (() -> Uni
         if (TrackSourceSelector.isFused(fix.source)) put(fix.fixWallMs, FUSED) {
             putDouble(fix.lat).putDouble(fix.lon)
             putFloat(fix.speedMps?.toFloat() ?: Float.NaN).putFloat(fix.bearingDeg ?: Float.NaN)
-        } else if (fix.source == TrackLogWriter.SOURCE_GPS) put(fix.fixWallMs, ACCURACY) { putFloat(fix.accuracyMeters) }
+        } else if (fix.source == TrackLogWriter.SOURCE_GPS) put(fix.fixWallMs, RAW) {
+            putFloat(fix.accuracyMeters).putDouble(fix.lat).putDouble(fix.lon)
+        }
     }
 
     /** [matrix] turns the phone's axes to east, north and up, row by row. Written as one average a second. */
@@ -48,6 +51,11 @@ class WalkTrace(private val handle: FitFileHandle, private val later: (() -> Uni
         second = now
         for (i in rows.indices) rows[i] += matrix[i].toDouble()
         samples++
+    }
+
+    /** The turn of the phone from [GyroTurns], only on a run: by it the reader knows one. */
+    @Synchronized fun turn(timeMs: Long, radians: Double) {
+        if (!closed) put(timeMs, TURN) { putDouble(radians) }
     }
 
     private fun putAttitude() {
@@ -92,20 +100,30 @@ class WalkTrace(private val handle: FitFileHandle, private val later: (() -> Uni
         const val VERSION = 1
         const val HEADER = 0
         const val FUSED = 1
-        const val ACCURACY = 2
+        const val RAW = 2
         const val ATTITUDE = 3
-        // About ten seconds: that much is lost with the process.
+        const val TURN = 4
+        // Ten seconds of a walk, four of a run: that much is lost with the process.
         private const val BUFFERED = 30
 
         private fun newBuffer() = ByteBuffer.allocate(RECORD_BYTES * BUFFERED).order(ByteOrder.LITTLE_ENDIAN)
 
-        /** The corrections for the walk whose trace this is. */
+        /** How many records of each kind are on disk, for the probe. */
+        fun counts(stream: InputStream): Map<String, Int> {
+            val bytes = stream.readBytes()
+            val records = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+            val kinds = (1 until bytes.size / RECORD_BYTES).groupingBy { records.getInt(it * RECORD_BYTES + 8) }.eachCount()
+            return mapOf("fused" to FUSED, "raw" to RAW, "attitude" to ATTITUDE, "turn" to TURN).mapValues { kinds[it.value] ?: 0 }
+        }
+
+        /** The corrections for the walk or run whose trace this is. */
         fun corrections(stream: InputStream): CompassResult {
             val bytes = stream.readBytes()
             val records = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
             require(bytes.size >= RECORD_BYTES && records.getLong(0) == MAGIC && records.getInt(12) == VERSION) { "walk_header" }
             val fused = mutableListOf<CourseFix>()
-            val accuracy = mutableListOf<Pair<Long, Double>>()
+            val raw = mutableListOf<TrackObservation>()
+            val turns = mutableListOf<Pair<Long, Double>>()
             val attitude = PhoneAttitude()
             for (i in 1 until bytes.size / RECORD_BYTES) {
                 val at = i * RECORD_BYTES
@@ -115,11 +133,15 @@ class WalkTrace(private val handle: FitFileHandle, private val later: (() -> Uni
                     FUSED -> fused.add(CourseFix(time, records.getDouble(values), records.getDouble(values + 8),
                         records.getFloat(values + 16).takeUnless { it.isNaN() }?.toDouble(),
                         records.getFloat(values + 20).takeUnless { it.isNaN() }?.toDouble()))
-                    ACCURACY -> accuracy.add(time to records.getFloat(values).toDouble())
+                    RAW -> raw.add(TrackObservation(time, records.getDouble(values + 4), records.getDouble(values + 12),
+                        records.getFloat(values).toDouble()))
+                    TURN -> turns.add(time to records.getDouble(values))
                     ATTITUDE -> attitude.addRows(time, FloatArray(6) { records.getFloat(values + it * 4) })
                 }
             }
-            return compassCorrections(fused, accuracy, attitude, WorkoutSport.WALK)
+            if (turns.isNotEmpty()) return bendCorrections(fused.map { TrackObservation(it.timeMs, it.lat, it.lon, 0.0) }, raw,
+                TurnTrack.of(turns))
+            return compassCorrections(fused, raw.map { it.timeMs to it.sigmaM }, attitude, WorkoutSport.WALK)
         }
     }
 }

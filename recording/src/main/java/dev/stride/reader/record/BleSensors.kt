@@ -12,7 +12,10 @@ import android.bluetooth.BluetoothProfile
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -194,7 +197,8 @@ data class ScannedBleDevice(
     val name: String,
     val rssi: Int,
     val matchesRole: Boolean,
-    val servicesLabel: String = ""
+    val servicesLabel: String = "",
+    val randomAddress: Boolean? = null
 )
 
 /**
@@ -241,6 +245,9 @@ class BleSensorManager(private val context: Context) {
     @Volatile
     var diagnosticListener: ((BleDiagnosticEvent) -> Unit)? = null
 
+    // Attempts in a row that ended without a connection.
+    private val failures = HashMap<SensorRole, Int>()
+
     // How the open links came up. The preview opens them before a recording has a log to write to.
     private val linkEvents = HashMap<SensorRole, List<BleDiagnosticEvent.Connection>>()
 
@@ -267,13 +274,45 @@ class BleSensorManager(private val context: Context) {
         return readings.take()
     }
 
+    // Links die with the adapter, and Android does not tell their callbacks.
+    private val adapterWatch = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            when (intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)) {
+                BluetoothAdapter.STATE_TURNING_OFF, BluetoothAdapter.STATE_OFF -> dropLinks()
+                BluetoothAdapter.STATE_ON -> if (keepConnected) connectConfigured()
+            }
+        }
+    }
+    private var watching = false
+
+    private fun watchAdapter() = synchronized(lock) {
+        if (watching) return@synchronized
+        watching = true
+        context.registerReceiver(adapterWatch, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED))
+    }
+
+    private fun dropLinks() {
+        val dead = synchronized(lock) {
+            HashMap(gatts).also {
+                gatts.clear()
+                linkEvents.clear()
+                it.keys.forEach(readings::disconnected)
+            }
+        }
+        for ((role, gatt) in dead) {
+            diagnosticListener?.invoke(BleDiagnosticEvent.Connection(System.currentTimeMillis(), role, "DISCONNECTED", 0, "bluetooth_off"))
+            closeGatt(gatt)
+        }
+    }
+
     /** Connects the saved sensors. Links that are already open or opening stay as they are. */
     @SuppressLint("MissingPermission")
     fun connectConfigured() {
         val bt = adapter ?: return
-        if (!bt.isEnabled) return
         keepConnected = true
         val wanted = store.all()
+        watchAdapter()
+        if (!bt.isEnabled) return
         val dropped = synchronized(lock) {
             gatts.filter { (role, gatt) -> wanted.none { it.role == role && it.address == gatt.device.address } }
                 .onEach { (role, _) ->
@@ -285,9 +324,18 @@ class BleSensorManager(private val context: Context) {
         dropped.values.forEach(::closeGatt)
         for (saved in wanted) {
             if (synchronized(lock) { saved.role in gatts }) continue
-            val device = runCatching { bt.getRemoteDevice(saved.address) }.getOrNull() ?: continue
-            connectDevice(saved.role, device)
+            val (device, type) = deviceOf(bt, saved) ?: continue
+            connectDevice(saved.role, device, type)
         }
+    }
+
+    private fun deviceOf(bt: BluetoothAdapter, saved: SavedSensor): Pair<BluetoothDevice, String>? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            return runCatching { bt.getRemoteDevice(saved.address) }.getOrNull()?.let { it to "unknown" }
+        }
+        val random = connectsAsRandom(saved, synchronized(lock) { failures[saved.role] ?: 0 })
+        val type = if (random) BluetoothDevice.ADDRESS_TYPE_RANDOM else BluetoothDevice.ADDRESS_TYPE_PUBLIC
+        return runCatching { bt.getRemoteLeDevice(saved.address, type) }.getOrNull()?.let { it to if (random) "random" else "public" }
     }
 
     @SuppressLint("MissingPermission")
@@ -300,11 +348,12 @@ class BleSensorManager(private val context: Context) {
                     synchronized(reconnectRunnables) { reconnectRunnables.remove(role) }
                     if (!keepConnected) return@Runnable
                     val bt = adapter ?: return@Runnable
-                    if (!bt.isEnabled) return@Runnable
                     val saved = store.get(role) ?: return@Runnable
                     if (saved.address != address) return@Runnable
-                    val device = runCatching { bt.getRemoteDevice(address) }.getOrNull() ?: return@Runnable
-                    connectDevice(role, device)
+                    // Switched on again, it connects from [adapterWatch].
+                    if (!bt.isEnabled) return@Runnable
+                    val (device, type) = deviceOf(bt, saved) ?: return@Runnable
+                    connectDevice(role, device, type)
                 }
                 reconnectRunnables[role] = runnable
                 mainHandler.postDelayed(runnable, 2_500L)
@@ -313,7 +362,7 @@ class BleSensorManager(private val context: Context) {
     }
 
     @SuppressLint("MissingPermission")
-    private fun connectDevice(role: SensorRole, device: BluetoothDevice) {
+    private fun connectDevice(role: SensorRole, device: BluetoothDevice, addressType: String) {
         synchronized(reconnectRunnables) {
             reconnectRunnables.remove(role)?.let { mainHandler.removeCallbacks(it) }
         }
@@ -324,14 +373,16 @@ class BleSensorManager(private val context: Context) {
                 val now = System.currentTimeMillis()
                 if (newState == BluetoothProfile.STATE_CONNECTED) {
                     readings.connected(role)
-                    linkEvent(role, "CONNECTED", status)
+                    synchronized(lock) { failures.remove(role) }
+                    linkEvent(role, "CONNECTED", status, addressType)
                     gatt.discoverServices()
                 } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                     val replaced = synchronized(lock) {
                         val current = gatts[role]
                         if (current != null && current !== gatt) return@synchronized true
                         gatts.remove(role)
-                        linkEvents.remove(role)
+                        // No events: the link never came up.
+                        if (linkEvents.remove(role) == null) failures[role] = (failures[role] ?: 0) + 1
                         readings.disconnected(role)
                         false
                     }
@@ -339,7 +390,7 @@ class BleSensorManager(private val context: Context) {
                         runCatching { gatt.close() }
                         return
                     }
-                    diagnosticListener?.invoke(BleDiagnosticEvent.Connection(now, role, "DISCONNECTED", status))
+                    diagnosticListener?.invoke(BleDiagnosticEvent.Connection(now, role, "DISCONNECTED", status, addressType))
                     runCatching { gatt.close() }
                     if (keepConnected) {
                         scheduleReconnect(role, device.address)
@@ -441,6 +492,11 @@ class BleSensorManager(private val context: Context) {
         }
         val open = synchronized(lock) {
             linkEvents.clear()
+            failures.clear()
+            if (watching) {
+                watching = false
+                context.unregisterReceiver(adapterWatch)
+            }
             gatts.values.toList().also { gatts.clear() }
         }
         open.forEach(::closeGatt)
@@ -475,7 +531,13 @@ class BleSensorManager(private val context: Context) {
                         else -> null
                     }
                 }.distinct().joinToString(", ")
-                val item = ScannedBleDevice(addr, name, result.rssi, matches, serviceNames)
+                val random = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) null
+                    else when (dev.addressType) {
+                        BluetoothDevice.ADDRESS_TYPE_RANDOM -> true
+                        BluetoothDevice.ADDRESS_TYPE_PUBLIC -> false
+                        else -> null
+                    }
+                val item = ScannedBleDevice(addr, name, result.rssi, matches, serviceNames, random)
                 val prev = seen[addr]
                 if (prev == null || item.matchesRole != prev.matchesRole ||
                     (prev.name == localized(R.string.recording_ble_unnamed) && item.name != localized(R.string.recording_ble_unnamed))

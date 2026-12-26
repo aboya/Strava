@@ -482,6 +482,8 @@
     <string name="track_recording">Запись трека</string>
     <string name="gps_poll_seconds">Опрос GPS (секунды)</string>
     <string name="gps_poll_note">GPS опрашивается с этим интервалом, после чего фильтр решает, записывать ли точку.</string>
+    <string name="full_tracking">Непрерывный приём GPS (full tracking)</string>
+    <string name="full_tracking_note">Во время записи GPS-чип слушает спутники без перерывов. Трек может стать точнее при слабом сигнале, но батарея расходуется быстрее. Нужен Android 12 или новее.</string>
     <string name="favorite_sports">Любимые виды</string>
     <string name="favorite_sports_note">Только они показываются в фильтре тренировок, при правке и ручном добавлении. Если ничего не отмечено, доступны все виды.</string>
     <string name="setup_ble_sensors">Настроить BLE-датчики</string>
